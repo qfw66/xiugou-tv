@@ -7,6 +7,9 @@ import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
 import '../dialogs/escape_closable.dart';
 import '../dialogs/app_dialog.dart';
+import '../widgets/focus_ring.dart';
+import 'settings_dialog.dart';
+import 'source_history_table.dart';
 
 /// null 表示全部，空串表示未分类；空分类来自独立保存的目录。
 class SourceCategoryRail extends StatefulWidget {
@@ -17,6 +20,8 @@ class SourceCategoryRail extends StatefulWidget {
   final SourceCategoryController controller;
   final ValueChanged<String>? onRename;
   final ValueChanged<String>? onDelete;
+  final bool compact;
+  final bool inline;
 
   const SourceCategoryRail({
     super.key,
@@ -27,6 +32,8 @@ class SourceCategoryRail extends StatefulWidget {
     required this.controller,
     this.onRename,
     this.onDelete,
+    this.compact = false,
+    this.inline = false,
   });
 
   @override
@@ -34,310 +41,316 @@ class SourceCategoryRail extends StatefulWidget {
 }
 
 class _SourceCategoryRailState extends State<SourceCategoryRail> {
-  final _scroll = ScrollController();
+  final _toggleFocus = FocusNode();
   bool _collapsed = false;
 
   @override
   void dispose() {
-    _scroll.dispose();
+    _toggleFocus.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final p = context.palette;
     final counts = <String, int>{};
     var total = 0;
-    for (final category in widget.categories) {
-      counts.update(category, (count) => count + 1, ifAbsent: () => 1);
+    for (final name in widget.categories) {
+      counts.update(name, (n) => n + 1, ifAbsent: () => 1);
       total++;
     }
-    final names = {...widget.directory, ...counts.keys}
-        .where((name) => name.isNotEmpty)
-        .toList()
-      ..sort();
+    final names = {
+      ...widget.directory,
+      ...counts.keys,
+    }.where((name) => name.isNotEmpty);
     Widget row(String? name, String label, int count) => _CategoryRailRow(
-          // 系统行与名为 all / uncategorized 的用户分类仍是不同的行。
-          key: ValueKey((name, name == null)),
-          category: name,
-          label: label,
-          count: count,
-          selected: widget.selected == name,
-          controller: widget.controller,
-          onSelected: () => widget.onSelected(name),
-          onRename: widget.onRename == null || name == null
-              ? null
-              : () => widget.onRename!(name),
-          onDelete: widget.onDelete == null || name == null
-              ? null
-              : () => widget.onDelete!(name),
-        );
-    if (_collapsed) {
-      return SizedBox(
-        key: const ValueKey('source-category-rail'),
-        width: 44,
-        child: Material(
-          color: context.palette.card,
-          child: Align(
-            alignment: Alignment.topCenter,
-            child: Padding(
-              padding: const EdgeInsets.only(top: AppSpacing.md),
-              child: IconButton(
-                key: const ValueKey('source-category-rail-expand'),
-                tooltip: '展开分类栏',
-                onPressed: () => setState(() => _collapsed = false),
-                icon: const Icon(Icons.chevron_right_rounded),
-                color: context.palette.textBody,
-              ),
-            ),
-          ),
+      key: ValueKey((name, name == null)),
+      category: name,
+      label: label,
+      count: count,
+      selected: widget.selected == name,
+      controller: widget.controller,
+      onSelected: () => widget.onSelected(name),
+      onRename: name == null || name.isEmpty || widget.onRename == null
+          ? null
+          : () => widget.onRename!(name),
+      onDelete: name == null || name.isEmpty || widget.onDelete == null
+          ? null
+          : () => widget.onDelete!(name),
+    );
+    final toggle = Semantics(
+      expanded: !_collapsed,
+      child: SourceIconButton(
+        key: ValueKey(
+          _collapsed
+              ? 'source-category-rail-expand'
+              : 'source-category-rail-collapse',
         ),
-      );
-    }
-    return SizedBox(
-      key: const ValueKey('source-category-rail'),
-      width: 220,
-      child: Material(
-        color: context.palette.card,
-        child:
-            Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-                AppSpacing.lg, AppSpacing.md, AppSpacing.sm, AppSpacing.md),
-            child: Row(children: [
-              Expanded(
-                  child: Text('分类',
-                      style: TextStyle(
-                          fontSize: AppType.title,
-                          fontWeight: FontWeight.w600,
-                          color: context.palette.textMain))),
-              IconButton(
-                key: const ValueKey('source-category-rail-collapse'),
-                tooltip: '收起分类栏',
-                onPressed: () => setState(() => _collapsed = true),
-                icon: const Icon(Icons.chevron_left_rounded, size: 20),
-                color: context.palette.textSub,
-                visualDensity: VisualDensity.compact,
-              ),
-            ]),
+        tooltip: _collapsed ? '展开分类栏' : '收起分类栏',
+        icon: Icons.view_sidebar_outlined,
+        focusNode: _toggleFocus,
+        onPressed: () {
+          setState(() => _collapsed = !_collapsed);
+          _toggleFocus.requestFocus();
+        },
+      ),
+    );
+    final rows = [
+      row(null, '全部', total),
+      row('', '未分类', counts[''] ?? 0),
+      for (final name in names)
+        row(
+          name,
+          SourceCategories.reserved.contains(name) ? '$name（旧分类）' : name,
+          counts[name] ?? 0,
+        ),
+    ];
+    return FocusTraversalGroup(
+      policy: WidgetOrderTraversalPolicy(),
+      child: SizedBox(
+        key: const ValueKey('source-category-rail'),
+        width: _collapsed ? 48 : 196,
+        child: Material(
+          color: p.s1,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppRadii.md),
+            side: BorderSide(color: p.line),
           ),
-          Expanded(
-              child: Scrollbar(
-            controller: _scroll,
-            child: ListView(
-              controller: _scroll,
-              primary: false,
-              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
-              children: [
-                row(null, '全部', total),
-                row('', '未分类', counts[''] ?? 0),
-                for (final name in names)
-                  row(
-                      name,
-                      SourceCategories.reserved.contains(name)
-                          ? '$name（旧分类）'
-                          : name,
-                      counts[name] ?? 0),
-              ],
-            ),
-          )),
-          Divider(height: 1, color: context.palette.border),
-          Padding(
-            padding: const EdgeInsets.all(AppSpacing.sm),
-            child: TextButton.icon(
-              key: const ValueKey('source-category-create'),
-              onPressed: widget.controller.busy
-                  ? null
-                  : () => widget.controller.edit(context, create: true),
-              icon: const Icon(Icons.add_rounded, size: 18),
-              label: const Text('新建分类'),
-              style: TextButton.styleFrom(
-                  foregroundColor: context.palette.accentInk),
-            ),
-          ),
-        ]),
+          child: _collapsed
+              ? Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 9),
+                  child: Center(heightFactor: 1, child: toggle),
+                )
+              : Padding(
+                  padding: const EdgeInsets.fromLTRB(9, 11, 9, 11),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(8, 2, 4, 6),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '分类',
+                                style: TextStyle(
+                                  fontSize: AppType.label,
+                                  fontWeight: FontWeight.w600,
+                                  color: p.t1,
+                                ),
+                              ),
+                            ),
+                            toggle,
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Flexible(
+                        child: LayoutBuilder(
+                          builder: (context, constraints) {
+                            final list = Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                for (var i = 0; i < rows.length; i++) ...[
+                                  if (i > 0) const SizedBox(height: 2),
+                                  rows[i],
+                                ],
+                              ],
+                            );
+                            return constraints.hasBoundedHeight &&
+                                    !widget.inline
+                                ? SingleChildScrollView(
+                                    primary: false,
+                                    child: list,
+                                  )
+                                : list;
+                          },
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Divider(height: 1, thickness: 1, color: p.line),
+                      const SizedBox(height: 6),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: FocusOutline(
+                          radius: AppRadii.pill,
+                          child: TextButton.icon(
+                            key: const ValueKey('source-category-create'),
+                            onPressed: widget.controller.busy
+                                ? null
+                                : () => widget.controller.edit(
+                                    context,
+                                    create: true,
+                                  ),
+                            style: sourceTextActionStyle(context),
+                            icon: const Icon(Icons.add_rounded, size: 14),
+                            label: const Text('新建分类'),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+        ),
       ),
     );
   }
 }
 
-class _CategoryRailRow extends StatefulWidget {
+class _CategoryRailRow extends StatelessWidget {
+  const _CategoryRailRow({
+    super.key,
+    required this.category,
+    required this.label,
+    required this.count,
+    required this.selected,
+    required this.controller,
+    required this.onSelected,
+    this.onRename,
+    this.onDelete,
+  });
+
   final String? category;
   final String label;
   final int count;
   final bool selected;
   final SourceCategoryController controller;
   final VoidCallback onSelected;
-  final VoidCallback? onRename;
-  final VoidCallback? onDelete;
-
-  const _CategoryRailRow(
-      {super.key,
-      required this.category,
-      required this.label,
-      required this.count,
-      required this.selected,
-      required this.controller,
-      required this.onSelected,
-      this.onRename,
-      this.onDelete});
-
-  @override
-  State<_CategoryRailRow> createState() => _CategoryRailRowState();
-}
-
-class _CategoryRailRowState extends State<_CategoryRailRow> {
-  bool _hover = false;
-  bool _focus = false;
+  final VoidCallback? onRename, onDelete;
 
   @override
   Widget build(BuildContext context) {
-    final name = widget.category;
-    final editable = name != null && name.isNotEmpty;
-    final label = '${widget.label}（${widget.count}）';
+    final p = context.palette;
+    final name = category;
     final keyName = name == null
         ? 'all'
         : name.isEmpty
-            ? 'uncategorized'
-            : const {'all', 'uncategorized'}.contains(name) ||
-                    name.startsWith('name:')
-                ? 'name:$name'
-                : name;
+        ? 'uncategorized'
+        : const {'all', 'uncategorized'}.contains(name) ||
+              name.startsWith('name:')
+        ? 'name:$name'
+        : name;
     return DragTarget<SourceCategoryDrag>(
-      // “全部”仅用于查看，不代表一个可写入的分类。
       onWillAcceptWithDetails: (details) =>
           name != null &&
-          !widget.controller.busy &&
-          identical(details.data.owner, widget.controller) &&
+          !controller.busy &&
+          identical(details.data.owner, controller) &&
           details.data.locations.isNotEmpty,
-      onAcceptWithDetails: (details) => unawaited(
-          _moveToCategory(widget.controller, details.data.locations, name!)),
-      builder: (context, candidates, rejected) => Padding(
-        padding: const EdgeInsets.only(bottom: AppSpacing.xs),
-        child: MouseRegion(
-          onEnter: (_) => setState(() => _hover = true),
-          onExit: (_) => setState(() => _hover = false),
-          child: Focus(
-            canRequestFocus: false,
-            onFocusChange: (value) => setState(() => _focus = value),
-            child: Material(
-              color: candidates.isNotEmpty || widget.selected
-                  ? context.palette.selectionFill
-                  : Colors.transparent,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(AppRadii.sm),
-                side: BorderSide(
-                  color: candidates.isNotEmpty || _focus || widget.selected
-                      ? context.palette.selectionInk
-                      : Colors.transparent,
-                  width: candidates.isNotEmpty || widget.selected ? 3 : 1,
-                ),
-              ),
-              child: Row(children: [
-                Expanded(
-                    child: Tooltip(
-                  message: label,
+      onAcceptWithDetails: (details) =>
+          unawaited(_moveToCategory(controller, details.data.locations, name!)),
+      builder: (context, candidates, _) => Material(
+        color: selected || candidates.isNotEmpty ? p.wash : Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppRadii.xs),
+          side: candidates.isNotEmpty
+              ? BorderSide(color: p.ink)
+              : BorderSide.none,
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: FocusOutline(
+                radius: AppRadii.xs,
+                child: Tooltip(
+                  message: '$label（$count）',
                   child: Semantics(
-                    selected: widget.selected,
+                    button: true,
+                    selected: selected,
                     child: InkWell(
                       key: ValueKey('source-category-rail:$keyName'),
-                      borderRadius: BorderRadius.circular(AppRadii.sm),
-                      onTap: widget.controller.busy ? null : widget.onSelected,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: AppSpacing.md, vertical: AppSpacing.md),
-                        child: Row(children: [
-                          SizedBox(
-                            width: 20,
-                            child: widget.selected
-                                ? Icon(Icons.check_rounded,
-                                    size: 16,
-                                    color: context.palette.selectionInk)
-                                : null,
+                      onTap: controller.busy ? null : onSelected,
+                      borderRadius: BorderRadius.circular(AppRadii.xs),
+                      hoverColor: selected ? Colors.transparent : p.s2,
+                      splashFactory: NoSplash.splashFactory,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 34),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
                           ),
-                          Expanded(
-                              child: Text(widget.label,
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  label,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                      fontSize: AppType.label,
-                                      fontWeight: widget.selected
-                                          ? FontWeight.w600
-                                          : FontWeight.normal,
-                                      color: context.palette.textMain))),
-                          Text('（${widget.count}）',
-                              style: TextStyle(
-                                  fontSize: AppType.body,
-                                  color: context.palette.textBody)),
-                        ]),
+                                    fontSize: AppType.label,
+                                    fontWeight: FontWeight.w500,
+                                    color: selected ? p.ink : p.t2,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                '$count',
+                                style: TextStyle(
+                                  fontSize: AppType.caption,
+                                  fontFeatures: AppType.numbers,
+                                  color: selected ? p.ink : p.t3,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
                     ),
                   ),
-                )),
-                if (editable)
-                  Opacity(
-                    opacity: _hover || _focus ? 1 : 0,
-                    child: PopupMenuButton<String>(
-                      key: ValueKey('source-category-menu:$name'),
-                      tooltip: '${widget.label}：分类操作',
-                      enabled: !widget.controller.busy,
-                      icon: Icon(Icons.more_horiz_rounded,
-                          color: context.palette.textBody),
-                      color: context.palette.raised,
-                      onSelected: (action) => action == 'rename'
-                          ? widget.onRename?.call()
-                          : widget.onDelete?.call(),
-                      itemBuilder: (_) => [
-                        PopupMenuItem(
-                            value: 'rename',
-                            enabled: widget.onRename != null,
-                            child: const Text('重命名')),
-                        PopupMenuItem(
-                            value: 'delete',
-                            enabled: widget.onDelete != null,
-                            child: const Text('删除分类')),
-                      ],
-                    ),
-                  ),
-              ]),
+                ),
+              ),
             ),
-          ),
+            if (onRename != null || onDelete != null)
+              Padding(
+                padding: const EdgeInsets.only(right: 4),
+                child: FocusOutline(
+                  radius: AppRadii.pill,
+                  child: PopupMenuButton<String>(
+                    key: ValueKey('source-category-menu:$name'),
+                    tooltip: '$label：分类操作',
+                    enabled: !controller.busy,
+                    icon: const Icon(Icons.more_horiz_rounded),
+                    style: sourceIconStyle(context),
+                    color: p.pop,
+                    onSelected: (action) => action == 'rename'
+                        ? onRename?.call()
+                        : onDelete?.call(),
+                    itemBuilder: (_) => [
+                      if (onRename != null)
+                        sourceMenuItem(
+                          context,
+                          'rename',
+                          '重命名',
+                          icon: Icons.edit_outlined,
+                        ),
+                      if (onDelete != null)
+                        sourceMenuItem(
+                          context,
+                          'delete',
+                          '删除分类',
+                          icon: Icons.delete_outline,
+                          danger: true,
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
         ),
       ),
     );
   }
 }
 
-Future<void> _moveToCategory(SourceCategoryController controller,
-    Iterable<String> locations, String category) async {
+Future<void> _moveToCategory(
+  SourceCategoryController controller,
+  Iterable<String> locations,
+  String category,
+) async {
   await controller.assign(locations, category);
   if (!controller.failed) controller.clear();
-}
-
-class SourceCategoryBadge extends StatelessWidget {
-  final String category;
-
-  const SourceCategoryBadge({super.key, required this.category});
-
-  @override
-  Widget build(BuildContext context) {
-    final label = category.isEmpty ? '未分类' : category;
-    return Tooltip(
-      message: '分类：$label',
-      child: Container(
-        padding: const EdgeInsets.symmetric(
-            horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
-        decoration: BoxDecoration(
-          color: context.palette.accentWash,
-          borderRadius: BorderRadius.circular(AppRadii.xs),
-        ),
-        child: Text(label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-                fontSize: AppType.caption, color: context.palette.textBody)),
-      ),
-    );
-  }
 }
 
 class SourceCategoryDialog extends StatefulWidget {
@@ -380,8 +393,10 @@ class _SourceCategoryDialogState extends State<SourceCategoryDialog> {
     if (_saving) return;
     final String value;
     try {
-      value =
-          SourceCategories.validate(category, allowEmpty: !widget.createOnly);
+      value = SourceCategories.validate(
+        category,
+        allowEmpty: !widget.createOnly,
+      );
       if (widget.createOnly &&
           value != widget.originalName &&
           widget.categories.contains(value)) {
@@ -411,29 +426,24 @@ class _SourceCategoryDialogState extends State<SourceCategoryDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final names = widget.categories
-        .where((name) => name.isNotEmpty)
-        .toSet()
-        .toList()
-      ..sort();
+    final names =
+        widget.categories.where((name) => name.isNotEmpty).toSet().toList()
+          ..sort();
     return EscapeClosable(
       autofocus: false,
       child: PopScope(
         canPop: !_saving,
-        child: AlertDialog(
-          backgroundColor: context.palette.raised,
-          scrollable: true,
-          title: Text(
+        child: SettingsDialog(
+          width: 420,
+          title:
               widget.title ??
-                  (widget.createOnly
-                      ? widget.selectionCount == null
-                          ? '新建分类'
-                          : '新建并移入 ${widget.selectionCount} 项'
-                      : widget.selectionCount == null
-                          ? '设置分类'
-                          : '分配 ${widget.selectionCount} 条源'),
-              style: TextStyle(
-                  fontSize: AppType.heading, color: context.palette.textTitle)),
+              (widget.createOnly
+                  ? widget.selectionCount == null
+                        ? '新建分类'
+                        : '新建并移入 ${widget.selectionCount} 项'
+                  : widget.selectionCount == null
+                  ? '设置分类'
+                  : '分配 ${widget.selectionCount} 条源'),
           content: SizedBox(
             width: 420,
             child: Column(
@@ -448,21 +458,26 @@ class _SourceCategoryDialogState extends State<SourceCategoryDialog> {
                   maxLength: _maxLength,
                   maxLengthEnforcement: MaxLengthEnforcement.none,
                   style: TextStyle(
-                      fontSize: AppType.label, color: context.palette.textMain),
+                    fontSize: AppType.label,
+                    color: context.palette.textMain,
+                  ),
                   decoration: InputDecoration(
                     labelText: '分类名称',
                     labelStyle: TextStyle(color: context.palette.textBody),
-                    floatingLabelStyle:
-                        TextStyle(color: context.palette.accentInk),
+                    floatingLabelStyle: TextStyle(
+                      color: context.palette.accentInk,
+                    ),
                     focusedBorder: UnderlineInputBorder(
                       borderSide: BorderSide(
-                          color: context.palette.accentInk, width: 2),
+                        color: context.palette.accentInk,
+                        width: 2,
+                      ),
                     ),
                     helperText: widget.originalName != null
                         ? '输入新的分类名称，该分类下的源会一起移动。“全部”和“未分类”为系统保留名称。'
                         : widget.createOnly
-                            ? '空分类也会保留。“全部”用于查看所有源，“未分类”用于没有分类的源，两者为系统保留名称。'
-                            : '输入新分类或选择已有分类；留空为未分类。“全部”和“未分类”为系统保留名称。',
+                        ? '空分类也会保留。“全部”用于查看所有源，“未分类”用于没有分类的源，两者为系统保留名称。'
+                        : '输入新分类或选择已有分类；留空为未分类。“全部”和“未分类”为系统保留名称。',
                     helperMaxLines: 5,
                     errorText: _error,
                     errorMaxLines: 4,
@@ -472,10 +487,13 @@ class _SourceCategoryDialogState extends State<SourceCategoryDialog> {
                 ),
                 if (!widget.createOnly && names.isNotEmpty) ...[
                   const SizedBox(height: AppSpacing.md),
-                  Text('已有分类',
-                      style: TextStyle(
-                          fontSize: AppType.body,
-                          color: context.palette.textSub)),
+                  Text(
+                    '已有分类',
+                    style: TextStyle(
+                      fontSize: AppType.body,
+                      color: context.palette.textSub,
+                    ),
+                  ),
                   const SizedBox(height: AppSpacing.sm),
                   Wrap(
                     spacing: AppSpacing.sm,
@@ -484,21 +502,25 @@ class _SourceCategoryDialogState extends State<SourceCategoryDialog> {
                       for (final name in names)
                         ChoiceChip(
                           key: ValueKey('source-category-option:$name'),
-                          label: Text(name,
-                              maxLines: 2, overflow: TextOverflow.ellipsis),
+                          label: Text(
+                            name,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                           tooltip: name,
                           selected: _controller.text.trim() == name,
                           selectedColor: context.palette.accentWash,
                           backgroundColor: context.palette.card,
                           labelStyle: TextStyle(
-                              fontSize: AppType.body,
-                              color: context.palette.textMain),
+                            fontSize: AppType.body,
+                            color: context.palette.textMain,
+                          ),
                           onSelected: _saving
                               ? null
                               : (_) => setState(() {
-                                    _controller.text = name;
-                                    _error = null;
-                                  }),
+                                  _controller.text = name;
+                                  _error = null;
+                                }),
                         ),
                     ],
                   ),
@@ -522,7 +544,8 @@ class _SourceCategoryDialogState extends State<SourceCategoryDialog> {
                   ? const SizedBox(
                       width: 16,
                       height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2))
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
                   : const Text('保存'),
             ),
           ],
@@ -543,10 +566,11 @@ class SourceCategoryController extends ChangeNotifier {
   bool _closed = false;
   String? status;
 
-  SourceCategoryController(
-      {required this.saveAssignment,
-      required this.saveCategory,
-      required this.categories});
+  SourceCategoryController({
+    required this.saveAssignment,
+    required this.saveCategory,
+    required this.categories,
+  });
 
   void _changed() {
     if (!_closed) notifyListeners();
@@ -569,8 +593,11 @@ class SourceCategoryController extends ChangeNotifier {
     _changed();
   }
 
-  Future<void> _save(Future<void> Function() task, String success,
-      {bool rethrowError = false}) async {
+  Future<void> _save(
+    Future<void> Function() task,
+    String success, {
+    bool rethrowError = false,
+  }) async {
     if (busy) return;
     busy = true;
     failed = false;
@@ -589,18 +616,28 @@ class SourceCategoryController extends ChangeNotifier {
     }
   }
 
-  Future<void> assign(Iterable<String> locations, String category,
-      {bool rethrowError = false}) {
+  Future<void> assign(
+    Iterable<String> locations,
+    String category, {
+    bool rethrowError = false,
+  }) {
     final ids = Set<String>.of(locations);
-    return _save(() async {
-      await saveAssignment(ids, category);
-      selected.removeAll(ids);
-    }, '已保存：${ids.length} 条源已分配到「${category.isEmpty ? '未分类' : category.trim()}」',
-        rethrowError: rethrowError);
+    return _save(
+      () async {
+        await saveAssignment(ids, category);
+        selected.removeAll(ids);
+      },
+      '已保存：${ids.length} 条源已分配到「${category.isEmpty ? '未分类' : category.trim()}」',
+      rethrowError: rethrowError,
+    );
   }
 
-  Future<void> edit(BuildContext context,
-      {String? location, String initial = '', bool create = false}) async {
+  Future<void> edit(
+    BuildContext context, {
+    String? location,
+    String initial = '',
+    bool create = false,
+  }) async {
     if (busy) return;
     final ids = location == null ? Set<String>.of(selected) : {location};
     if (!create && ids.isEmpty) return;
@@ -613,8 +650,11 @@ class SourceCategoryController extends ChangeNotifier {
         createOnly: create,
         selectionCount: create ? null : ids.length,
         onSave: (category) => create
-            ? _save(() => saveCategory(category), '已保存分类「$category」',
-                rethrowError: true)
+            ? _save(
+                () => saveCategory(category),
+                '已保存分类「$category」',
+                rethrowError: true,
+              )
             : assign(ids, category, rethrowError: true),
       ),
     );
@@ -628,118 +668,204 @@ class SourceCategoryController extends ChangeNotifier {
 }
 
 class SourceCategoryToolbar extends StatelessWidget {
+  const SourceCategoryToolbar({
+    super.key,
+    required this.controller,
+    required this.visibleLocations,
+  });
   final SourceCategoryController controller;
+
+  /// 全选涵盖当前分类的每一页。
   final Iterable<String> visibleLocations;
-  const SourceCategoryToolbar(
-      {super.key, required this.controller, required this.visibleLocations});
+  static const _newCategory = Object();
 
   Future<void> _createAndMove(BuildContext context) async {
     final ids = Set<String>.of(controller.selected);
     if (controller.busy || ids.isEmpty) return;
     await showAppDialog<void>(
       context: context,
-      barrierDismissible: false,
       builder: (_) => SourceCategoryDialog(
         initialCategory: '',
         categories: controller.categories().toList(),
-        createOnly: true,
+        title: '新建并移入 ${ids.length} 项',
         selectionCount: ids.length,
-        onSave: (name) async {
-          // 分配接口会在同一次提交中创建目录，不先写入空分类。
-          await controller.assign(ids, name, rethrowError: true);
-          controller.clear();
-        },
+        onSave: (name) => controller.assign(ids, name, rethrowError: true),
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final p = context.palette;
     final ids = visibleLocations.toSet();
-    final enabled = !controller.busy && controller.selected.isNotEmpty;
+    final selected = controller.selected.length;
+    final enabled = !controller.busy && selected != 0;
     final names = controller
         .categories()
         .where((name) => name.isNotEmpty)
-        .toSet()
-        .toList()
-      ..sort();
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Wrap(
-        spacing: AppSpacing.sm,
-        runSpacing: AppSpacing.sm,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          Text('已选 ${controller.selected.length} 项',
-              key: const ValueKey('source-category-batch-count'),
-              style: TextStyle(
-                  fontSize: AppType.label, color: context.palette.textMain)),
-          TextButton(
-            key: const ValueKey('source-category-select-all'),
-            onPressed: controller.busy || ids.isEmpty
-                ? null
-                : () => controller.selectVisible(ids, true),
-            child: const Text('全选'),
+        .toSet();
+    final left = <Widget>[
+      Semantics(
+        liveRegion: true,
+        child: Text(
+          '已选 $selected 项',
+          key: const ValueKey('source-category-batch-count'),
+          style: TextStyle(
+            fontSize: AppType.label,
+            fontFeatures: AppType.numbers,
+            color: p.t2,
           ),
-          TextButton(
-            key: const ValueKey('source-category-clear-selection'),
-            onPressed: enabled ? controller.clear : null,
-            child: const Text('清除'),
-          ),
-          PopupMenuButton<String>(
-            key: const ValueKey('source-category-move'),
-            tooltip: '移动已选源到分类',
-            enabled: enabled,
-            color: context.palette.raised,
-            onSelected: (name) => unawaited(_moveToCategory(
-                controller, Set<String>.of(controller.selected), name)),
-            itemBuilder: (_) => [
-              for (final name in ['', ...names])
-                PopupMenuItem(
-                  key: ValueKey('source-category-destination:$name'),
-                  value: name,
-                  child: Tooltip(
-                      message: name.isEmpty ? '未分类' : name,
-                      child: Text(name.isEmpty ? '未分类' : name,
-                          maxLines: 1, overflow: TextOverflow.ellipsis)),
+        ),
+      ),
+      FocusOutline(
+        radius: AppRadii.pill,
+        child: TextButton(
+          key: const ValueKey('source-category-select-all'),
+          onPressed: controller.busy || ids.isEmpty
+              ? null
+              : () => controller.selectVisible(ids, true),
+          style: sourceTextActionStyle(context),
+          child: const Text('全选'),
+        ),
+      ),
+      FocusOutline(
+        radius: AppRadii.pill,
+        child: TextButton(
+          key: const ValueKey('source-category-clear-selection'),
+          onPressed: enabled ? controller.clear : null,
+          style: sourceTextActionStyle(context),
+          child: const Text('清除'),
+        ),
+      ),
+    ];
+    final move = FocusOutline(
+      radius: AppRadii.pill,
+      child: PopupMenuButton<Object>(
+        key: const ValueKey('source-category-move'),
+        tooltip: '移动已选源到分类',
+        enabled: enabled,
+        color: p.pop,
+        position: PopupMenuPosition.under,
+        onSelected: (value) => unawaited(
+          identical(value, _newCategory)
+              ? _createAndMove(context)
+              : _moveToCategory(
+                  controller,
+                  Set<String>.of(controller.selected),
+                  value as String,
                 ),
-            ],
-            child: Container(
-              padding: const EdgeInsets.symmetric(
-                  horizontal: AppSpacing.md, vertical: AppSpacing.sm),
-              decoration: BoxDecoration(
-                border: Border.all(color: context.palette.borderStrong),
-                borderRadius: BorderRadius.circular(AppRadii.sm),
-              ),
-              child: Text('移动到 ▾',
-                  style: TextStyle(
-                      fontSize: AppType.label,
-                      color: enabled
-                          ? context.palette.textMain
-                          : context.palette.textSub)),
+        ),
+        itemBuilder: (_) => [
+          const PopupMenuItem<Object>(
+            enabled: false,
+            height: 28,
+            child: Text(
+              '移动已选源到分类',
+              style: TextStyle(fontSize: AppType.caption),
             ),
           ),
-          OutlinedButton(
+          for (final name in ['', ...names])
+            sourceMenuItem<Object>(
+              context,
+              name,
+              name.isEmpty ? '未分类' : name,
+              key: ValueKey('source-category-destination:$name'),
+            ),
+          const PopupMenuDivider(height: 9),
+          sourceMenuItem<Object>(
+            context,
+            _newCategory,
+            '新建并移入…',
+            icon: Icons.add_rounded,
             key: const ValueKey('source-category-create-and-move'),
-            onPressed: enabled ? () => _createAndMove(context) : null,
-            child: const Text('新建并移入…'),
           ),
         ],
-      ),
-      if (controller.status case final status?) ...[
-        const SizedBox(height: AppSpacing.sm),
-        if (controller.busy) const LinearProgressIndicator(),
-        Semantics(
-          liveRegion: true,
-          child: Text(status,
-              key: const ValueKey('source-category-status'),
-              style: TextStyle(
-                  fontSize: AppType.body,
-                  color: controller.failed
-                      ? context.palette.danger
-                      : context.palette.success)),
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 28),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          decoration: BoxDecoration(
+            color: p.s2,
+            border: Border.all(color: enabled ? p.lineStrong : p.line),
+            borderRadius: BorderRadius.circular(AppRadii.pill),
+          ),
+          child: IconTheme.merge(
+            data: IconThemeData(size: 14, color: enabled ? p.t1 : p.t3),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.folder_outlined),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    '移动到',
+                    style: TextStyle(
+                      fontSize: AppType.caption,
+                      color: enabled ? p.t1 : p.t3,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                const Icon(Icons.expand_more_rounded),
+              ],
+            ),
+          ),
         ),
-      ],
-    ]);
+      ),
+    );
+    return DecoratedBox(
+      key: const ValueKey('source-category-batch-bar'),
+      decoration: BoxDecoration(
+        color: p.s1,
+        border: Border.all(color: p.line),
+        borderRadius: BorderRadius.circular(AppRadii.md),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(13, 9, 13, 9),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            LayoutBuilder(
+              builder: (context, constraints) {
+                Widget wrap(List<Widget> children) => Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: children,
+                );
+                final scale = SourceTableColumns.scale(context);
+                return constraints.maxWidth >= 300 + (scale - 1) * 130
+                    ? Row(
+                        children: [
+                          Expanded(child: wrap(left)),
+                          const SizedBox(width: 8),
+                          move,
+                        ],
+                      )
+                    : wrap([...left, move]);
+              },
+            ),
+            if (controller.status case final status?) ...[
+              const SizedBox(height: 6),
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  status,
+                  key: const ValueKey('source-category-status'),
+                  style: TextStyle(
+                    fontSize: AppType.caption,
+                    color: controller.busy
+                        ? p.t2
+                        : controller.failed
+                        ? p.danger
+                        : p.success,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
   }
 }
 
@@ -747,25 +873,29 @@ class SourceCategoryDrag {
   final SourceCategoryController owner;
   final Set<String> locations;
   SourceCategoryDrag(this.owner, Iterable<String> locations)
-      : locations = Set.unmodifiable(locations);
+    : locations = Set.unmodifiable(locations);
 }
 
-/// 整行可选择、拖动；行内动作仍由各自的按钮处理。
+/// 附属字段在窄窗中折行，但拖动手柄、选择框和操作按钮保持独立。
 class SourceCategoryRow extends StatefulWidget {
+  const SourceCategoryRow({
+    super.key,
+    required this.controller,
+    required this.location,
+    required this.label,
+    required this.child,
+    this.category = '',
+    this.type,
+    this.status,
+    this.actions = const [],
+    this.icon,
+  });
   final SourceCategoryController controller;
-  final String location;
-  final String label;
+  final String location, label, category;
   final Widget child;
+  final Widget? type, status;
   final IconData? icon;
   final List<Widget> actions;
-  const SourceCategoryRow(
-      {super.key,
-      required this.controller,
-      required this.location,
-      required this.label,
-      required this.child,
-      this.icon,
-      this.actions = const []});
 
   @override
   State<SourceCategoryRow> createState() => _SourceCategoryRowState();
@@ -773,169 +903,176 @@ class SourceCategoryRow extends StatefulWidget {
 
 class _SourceCategoryRowState extends State<SourceCategoryRow> {
   bool _dragging = false;
-  bool _focused = false;
-
-  Widget _buildActions(BuildContext context) {
-    final iconStyle =
-        (IconButtonTheme.of(context).style ?? const ButtonStyle()).copyWith(
-      fixedSize: const WidgetStatePropertyAll(Size.square(36)),
-      padding: const WidgetStatePropertyAll(EdgeInsets.zero),
-      visualDensity: VisualDensity.standard,
-      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-    );
-    final textStyle =
-        (TextButtonTheme.of(context).style ?? const ButtonStyle()).copyWith(
-      minimumSize: const WidgetStatePropertyAll(Size(48, 36)),
-      padding:
-          const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 10)),
-      visualDensity: VisualDensity.standard,
-      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-    );
-    return IconButtonTheme(
-      data: IconButtonThemeData(style: iconStyle),
-      child: TextButtonTheme(
-        data: TextButtonThemeData(style: textStyle),
-        child: Wrap(
-          alignment: WrapAlignment.end,
-          spacing: AppSpacing.xs,
-          runSpacing: AppSpacing.xs,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: widget.actions,
-        ),
-      ),
-    );
-  }
+  bool _hovered = false;
 
   @override
   Widget build(BuildContext context) {
+    final p = context.palette;
     final controller = widget.controller;
     final selected = controller.selected.contains(widget.location);
     final ids = selected ? controller.selected : {widget.location};
-    return Draggable<SourceCategoryDrag>(
+    final grip = Draggable<SourceCategoryDrag>(
       data: SourceCategoryDrag(controller, ids),
-      affinity: Axis.horizontal,
       maxSimultaneousDrags: controller.busy ? 0 : 1,
+      dragAnchorStrategy: pointerDragAnchorStrategy,
       onDragStarted: () => setState(() => _dragging = true),
       onDragEnd: (_) {
         if (mounted) setState(() => _dragging = false);
       },
       feedback: Material(
-        color: context.palette.raised,
+        color: p.pop,
         borderRadius: BorderRadius.circular(AppRadii.sm),
         elevation: 6,
         child: Padding(
-          padding: const EdgeInsets.all(AppSpacing.md),
-          child: Text('${ids.length} 项',
-              style: TextStyle(
-                  fontSize: AppType.label, color: context.palette.textMain)),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Text(
+            '${ids.length} 项',
+            style: TextStyle(fontSize: AppType.label, color: p.t1),
+          ),
         ),
       ),
-      child: Semantics(
-        key: ValueKey('source-category-selection:${widget.location}'),
-        container: true,
-        selected: selected,
-        child: Material(
-          color: selected || _dragging
-              ? context.palette.selectionFill
-              : context.palette.panel,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(AppRadii.sm),
-            side: BorderSide(
-              color: selected || _dragging || _focused
-                  ? context.palette.selectionInk
-                  : Colors.transparent,
-              width: selected || _dragging ? 3 : 1,
+      child: MouseRegion(
+        cursor: controller.busy
+            ? SystemMouseCursors.basic
+            : SystemMouseCursors.grab,
+        child: SizedBox(
+          key: ValueKey('source-drag:${widget.location}'),
+          width: 24,
+          height: 28,
+          child: Tooltip(
+            message: '拖动 ${ids.length} 项到分类',
+            child: Icon(Icons.drag_indicator_rounded, size: 16, color: p.t3),
+          ),
+        ),
+      ),
+    );
+    final leading = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        grip,
+        SizedBox.square(
+          dimension: 28,
+          child: FocusOutline(
+            radius: AppRadii.xs,
+            child: Checkbox(
+              key: ValueKey('source-category-checkbox:${widget.location}'),
+              semanticLabel: '选择 ${widget.label}',
+              value: selected,
+              visualDensity: VisualDensity.compact,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              activeColor: p.accent,
+              checkColor: p.onAccent,
+              side: BorderSide(color: p.ctl),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(5),
+              ),
+              onChanged: controller.busy
+                  ? null
+                  : (_) => controller.toggle(widget.location),
             ),
           ),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: controller.busy
-                ? null
-                : () => controller.toggle(widget.location),
-            onFocusChange: (value) => setState(() => _focused = value),
-            child: Padding(
-              padding: const EdgeInsets.all(AppSpacing.sm),
-              child: LayoutBuilder(builder: (context, constraints) {
-                final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
-                final inlineActions = constraints.maxWidth >=
-                    320 +
-                        widget.actions.length * 40 +
-                        (scale - 1) * 160 +
-                        64 * scale;
-                final actions = _buildActions(context);
-                final content = Row(children: [
-                  SizedBox(
-                    width: 36,
-                    height: 36,
-                    child: Checkbox(
-                      key: ValueKey(
-                          'source-category-checkbox:${widget.location}'),
-                      semanticLabel: '选择 ${widget.label}',
-                      value: selected,
-                      visualDensity: VisualDensity.compact,
-                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      activeColor: context.palette.selectionInk,
-                      checkColor: context.palette.onSelectionInk,
-                      onChanged: controller.busy
-                          ? null
-                          : (_) => controller.toggle(widget.location),
+        ),
+      ],
+    );
+    final name = GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      excludeFromSemantics: true,
+      onTap: controller.busy ? null : () => controller.toggle(widget.location),
+      child: widget.icon == null
+          ? widget.child
+          : Row(
+              children: [
+                Icon(widget.icon, size: 16, color: p.t3),
+                const SizedBox(width: 6),
+                Expanded(child: widget.child),
+              ],
+            ),
+    );
+    final categoryText = widget.category.isEmpty ? '未分类' : widget.category;
+    final category = Tooltip(
+      message: '分类：$categoryText',
+      child: Text(
+        categoryText,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: AppType.label,
+          color: widget.category.isEmpty ? p.t3 : p.t2,
+        ),
+      ),
+    );
+    final config = widget.type != null;
+    final actions = Wrap(
+      alignment: WrapAlignment.end,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 4,
+      runSpacing: 4,
+      children: widget.actions,
+    );
+    return Semantics(
+      key: ValueKey('source-category-selection:${widget.location}'),
+      container: true,
+      selected: selected,
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: Material(
+          color: selected || _dragging
+              ? p.wash
+              : _hovered
+              ? p.s2
+              : p.s1,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                if (SourceTableColumns.fits(
+                  context,
+                  constraints.maxWidth,
+                  config: config,
+                )) {
+                  return ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 30),
+                    child: SourceTableColumns(
+                      config: config,
+                      leading: leading,
+                      name: name,
+                      category: category,
+                      type: widget.type,
+                      status: widget.status,
+                      actions: actions,
                     ),
-                  ),
-                  if (widget.icon case final icon?) ...[
-                    const SizedBox(width: AppSpacing.sm),
-                    Icon(icon, size: 18, color: context.palette.textSub),
-                  ],
-                  const SizedBox(width: 12),
-                  Expanded(child: widget.child),
-                  if (selected) ...[
+                  );
+                }
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        leading,
+                        const SizedBox(width: 8),
+                        Expanded(child: name),
+                      ],
+                    ),
                     Padding(
-                      padding: const EdgeInsets.only(left: AppSpacing.sm),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 6, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: context.palette.selectionInk,
-                          borderRadius: BorderRadius.circular(AppRadii.xs),
-                        ),
-                        child: Text(
-                          '已选中',
-                          style: TextStyle(
-                            fontSize: AppType.caption,
-                            fontWeight: FontWeight.w700,
-                            color: context.palette.onSelectionInk,
-                          ),
-                        ),
+                      padding: const EdgeInsetsDirectional.only(
+                        start: 60,
+                        top: 4,
+                      ),
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [?widget.type, category, ?widget.status],
                       ),
                     ),
-                  ] else ...[
-                    const SizedBox(width: 56),
+                    if (widget.actions.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      actions,
+                    ],
                   ],
-                  if (inlineActions && widget.actions.isNotEmpty) ...[
-                    const SizedBox(width: AppSpacing.md),
-                    actions,
-                  ],
-                  const SizedBox(width: AppSpacing.sm),
-                  SizedBox(
-                    key: ValueKey('source-drag:${widget.location}'),
-                    width: 24,
-                    height: 36,
-                    child: Tooltip(
-                      message: '拖动 ${ids.length} 项到左侧分类',
-                      child: Icon(Icons.drag_indicator_rounded,
-                          size: 18, color: context.palette.textSub),
-                    ),
-                  ),
-                ]);
-                return Column(mainAxisSize: MainAxisSize.min, children: [
-                  content,
-                  if (!inlineActions && widget.actions.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: AppSpacing.xs),
-                      child: Align(
-                          alignment: Alignment.centerRight, child: actions),
-                    ),
-                ]);
-              }),
+                );
+              },
             ),
           ),
         ),

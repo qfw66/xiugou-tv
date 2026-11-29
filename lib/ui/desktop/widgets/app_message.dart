@@ -61,11 +61,15 @@ class AppMessageData {
   /// 可选的内联按钮
   final AppMessageAction? action;
 
+  /// Called once when this message finishes leaving.
+  final VoidCallback? onDismissed;
+
   const AppMessageData({
     required this.message,
     this.type = AppMessageType.info,
     this.duration,
     this.action,
+    this.onDismissed,
   });
 
   /// 默认 3 秒；带按钮或错误 / 警告类 5 秒（skill：toast 停留 3–5 秒）。
@@ -91,12 +95,14 @@ void showAppMessage(
   Duration? duration,
   AppMessageAction? action,
 }) {
-  appMessageKey.currentState?.show(AppMessageData(
-    message: message,
-    type: type,
-    duration: duration,
-    action: action,
-  ));
+  appMessageKey.currentState?.show(
+    AppMessageData(
+      message: message,
+      type: type,
+      duration: duration,
+      action: action,
+    ),
+  );
 }
 
 /// 消息卡片宿主：挂到 `MaterialApp.builder` 的 Stack 顶层。
@@ -117,27 +123,40 @@ class AppMessageHostState extends State<AppMessageHost> {
   final List<_MessageEntry> _entries = [];
   int _nextId = 0;
 
-  /// 追加一条消息；同文案同类型合并到现有条目并重置倒计时。
-  void show(AppMessageData data) {
-    if (!mounted) return;
+  /// Appends a message and returns a handle that dismisses only that message.
+  /// Messages with a completion callback remain independent, even if their
+  /// display text is identical.
+  VoidCallback? show(AppMessageData data) {
+    if (!mounted) return null;
+    late _MessageEntry shown;
     setState(() {
       for (final entry in _entries) {
-        if (entry.leaving) continue;
+        if (entry.leaving ||
+            entry.data.onDismissed != null ||
+            data.onDismissed != null) {
+          continue;
+        }
         if (entry.data.message == data.message &&
             entry.data.type == data.type) {
           entry.data = data;
           entry.revision++;
+          shown = entry;
           return;
         }
       }
-      _entries.add(_MessageEntry(id: _nextId++, data: data));
+      shown = _MessageEntry(id: _nextId++, data: data);
+      _entries.add(shown);
       final active = _entries.where((entry) => !entry.leaving).toList();
-      if (active.length > maxVisible) {
-        for (final entry in active.take(active.length - maxVisible)) {
-          entry.leaving = true;
-        }
+      for (final entry in active.take(
+        (active.length - maxVisible).clamp(0, maxVisible),
+      )) {
+        entry.leaving = true;
       }
     });
+    return () {
+      if (!mounted || shown.leaving || !_entries.contains(shown)) return;
+      setState(() => shown.leaving = true);
+    };
   }
 
   /// 逐条播退出动画后清空。
@@ -151,8 +170,9 @@ class AppMessageHostState extends State<AppMessageHost> {
   }
 
   void _remove(_MessageEntry entry) {
-    if (!mounted) return;
+    if (!mounted || !_entries.contains(entry)) return;
     setState(() => _entries.remove(entry));
+    entry.data.onDismissed?.call();
   }
 
   @override
@@ -163,18 +183,21 @@ class AppMessageHostState extends State<AppMessageHost> {
       if (children.isNotEmpty) {
         children.add(const SizedBox(height: AppSpacing.sm));
       }
-      children.add(_AppMessageCard(
-        key: ValueKey('app-message-${entry.id}'),
-        entry: entry,
-        onGone: () => _remove(entry),
-      ));
+      children.add(
+        _AppMessageCard(
+          key: ValueKey('app-message-${entry.id}'),
+          entry: entry,
+          onGone: () => _remove(entry),
+        ),
+      );
     }
     return Align(
       alignment: Alignment.topCenter,
       child: Padding(
         // 顶部让开标题栏（窗口控制区），消息从标题栏下方 8px 起排。
-        padding:
-            const EdgeInsets.only(top: kDesktopTitleBarHeight + AppSpacing.sm),
+        padding: const EdgeInsets.only(
+          top: kDesktopTitleBarHeight + AppSpacing.sm,
+        ),
         child: Column(mainAxisSize: MainAxisSize.min, children: children),
       ),
     );
@@ -232,6 +255,7 @@ class _AppMessageCardState extends State<_AppMessageCard>
 
   bool _hovered = false;
   bool _leaving = false;
+  bool? _accessibleNavigation;
 
   /// 已消费的合并计数：entry 是同一可变对象，不能靠旧 widget 引用判断变化。
   int _seenRevision = 0;
@@ -240,11 +264,25 @@ class _AppMessageCardState extends State<_AppMessageCard>
   void initState() {
     super.initState();
     _seenRevision = widget.entry.revision;
-    _presence.forward();
+    _remaining = widget.entry.data.effectiveDuration;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduced = AppMotion.reduced(context);
+    _presence.duration = reduced ? Duration.zero : AppMotion.enter;
+    _presence.reverseDuration = reduced ? Duration.zero : AppMotion.exit;
+    final accessible = MediaQuery.accessibleNavigationOf(context);
+    final first = _accessibleNavigation == null;
+    final changed = _accessibleNavigation != accessible;
+    if (changed) _pauseCountdown();
+    _accessibleNavigation = accessible;
+    if (first) _presence.forward();
     if (widget.entry.leaving) {
       _leave();
-    } else {
-      _startCountdown(widget.entry.data.effectiveDuration);
+    } else if (changed && !_hovered && !_leaving) {
+      _startCountdown(_remaining);
     }
   }
 
@@ -252,6 +290,9 @@ class _AppMessageCardState extends State<_AppMessageCard>
   void _startCountdown(Duration remaining) {
     _timer?.cancel();
     _remaining = remaining;
+    if (widget.entry.data.action != null && _accessibleNavigation == true) {
+      return;
+    }
     _armedAt = DateTime.now();
     _timer = Timer(remaining, _leave);
   }
@@ -384,6 +425,7 @@ class _AppMessageCardState extends State<_AppMessageCard>
                         _MessageActionButton(
                           action: data.action!,
                           onTap: () {
+                            if (_leaving || widget.entry.leaving) return;
                             data.action!.onPressed();
                             _leave();
                           },
@@ -428,16 +470,15 @@ class _MessageActionButtonState extends State<_MessageActionButton> {
         child: GestureDetector(
           onTap: widget.onTap,
           behavior: HitTestBehavior.opaque,
-          child: AnimatedContainer(
-            duration: AppMotion.base,
-            padding: const EdgeInsets.symmetric(
-              horizontal: AppSpacing.sm,
-              vertical: AppSpacing.xs,
-            ),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 24),
+            alignment: Alignment.center,
+            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
             decoration: BoxDecoration(
               color: _hovered ? palette.hover : null,
-              borderRadius:
-                  const BorderRadius.all(Radius.circular(AppRadii.sm)),
+              borderRadius: const BorderRadius.all(
+                Radius.circular(AppRadii.sm),
+              ),
             ),
             child: Text(
               widget.action.label,

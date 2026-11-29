@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -9,6 +10,9 @@ import 'package:flutter/painting.dart';
 
 import '../../../core/api/douban_repository.dart';
 import '../../../core/net/http_client_factory.dart';
+import '../../../core/net/tmdb_image_router.dart';
+import '../../../core/settings/models/tmdb_preferences.dart';
+import '../widgets/tmdb_artwork_image.dart';
 import 'douban_poster_image.dart';
 
 /// 站源海报地址的解析结果。
@@ -122,6 +126,10 @@ ImageProvider? posterImageProvider(String pic, {int? targetWidth}) {
     final image = MemoryImage(bytes);
     return targetWidth == null ? image : ResizeImage(image, width: targetWidth);
   }
+  if (TmdbImageEndpoint.ownsUrl(source.url)) {
+    final image = tmdbArtworkImage(source.url);
+    return targetWidth == null ? image : ResizeImage(image, width: targetWidth);
+  }
   if (DoubanRepository.isDoubanPoster(source.url)) {
     return DoubanPosterImage(source.url, targetWidth: targetWidth);
   }
@@ -132,6 +140,74 @@ ImageProvider? posterImageProvider(String pic, {int? targetWidth}) {
   return targetWidth == null
       ? network
       : ResizeImage(network, width: targetWidth);
+}
+
+/// Decodes a catalog thumbnail for BoxFit.cover within its existing width cap.
+ImageProvider? coverPosterImageProvider(
+  String pic, {
+  required int pixelWidth,
+  required int pixelHeight,
+  required int maxWidth,
+}) {
+  if (pixelWidth >= maxWidth) {
+    return posterImageProvider(pic, targetWidth: maxWidth);
+  }
+  final source = posterImageProvider(pic);
+  return source == null
+      ? null
+      : _CoverPosterImage(source, (pixelWidth, pixelHeight, maxWidth));
+}
+
+typedef _CoverPosterBox = (int, int, int);
+typedef _CoverPosterKey = (Object, _CoverPosterBox);
+
+class _CoverPosterImage extends ImageProvider<_CoverPosterKey> {
+  const _CoverPosterImage(this.source, this.box);
+
+  final ImageProvider source;
+  final _CoverPosterBox box;
+
+  @override
+  Future<_CoverPosterKey> obtainKey(ImageConfiguration configuration) =>
+      source.obtainKey(configuration).then((key) => (key, box));
+
+  @override
+  ImageStreamCompleter loadImage(
+    _CoverPosterKey key,
+    ImageDecoderCallback decode,
+  ) {
+    final (boxWidth, boxHeight, maxWidth) = key.$2;
+    return source.loadImage(
+      key.$1,
+      (buffer, {getTargetSize}) => decode(
+        buffer,
+        getTargetSize: (width, height) {
+          // Wide sources need enough height for cover, even in a narrow tile.
+          final coverWidth = math.max(
+            boxWidth,
+            (boxHeight * width / height).ceil(),
+          );
+          final target = math.min(width, math.min(maxWidth, coverWidth));
+          final sourceTarget = getTargetSize?.call(width, height);
+          final limitedWidth = math.min(target, sourceTarget?.width ?? width);
+          return ui.TargetImageSize(
+            width: limitedWidth,
+            height: math.max(1, (height * limitedWidth / width).round()),
+          );
+        },
+      ),
+    )..addEphemeralErrorListener((_, _) {
+      // The wrapped provider can evict its own key, not this resize variant.
+      scheduleMicrotask(() => PaintingBinding.instance.imageCache.evict(key));
+    });
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is _CoverPosterImage && source == other.source && box == other.box;
+
+  @override
+  int get hashCode => Object.hash(source, box);
 }
 
 final _inlinePosters = <String, Uint8List>{};
@@ -241,6 +317,9 @@ class SitePosterImage extends ImageProvider<SitePosterImage> {
   }
 
   static Future<Uint8List> _get(String url, Map<String, String> headers) async {
+    if (TmdbImageEndpoint.ownsUrl(url)) {
+      return TmdbImageRouter.shared.readBytes(url);
+    }
     final request = await _client.getUrl(Uri.parse(url)).timeout(_timeout);
     // 必须 set：add 会与 dart:io 默认 UA 叠成两条
     headers.forEach(request.headers.set);

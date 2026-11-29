@@ -7,14 +7,17 @@ import 'package:path/path.dart' as p;
 
 import '../storage/data_directory_manager.dart';
 import 'config_decoder.dart';
+import 'models/vod_config.dart';
 
-/// 猫源本地包（`catvod-local.zip` 这类压缩包）导入。
+part 'cat_local_package_config.dart';
+part 'cat_local_package_node.dart';
+
+/// 本地包导入：按配置内容识别入口，保留配置声明的引擎和资源目录。
 ///
-/// 包内有 JSON 配置文件和 JAR 即可导入，不要求固定名称、爬虫声明或 MD5。
 /// 1. 读取 ZIP 中央目录，检查路径越界、符号链接及条目数与体积上限；
 /// 2. 用系统 tar 解压到数据目录 `catvod/.staging-*`；
-/// 3. 检查解压完整性，选择 JSON 和 JAR，保留包内文件原文；
-/// 4. 原子发布到正式目录，配置内容由 `ConfigRepository.loadFromFile` 解析。
+/// 3. 检查解压完整性、配置入口及其引用，不执行包内脚本；
+/// 4. 原子发布到正式目录，原始配置由 `ConfigRepository.loadFromFile` 解析。
 ///
 /// 任何一步失败都会清掉临时目录，不会留下半套包。
 class CatLocalPackageImporter {
@@ -30,8 +33,8 @@ class CatLocalPackageImporter {
   /// 数据目录根（其下的 `catvod/` 存本地包）；默认当前数据目录。
   final String? _dataRoot;
 
-  /// 包含脚本库的配置可有上百项；条目数与解压字节数分别设限。
-  static const int maxEntries = 256;
+  /// ZIP 中央目录的文件和目录合计上限，与配置站点数和解压体积无关。
+  static const int maxEntries = 2048;
 
   /// 单个条目解压后大小上限。
   static const int maxEntryBytes = 128 * 1024 * 1024;
@@ -51,21 +54,14 @@ class CatLocalPackageImporter {
   Future<CatLocalPackageResult> import(String zipPath) async {
     final archive = File(zipPath);
     if (!await archive.exists()) {
-      throw const CatLocalPackageException('找不到猫源包文件，请重新选择');
+      throw const CatLocalPackageException('找不到本地包文件，请重新选择');
     }
     if (p.extension(zipPath).toLowerCase() != '.zip') {
-      throw const CatLocalPackageException('请选择 .zip 格式的猫源本地包');
+      throw const CatLocalPackageException('请选择 ZIP 格式的本地包');
     }
-    final length = await archive.length();
-    if (length == 0) {
-      throw const CatLocalPackageException('猫源包是空文件，无法导入');
-    }
-    if (length > maxArchiveBytes) {
-      throw const CatLocalPackageException('猫源包过大（超过 256 MB），已拒绝导入');
-    }
-    final bytes = await archive.readAsBytes();
-    final entries = _ZipDirectory.read(bytes);
-    _validateEntries(entries);
+    final bytes = await _readArchive(archive);
+    final entries = _validatedEntries(bytes);
+    _LocalCatNodePackage.rejectIfPresent(bytes, entries);
 
     final root = Directory(p.join(_rootPath(), 'catvod'));
     await root.create(recursive: true);
@@ -81,7 +77,9 @@ class CatLocalPackageImporter {
         id: id,
         directory: target.path,
         configPath: p.join(target.path, _toPlatform(verified.configRelative)),
-        jarPath: p.join(target.path, _toPlatform(verified.jarRelative)),
+        jarPath: verified.jarRelative.isEmpty
+            ? ''
+            : p.join(target.path, _toPlatform(verified.jarRelative)),
         jarMd5: verified.jarMd5,
         siteCount: verified.siteCount,
       );
@@ -89,6 +87,38 @@ class CatLocalPackageImporter {
       if (await staging.exists()) {
         await staging.delete(recursive: true).catchError((_) => staging);
       }
+    }
+  }
+
+  /// Diagnose a directly selected ZIP without extracting or publishing anything.
+  static Future<void> checkCatNodeArchive(File archive) async {
+    final bytes = await _readArchive(archive);
+    _LocalCatNodePackage.rejectIfPresent(bytes, _validatedEntries(bytes));
+  }
+
+  static List<_ZipEntry> _validatedEntries(Uint8List bytes) {
+    final entries = _ZipDirectory.read(bytes);
+    _validateEntries(entries);
+    return entries;
+  }
+
+  static Future<Uint8List> _readArchive(File archive) async {
+    final handle = await archive.open();
+    try {
+      final length = await handle.length();
+      if (length == 0) {
+        throw const CatLocalPackageException('本地包是空文件，无法导入');
+      }
+      if (length > maxArchiveBytes) {
+        throw const CatLocalPackageException('本地包过大（超过 256 MB），已拒绝导入');
+      }
+      final bytes = await handle.read(length + 1);
+      if (bytes.length != length || await handle.length() != length) {
+        throw const CatLocalPackageException('本地包在读取时发生变化，请重新选择');
+      }
+      return bytes;
+    } finally {
+      await handle.close();
     }
   }
 
@@ -120,28 +150,28 @@ class CatLocalPackageImporter {
 
   static void _validateEntries(List<_ZipEntry> entries) {
     if (entries.isEmpty) {
-      throw const CatLocalPackageException('猫源包是空的（没有任何文件）');
+      throw const CatLocalPackageException('本地包是空的（没有任何文件）');
     }
     final files = entries.where((entry) => !entry.isDirectory).toList();
     if (files.isEmpty) {
-      throw const CatLocalPackageException('猫源包里没有文件，只有目录');
+      throw const CatLocalPackageException('本地包里没有文件，只有目录');
     }
     var total = 0;
     for (final entry in entries) {
       if (entry.isSymlink) {
         throw CatLocalPackageException(
-          '猫源包包含符号链接条目（${entry.name}），可能指向包外路径，已拒绝导入',
+          '本地包包含符号链接条目（${entry.name}），可能指向包外路径，已拒绝导入',
         );
       }
       _validateEntryName(entry.name);
       if (entry.uncompressedSize > maxEntryBytes) {
         throw CatLocalPackageException(
-          '猫源包里的文件过大（${entry.name} 超过 128 MB），已拒绝导入',
+          '本地包里的文件过大（${entry.name} 超过 128 MB），已拒绝导入',
         );
       }
       total += entry.uncompressedSize;
       if (total > maxTotalBytes) {
-        throw const CatLocalPackageException('猫源包解压后超过 256 MB，已拒绝导入');
+        throw const CatLocalPackageException('本地包解压后超过 256 MB，已拒绝导入');
       }
     }
   }
@@ -150,29 +180,29 @@ class CatLocalPackageImporter {
   static void _validateEntryName(String rawName) {
     final name = rawName.replaceAll('\\', '/');
     if (name.trim().isEmpty) {
-      throw const CatLocalPackageException('猫源包包含空文件名，已拒绝导入');
+      throw const CatLocalPackageException('本地包包含空文件名，已拒绝导入');
     }
     if (name.contains('\u0000')) {
-      throw const CatLocalPackageException('猫源包文件名包含非法字符，已拒绝导入');
+      throw const CatLocalPackageException('本地包文件名包含非法字符，已拒绝导入');
     }
     if (name.startsWith('/') || RegExp(r'^[A-Za-z]:').hasMatch(name)) {
-      throw CatLocalPackageException('猫源包内的路径是绝对路径（$rawName），已拒绝导入');
+      throw CatLocalPackageException('本地包内的路径是绝对路径（$rawName），已拒绝导入');
     }
     if (name.length > maxPathLength) {
-      throw CatLocalPackageException('猫源包内的路径过长（${name.length} 个字符），已拒绝导入');
+      throw const CatLocalPackageException('本地包内的路径过长，已拒绝导入');
     }
     for (final segment in name.split('/')) {
       if (segment == '..') {
-        throw CatLocalPackageException('猫源包内包含越级路径（$rawName），已拒绝导入');
+        throw CatLocalPackageException('本地包内包含越级路径（$rawName），已拒绝导入');
       }
       if (segment.isEmpty) continue;
       if (segment.contains(':') ||
           segment.contains('*') ||
           segment.contains('?')) {
-        throw CatLocalPackageException('猫源包内的文件名包含非法字符（$rawName），已拒绝导入');
+        throw CatLocalPackageException('本地包内的文件名包含非法字符（$rawName），已拒绝导入');
       }
       if (segment.endsWith('.') || segment.endsWith(' ')) {
-        throw CatLocalPackageException('猫源包内的文件名以空格或点结尾（$rawName），已拒绝导入');
+        throw CatLocalPackageException('本地包内的文件名以空格或点结尾（$rawName），已拒绝导入');
       }
     }
   }
@@ -198,14 +228,14 @@ class CatLocalPackageImporter {
       ]);
     } on ProcessException {
       throw const CatLocalPackageException(
-        '系统未提供 tar，无法解压猫源包（需要 Windows 10 及以上自带的 tar.exe）',
+        '系统未提供 tar，无法解压本地包（需要 Windows 10 及以上自带的 tar.exe）',
       );
     }
     if (result.exitCode != 0) {
       final stderr = (result.stderr ?? '').toString().trim();
       final detail = stderr.isEmpty ? '' : '：${_shorten(stderr)}';
       throw CatLocalPackageException(
-        '解压猫源包失败（tar 退出码 ${result.exitCode}）$detail',
+        '解压本地包失败（tar 退出码 ${result.exitCode}）$detail',
       );
     }
   }
@@ -232,13 +262,13 @@ class CatLocalPackageImporter {
       final bytes = await file.length();
       if (bytes > maxEntryBytes) {
         throw CatLocalPackageException(
-          '猫源包里的文件过大（${_relativePosix(packageDir.path, file.path)}，超过 128 MB），已拒绝导入',
+          '本地包里的文件过大（${_relativePosix(packageDir.path, file.path)}，超过 128 MB），已拒绝导入',
         );
       }
       totalBytes += bytes;
     }
     if (totalBytes > maxTotalBytes) {
-      throw const CatLocalPackageException('猫源包解压后超过 256 MB，已拒绝导入');
+      throw const CatLocalPackageException('本地包解压后超过 256 MB，已拒绝导入');
     }
     // 解压结果要和压缩包对得上：缺文件说明 tar 没解全（或被杀软拦截）。
     final expected = entries
@@ -252,65 +282,16 @@ class CatLocalPackageImporter {
       );
     }
 
-    final configKey = _selectFile(
-      files.keys,
-      '.json',
-      preferredName: 'config.json',
-    );
-    if (configKey == null) {
-      throw const CatLocalPackageException('猫源包不完整：缺少 JSON 配置文件（.json）');
-    }
-    final jarKey = _selectFile(files.keys, '.jar');
-    if (jarKey == null) {
-      throw const CatLocalPackageException('猫源包不完整：缺少爬虫 JAR 文件（.jar）');
-    }
-
-    var siteCount = 0;
-    try {
-      final decoded = ConfigDecoder.decode(
-        await files[configKey]!.readAsString(),
-      );
-      if (decoded is Map && decoded['sites'] is List) {
-        siteCount = (decoded['sites'] as List).length;
-      }
-    } on FormatException {
-      // 这里只统计可识别的站点，配置解析错误留给后续加载流程。
-    }
-
+    final selected = await _LocalPackageConfig.select(files);
+    final jarKey = selected.jarRelative;
     return _VerifiedPackage(
-      configRelative: configKey,
-      jarRelative: jarKey,
-      jarMd5: (await md5.bind(files[jarKey]!.openRead()).first).toString(),
-      siteCount: siteCount,
+      configRelative: selected.configRelative,
+      jarRelative: jarKey ?? '',
+      jarMd5: jarKey == null
+          ? ''
+          : (await md5.bind(files[jarKey]!.openRead()).first).toString(),
+      siteCount: selected.siteCount,
     );
-  }
-
-  /// 优先配置惯用名，其余候选按目录深度及文件名排序，不依赖解压枚举顺序。
-  static String? _selectFile(
-    Iterable<String> keys,
-    String extension, {
-    String? preferredName,
-  }) {
-    final candidates = keys
-        .where((key) => p.posix.extension(key).toLowerCase() == extension)
-        .toList();
-    candidates.sort((left, right) {
-      if (preferredName != null) {
-        final leftPreferred =
-            p.posix.basename(left).toLowerCase() == preferredName;
-        final rightPreferred =
-            p.posix.basename(right).toLowerCase() == preferredName;
-        if (leftPreferred != rightPreferred) return leftPreferred ? -1 : 1;
-      }
-      final depth = p.posix
-          .split(left)
-          .length
-          .compareTo(p.posix.split(right).length);
-      if (depth != 0) return depth;
-      final name = left.toLowerCase().compareTo(right.toLowerCase());
-      return name != 0 ? name : left.compareTo(right);
-    });
-    return candidates.isEmpty ? null : candidates.first;
   }
 
   /// 把 `archive/.staging-x/` 换成正式目录：先备份旧包，失败回滚。
@@ -324,7 +305,7 @@ class CatLocalPackageImporter {
       if (hadOld && await backup.exists()) {
         await _renamePackageDirectory(backup, target.path);
       }
-      throw CatLocalPackageException('写入猫源包目录失败（$error）');
+      throw CatLocalPackageException('写入本地包目录失败（$error）');
     }
     if (await backup.exists()) {
       await backup.delete(recursive: true).catchError((_) => backup);
@@ -373,7 +354,7 @@ class CatLocalPackageImporter {
 typedef CatPackageExtractor =
     Future<void> Function(File archive, Directory destination);
 
-/// 导入成功的结果：路径都在数据目录下，可直接交给 `loadFromFile`。
+/// 导入结果：[configPath] 可交给 `loadFromFile`，引擎能力由现有运行时决定。
 class CatLocalPackageResult {
   const CatLocalPackageResult({
     required this.id,
@@ -387,7 +368,11 @@ class CatLocalPackageResult {
   final String id;
   final String directory;
   final String configPath;
+
+  /// 首个已引用的本地 JAR（兼容唯一未声明 JAR 的旧包）；无本地 JAR 时为空。
   final String jarPath;
+
+  /// [jarPath] 对应文件的实际摘要；无本地 JAR 时为空，原配置 MD5 保留原文。
   final String jarMd5;
   final int siteCount;
 }
@@ -416,19 +401,21 @@ class _VerifiedPackage {
   final int siteCount;
 }
 
-/// 压缩包中央目录里的一个条目（只读，不参与解压）。
+/// 压缩包中央目录里的一个只读条目。
 class _ZipEntry {
   const _ZipEntry({
     required this.name,
     required this.uncompressedSize,
     required this.isDirectory,
     required this.isSymlink,
+    required this.centralOffset,
   });
 
   final String name;
   final int uncompressedSize;
   final bool isDirectory;
   final bool isSymlink;
+  final int centralOffset;
 }
 
 /// 极简 zip 中央目录读取：只为解压前的安全校验，不引入第三方依赖。
@@ -462,7 +449,7 @@ class _ZipDirectory {
     final entryCount = data.getUint16(end + 10, Endian.little);
     if (entryCount > CatLocalPackageImporter.maxEntries) {
       throw CatLocalPackageException(
-        '猫源包条目过多（$entryCount 个，最多 ${CatLocalPackageImporter.maxEntries} 个），已拒绝导入',
+        '本地包条目过多（$entryCount 个，最多 ${CatLocalPackageImporter.maxEntries} 个），已拒绝导入',
       );
     }
     final directorySize = data.getUint32(end + 12, Endian.little);
@@ -502,6 +489,7 @@ class _ZipDirectory {
           isDirectory:
               name.endsWith('/') || (unix && (mode & 0xF000) == 0x4000),
           isSymlink: unix && (mode & 0xF000) == 0xA000,
+          centralOffset: offset,
         ),
       );
       offset += 46 + nameLength + extraLength + commentLength;

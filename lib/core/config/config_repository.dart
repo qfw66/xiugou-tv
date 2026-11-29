@@ -2,17 +2,22 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:dio/dio.dart';
+import 'package:path/path.dart' as p;
 import '../api/models/vod_models.dart';
 import '../companion/companion_spider_api.dart';
 import '../history/history_match.dart';
 import '../danmaku/danmaku_api.dart';
+import '../live/live_playlist_detection.dart';
+import '../live/live_text_loader.dart';
 import '../net/ascii_url.dart';
 import '../net/http_client_factory.dart';
 import '../net/relative_url.dart';
 import '../net/site_icon_url.dart';
+import 'cat_local_package.dart';
 import 'config_credentials.dart';
 import 'config_decoder.dart';
 import 'config_network_error.dart';
+import 'local_python_config_importer.dart';
 import 'models/desktop_window_config.dart';
 import 'models/builtin_sites.dart';
 import 'models/config_snapshot.dart';
@@ -21,6 +26,7 @@ import 'models/home_site_preference.dart';
 import 'models/vod_config.dart';
 import 'pg_package_resources.dart';
 import 'windows_config_storage.dart';
+import '../storage/data_directory_manager.dart';
 import '../storage/data_restore_guard.dart';
 
 export 'models/config_snapshot.dart' show ConfigSourceKind;
@@ -30,11 +36,60 @@ class DepotEntry {
   final String name;
   final String url;
 
-  const DepotEntry({required this.name, required this.url});
+  final bool unnamed;
+  final String? icon;
+
+  /// 同一文档直接声明的配置；选择时保留本层身份，不再请求自身。
+  final String? content;
+  const DepotEntry({
+    required this.name,
+    required this.url,
+    this.unnamed = false,
+    this.icon,
+    this.content,
+  });
 }
 
 /// 多仓选择回调：请用户从清单中选择条目，返回下标；返回 null 表示取消
 typedef DepotSelector = Future<int?> Function(List<DepotEntry> entries);
+
+/// [path] excludes the root source; [selectedIndex] only marks the saved path.
+typedef DepotLevel = ({
+  List<DepotEntry> entries,
+  List<String> path,
+  int? selectedIndex,
+});
+
+typedef DepotNavigator = Future<DepotChoice> Function(DepotLevel level);
+
+sealed class DepotChoice {
+  const DepotChoice();
+  const factory DepotChoice.select(int index) = _DepotPick;
+  const factory DepotChoice.back() = _DepotBack;
+  const factory DepotChoice.cancel() = _DepotCancel;
+}
+
+final class _DepotPick extends DepotChoice {
+  const _DepotPick(this.index);
+  final int index;
+}
+
+final class _DepotBack extends DepotChoice {
+  const _DepotBack();
+}
+
+final class _DepotCancel extends DepotChoice {
+  const _DepotCancel();
+}
+
+class _DepotBrowse {
+  _DepotBrowse(this.navigate, this.cancelToken, {required this.hasSavedSelection});
+
+  final DepotNavigator navigate;
+  final CancelToken? cancelToken;
+  final bool hasSavedSelection;
+  final documents = <String, Response<String>>{};
+}
 
 /// 用户取消多仓选择时抛出的信号
 class DepotSelectionCancelled implements Exception {
@@ -55,8 +110,15 @@ class ConfigLoadSuperseded implements Exception {
 class _ResolvedConfig {
   final String rawContent;
   final List<String> depotPath;
+  final String? sourceIcon;
+  final String? contentBaseUrl;
 
-  const _ResolvedConfig(this.rawContent, this.depotPath);
+  const _ResolvedConfig(
+    this.rawContent,
+    this.depotPath, {
+    this.sourceIcon,
+    this.contentBaseUrl,
+  });
 }
 
 /// 一次成功加载配置的事件（供配置源历史记录使用）
@@ -67,12 +129,16 @@ class ConfigLoadEvent {
   final String location;
   final int siteCount;
   final int liveCount;
+  final bool? isDepot;
+  final String? icon;
 
   const ConfigLoadEvent({
     required this.kind,
     required this.location,
     required this.siteCount,
     required this.liveCount,
+    this.isDepot,
+    this.icon,
   });
 }
 
@@ -161,6 +227,7 @@ class ConfigRepository {
   List<HistoryRecord> _historyRecords = [];
   int _historyLimit = defaultHistoryLimit;
   List<VodItem> _favorites = [];
+  Future<void> _favoritesSaveChain = Future<void>.value();
   List<Live> _liveFavorites = [];
 
   final StreamController<VodConfig> _vodConfigController =
@@ -210,11 +277,17 @@ class ConfigRepository {
   ///
   /// 凭据按请求主机自动注入：主订阅、多仓子仓与同机接口都经过这里，
   /// 上层不必逐层传账号。401/407 转成 [ConfigAuthRequired] 交给界面提示输入。
-  Future<Response<String>> _fetchText(String url, Options options) async {
+  Future<Response<String>> _fetchText(String url, Options options,
+      {CancelToken? cancelToken}) async {
     final authorized = _authenticated(url, options);
+    final explicitProxy = HttpClientFactory.hasExplicitOutboundProxy;
     try {
-      return await _dio.get<String>(url, options: authorized);
+      return await _dio.get<String>(url, options: authorized, cancelToken: cancelToken);
     } on DioException catch (error) {
+      // An explicit route is authoritative; the legacy retry may use another proxy.
+      if (explicitProxy || HttpClientFactory.hasExplicitOutboundProxy) {
+        throw error.response?.statusCode == 407 ? error : _authError(url, error);
+      }
       final proxy = !_disposed && _isTransportFailure(error)
           ? _systemProxy?.call()
           : null;
@@ -222,7 +295,7 @@ class ConfigRepository {
       final viaProxy =
           _proxyDios.putIfAbsent(proxy, () => _proxyDioFactory(proxy));
       try {
-        return await viaProxy.get<String>(url, options: authorized);
+        return await viaProxy.get<String>(url, options: authorized, cancelToken: cancelToken);
       } on DioException {
         throw _authError(url, error);
       }
@@ -272,6 +345,20 @@ class ConfigRepository {
 
   /// 当前生效的点播配置
   VodConfig get currentVodConfig => _currentVodConfig;
+
+  bool get currentSourceIsDepot =>
+      _currentWindowConfig.depotPath.isNotEmpty ||
+      (_currentSnapshot != null &&
+          _parseDepotEntries(_currentSnapshot!.rawContent) != null);
+
+  String? get currentSourceIcon {
+    final snapshot = _currentSnapshot;
+    if (snapshot == null) return null;
+    if (snapshot.sourceIcon != null) return snapshot.sourceIcon;
+    if (snapshot.depotPath.isNotEmpty) return null;
+    return _sourceIcon(snapshot.rawContent,
+        baseUrl: _configBaseUri(_snapshotBaseUrl(snapshot))?.toString());
+  }
 
   DesktopWindowConfig get currentWindowConfig => _currentWindowConfig;
   Site? get selectedSite => _selectedSite;
@@ -439,7 +526,7 @@ class ConfigRepository {
   }
 
   Stream<List<VodItem>> get favoritesStream async* {
-    yield _favorites;
+    yield favorites;
     yield* _favoritesController.stream;
   }
 
@@ -678,50 +765,46 @@ class ConfigRepository {
     await _persistHistory();
   }
 
-  /// 检查某影片是否已收藏
-  bool isFavorite(String vodId) => _favorites.any((e) => e.id == vodId);
+  bool isFavorite(VodItem item) =>
+      _favorites.any((entry) => entry.favoriteIdentity == item.favoriteIdentity);
 
-  /// 切换收藏状态；落盘失败时撤回内存变更，避免 UI 显示「已保存」。
-  Future<bool> toggleFavorite(VodItem item) async {
-    final index = _favorites.indexWhere((e) => e.id == item.id);
-    VodItem? removed;
-    bool favorited;
-    if (index >= 0) {
-      removed = _favorites.removeAt(index);
-      favorited = false;
-    } else {
-      _favorites.insert(0, item);
-      favorited = true;
-    }
-    _favoritesController.add(_favorites);
-    try {
-      await _storage.saveFavorites(_favorites);
-    } catch (_) {
-      if (removed != null) {
-        // 回退原对象而不是入参，避免把已收藏条目的字段（siteKey 等）降级。
-        _favorites.insert(index, removed);
-      } else {
-        _favorites.removeWhere((e) => e.id == item.id);
-      }
-      _favoritesController.add(_favorites);
-      rethrow;
-    }
-    return favorited;
+  Future<bool> toggleFavorite(VodItem item) => _mutateFavorites(() async {
+        final next = List<VodItem>.of(_favorites);
+        final index = next.indexWhere(
+            (entry) => entry.favoriteIdentity == item.favoriteIdentity);
+        if (index < 0) {
+          next.insert(0, item);
+        } else {
+          next.removeAt(index);
+        }
+        await _saveFavorites(next);
+        return index < 0;
+      });
+
+  Future<void> removeFavorite(VodItem item) => _mutateFavorites(() async {
+        final next = List<VodItem>.of(_favorites);
+        final index = next.indexWhere(
+            (entry) => entry.favoriteIdentity == item.favoriteIdentity);
+        if (index < 0) return;
+        next.removeAt(index);
+        await _saveFavorites(next);
+      });
+
+  Future<T> _mutateFavorites<T>(Future<T> Function() update) {
+    final result = _favoritesSaveChain.then((_) {
+      if (_disposed) throw StateError('配置仓库已关闭');
+      return update();
+    });
+    _favoritesSaveChain = result.then<void>((_) {},
+        onError: (Object _, StackTrace __) {});
+    return result;
   }
 
-  /// 移除指定收藏；落盘失败时恢复原位置并抛错，避免静默丢失。
-  Future<void> removeFavorite(String vodId) async {
-    final index = _favorites.indexWhere((e) => e.id == vodId);
-    if (index < 0) return;
-    final removed = _favorites.removeAt(index);
-    _favoritesController.add(_favorites);
-    try {
-      await _storage.saveFavorites(_favorites);
-    } catch (_) {
-      _favorites.insert(index, removed);
-      _favoritesController.add(_favorites);
-      rethrow;
-    }
+  Future<void> _saveFavorites(List<VodItem> items) async {
+    final next = List<VodItem>.unmodifiable(items);
+    await _storage.saveFavorites(next);
+    _favorites = next;
+    if (!_disposed) _favoritesController.add(next);
   }
 
   /// 该频道是否已收藏（§33）。键用 [Live.key]（分组+名称+地址），
@@ -779,14 +862,46 @@ class ConfigRepository {
   /// 当检测到「多仓（Depot）」清单（如 `{"urls":[...]}`）时：
   /// - 提供 [selectDepot] 则回调请用户选择（返回 null 视为取消并抛出 [DepotSelectionCancelled]）；
   /// - 未提供时仅对同一来源重放 [DesktopWindowConfig.depotPath]，否则选择第一项。
-  Future<VodConfig> loadFromInput(String input,
-      {DepotSelector? selectDepot}) async {
+  Future<VodConfig> loadFromInput(String input, {DepotSelector? selectDepot}) =>
+      _loadFromInput(input, selectDepot: selectDepot);
+
+  /// Resolve one load with explicit choices; a rejected commit keeps the old snapshot.
+  Future<VodConfig> loadSourceInteractively({
+    required ConfigSourceKind kind,
+    required String location,
+    required DepotNavigator navigateDepot,
+    bool Function()? tryBeginCommit,
+    CancelToken? cancelToken,
+  }) {
+    final sourceLocation = kind == ConfigSourceKind.file
+        ? File(location).absolute.path
+        : location.trim();
+    final browse = _DepotBrowse(navigateDepot, cancelToken,
+        hasSavedSelection: _currentSourceKind == kind &&
+            _currentSourceLocation == sourceLocation);
+    bool beginCommit() =>
+        cancelToken?.isCancelled != true && (tryBeginCommit?.call() ?? true);
+    return kind == ConfigSourceKind.file
+        ? _loadFromFile(location, browse: browse, tryBeginCommit: beginCommit)
+        : _loadFromInput(location, browse: browse, tryBeginCommit: beginCommit);
+  }
+
+  Future<VodConfig> loadInputOrHandoff(String input, {DepotSelector? selectDepot}) =>
+      _loadFromInput(input, selectDepot: selectDepot, handoffLivePlaylist: true);
+
+  Future<VodConfig> _loadFromInput(String input,
+      {DepotSelector? selectDepot,
+      bool handoffLivePlaylist = false,
+      _DepotBrowse? browse,
+      bool Function()? tryBeginCommit}) async {
     final generation = _beginLoad();
     final value = input.trim();
     final resolved = await _readInput(
       value,
       selectDepot: selectDepot,
+      browse: browse,
       savedPath: _savedDepotPath(ConfigSourceKind.url, value),
+      liveHandoffGeneration: handoffLivePlaylist ? generation : null,
     );
     final remembered = _isHttpUrl(value);
     return _commitSnapshot(
@@ -795,12 +910,16 @@ class ConfigRepository {
           sourceKind: remembered ? ConfigSourceKind.url : null,
           sourceLocation: remembered ? value : null,
           depotPath: resolved.depotPath,
+          sourceIcon: resolved.sourceIcon,
+          contentBaseUrl: resolved.contentBaseUrl,
         ),
-        generation);
+        generation,
+        tryBeginCommit: tryBeginCommit);
   }
 
   Future<_ResolvedConfig> _readInput(String value,
-      {DepotSelector? selectDepot, List<String> savedPath = const []}) async {
+      {DepotSelector? selectDepot, List<String> savedPath = const [],
+      int? liveHandoffGeneration, _DepotBrowse? browse}) async {
     if (value.isEmpty) {
       throw const FormatException('配置地址或配置内容不能为空');
     }
@@ -809,8 +928,13 @@ class ConfigRepository {
         _normalizeConfigUrl(value),
         visitedUrls: <String>{},
         selectDepot: selectDepot,
+        browse: browse,
         savedPath: savedPath,
+        liveHandoffGeneration: liveHandoffGeneration,
       );
+    }
+    if (liveHandoffGeneration != null && detectLivePlaylist(value) != null) {
+      _handoffLive(liveHandoffGeneration, LivePlaylistHandoff.input(value));
     }
     if (_looksLikeHtml(value) &&
         !RegExp(r'<pre[^>]*>[\s\S]*?<\/pre>', caseSensitive: false)
@@ -819,7 +943,7 @@ class ConfigRepository {
           '输入的内容为 HTML 网页，而非有效的 TVBox 影视配置 JSON 或 Base64 编码');
     }
     return _resolveContent(value,
-        visitedUrls: <String>{}, selectDepot: selectDepot);
+        visitedUrls: <String>{}, selectDepot: selectDepot, browse: browse);
   }
 
   /// 记住某个主机的账号密码：写入内存表并落盘。
@@ -847,6 +971,8 @@ class ConfigRepository {
       location: location,
       siteCount: config.sites.length,
       liveCount: config.lives.length,
+      isDepot: currentSourceIsDepot,
+      icon: currentSourceIcon,
     ));
   }
 
@@ -865,6 +991,9 @@ class ConfigRepository {
 
   /// 导出当前配置到 [filePath]：优先写出缓存原文，缺失时写出规范化 JSON。
   Future<void> exportCurrentConfig(String filePath) async {
+    if (LocalPythonConfigImporter.isScriptPath(filePath)) {
+      throw const FormatException('不能将配置导出到 Python 脚本，请选择 .json 文件');
+    }
     final raw =
         _currentSnapshot?.rawContent ?? await _storage.readCachedVodConfigRaw();
     final content = raw ??
@@ -877,10 +1006,12 @@ class ConfigRepository {
     final value = input.trim();
     final stopwatch = Stopwatch()..start();
     String raw;
+    var isCatSource = false;
     try {
       if (_isHttpUrl(value)) {
+        final requestUrl = _normalizeConfigUrl(value);
         final response = await _fetchText(
-          _normalizeConfigUrl(value),
+          requestUrl,
           Options(
             responseType: ResponseType.plain,
             followRedirects: true,
@@ -889,6 +1020,7 @@ class ConfigRepository {
           ),
         );
         raw = response.data ?? '';
+        isCatSource = _catSourceEntry(requestUrl, _responseUri(response)) != null;
       } else {
         final file = File(value);
         if (value.isEmpty || !await file.exists()) {
@@ -926,7 +1058,7 @@ class ConfigRepository {
       );
     }
     final latency = stopwatch.elapsed;
-    if (_isCatSourceUrl(value)) {
+    if (isCatSource) {
       final valid = _catDigest(raw) != null;
       return ConfigProbeResult(
         kind: valid ? ConfigProbeKind.vodConfig : ConfigProbeKind.invalid,
@@ -991,18 +1123,37 @@ class ConfigRepository {
   /// 从远程 URL 加载配置。
   Future<VodConfig> loadFromUrl(String url) => loadFromInput(url);
 
-  /// 从本地 JSON 文件加载配置
-  Future<VodConfig> loadFromFile(String filePath,
-      {DepotSelector? selectDepot}) async {
+  /// 从本地配置文件或已确认的 Python 脚本加载点播配置。
+  Future<VodConfig> loadFromFile(String filePath, {DepotSelector? selectDepot}) =>
+      _loadFromFile(filePath, selectDepot: selectDepot);
+
+  Future<VodConfig> loadFileOrHandoff(String filePath, {DepotSelector? selectDepot}) =>
+      _loadFromFile(filePath, selectDepot: selectDepot, handoffLivePlaylist: true);
+
+  Future<VodConfig> _loadFromFile(String filePath,
+      {DepotSelector? selectDepot,
+      bool handoffLivePlaylist = false,
+      _DepotBrowse? browse,
+      bool Function()? tryBeginCommit}) async {
     final generation = _beginLoad();
     final file = File(filePath).absolute;
-    if (!await file.exists()) {
+    if (!LocalPythonConfigImporter.isScriptPath(file.path) &&
+        !await file.exists()) {
       throw FileSystemException('指定的配置文件不存在', filePath);
     }
+    final raw = await _readLocalConfig(file);
+    final localPackageRoot = _packageRootOf(file.path);
+    if (handoffLivePlaylist && detectLivePlaylist(raw, baseUri: file.uri) != null) {
+      _handoffLive(generation, LivePlaylistHandoff.file(file.path));
+    }
     final resolved = await _resolveContent(
-      await _readLocalConfig(file),
-      visitedUrls: <String>{},
+      raw,
+      baseUrl: localPackageRoot == null ? null : file.uri.toString(),
+      localPackageRoot: localPackageRoot,
+      iconBaseUrl: file.uri.toString(),
+      visitedUrls: {file.uri.toString()},
       selectDepot: selectDepot,
+      browse: browse,
       savedPath: _savedDepotPath(ConfigSourceKind.file, file.path),
     );
     return _commitSnapshot(
@@ -1011,12 +1162,72 @@ class ConfigRepository {
           sourceKind: ConfigSourceKind.file,
           sourceLocation: file.path,
           depotPath: resolved.depotPath,
+          sourceIcon: resolved.sourceIcon,
+          contentBaseUrl: resolved.contentBaseUrl,
         ),
-        generation);
+        generation,
+        tryBeginCommit: tryBeginCommit);
+  }
+
+  String? _packageRootOf(String filePath) {
+    final store = p.normalize(p.join(DataDirectoryManager.currentPath, 'catvod'));
+    final file = p.normalize(p.absolute(filePath));
+    if (!p.isWithin(store, file)) return null;
+    final parts = p.split(p.relative(file, from: store));
+    if (parts.length < 2 || !RegExp(r'-[a-f0-9]{10}$').hasMatch(parts.first)) {
+      return null;
+    }
+    return p.join(store, parts.first);
+  }
+
+  File? _localDepotFile(Uri? uri, String? root) {
+    if (root == null || uri == null || !uri.isScheme('file') ||
+        uri.host.isNotEmpty || uri.hasQuery || uri.hasFragment) return null;
+    try {
+      final path = p.normalize(uri.toFilePath());
+      return p.isWithin(root, path) ? File(path) : null;
+    } on FormatException {
+      return null;
+    } on UnsupportedError {
+      return null;
+    }
+  }
+
+  Future<String> _readLocalDepotFile(File file, String root) async {
+    var current = root;
+    if (await FileSystemEntity.type(current, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      throw const FormatException('本地包目录不可用，请重新导入');
+    }
+    final parts = p.split(p.relative(file.path, from: root));
+    for (final (index, part) in parts.indexed) {
+      current = p.join(current, part);
+      final expected = index == parts.length - 1
+          ? FileSystemEntityType.file : FileSystemEntityType.directory;
+      if (await FileSystemEntity.type(current, followLinks: false) != expected) {
+        throw const FormatException('本地包子配置缺失或不是普通文件');
+      }
+    }
+    if (!p.isWithin(await Directory(root).resolveSymbolicLinks(),
+        await file.resolveSymbolicLinks())) {
+      throw const FormatException('本地包子配置超出包目录');
+    }
+    return file.readAsString();
   }
 
   Future<String> _readLocalConfig(File file) async {
+    if (LocalPythonConfigImporter.isScriptPath(file.path)) {
+      return LocalPythonConfigImporter.configContent(file.path);
+    }
     final name = file.path.toLowerCase();
+    if (name.endsWith('.zip')) {
+      try {
+        await CatLocalPackageImporter.checkCatNodeArchive(file);
+      } on CatLocalPackageException catch (error) {
+        throw FormatException(error.message);
+      }
+      throw const FormatException('ZIP 文件需通过本地包导入');
+    }
     if (name.endsWith('.jar')) {
       throw const FormatException(
           '这是爬虫包，不包含完整站点配置。请选择配套的 config.json，并将 JAR 放在配置引用的位置。');
@@ -1033,38 +1244,55 @@ class ConfigRepository {
     String requestUrl, {
     required Set<String> visitedUrls,
     DepotSelector? selectDepot,
+    _DepotBrowse? browse,
     List<String> savedPath = const [],
     int depth = 0,
+    int? liveHandoffGeneration,
     List<String> chain = const [],
   }) async {
     if (!visitedUrls.add(requestUrl)) {
       throw FormatException('配置仓库地址发生循环引用: $requestUrl');
     }
 
-    final response = await _fetchText(
-      requestUrl,
-      Options(
-        responseType: ResponseType.plain,
-        followRedirects: true,
-        maxRedirects: 5,
-      ),
-    );
+    var response = browse?.documents[requestUrl];
+    if (response == null) {
+      response = await _fetchText(
+        requestUrl,
+        Options(
+          responseType: ResponseType.plain,
+          followRedirects: true,
+          maxRedirects: 5,
+        ),
+        cancelToken: browse?.cancelToken,
+      );
+      browse?.documents[requestUrl] = response;
+    }
 
     final rawContent = response.data ?? '';
-    if (_isCatSourceUrl(requestUrl)) {
+    final responseUri = _responseUri(response);
+    final sourceUrl = _catSourceEntry(requestUrl, responseUri);
+    if (sourceUrl != null) {
       final digest = _catDigest(rawContent);
-      if (digest == null) throw const FormatException('猫源 MD5 校验文件无效');
-      final converted = await _catSourceLoader(requestUrl, digest);
+      if (digest == null) throw const FormatException('站源 MD5 校验文件无效');
+      // The manifest's script and config siblings live beside the final address.
+      final converted = await _catSourceLoader(sourceUrl, digest);
       final config = _parseConfig(converted);
       if (config.sites.isEmpty) throw const FormatException('猫源未返回可用的视频站点');
-      return _ResolvedConfig(converted, chain);
+      return _ResolvedConfig(converted, chain, contentBaseUrl: sourceUrl);
+    }
+    if (liveHandoffGeneration != null) {
+      if (detectLivePlaylist(rawContent, baseUri: responseUri) != null) {
+        _handoffLive(liveHandoffGeneration, LivePlaylistHandoff.input(requestUrl,
+            remoteDocument: LiveTextDocument(rawContent, responseUri)));
+      }
     }
     try {
       return await _resolveContent(
         rawContent,
-        baseUrl: requestUrl,
+        baseUrl: responseUri.toString(),
         visitedUrls: visitedUrls,
         selectDepot: selectDepot,
+        browse: browse,
         savedPath: savedPath,
         depth: depth,
         chain: chain,
@@ -1078,6 +1306,27 @@ class ConfigRepository {
       }
       rethrow;
     }
+  }
+
+  Never _handoffLive(int generation, LivePlaylistHandoff handoff) {
+    if (_disposed || generation != _loadGeneration) {
+      throw const ConfigLoadSuperseded();
+    }
+    throw handoff;
+  }
+
+  static Uri _responseUri(Response<String> response) {
+    var uri = response.requestOptions.uri;
+    for (final redirect in response.redirects) {
+      uri = uri.resolveUri(redirect.location);
+    }
+    return uri;
+  }
+
+  static String? _catSourceEntry(String requestUrl, Uri responseUri) {
+    final responseUrl = responseUri.toString();
+    if (_isCatSourceUrl(responseUrl)) return responseUrl;
+    return _isCatSourceUrl(requestUrl) ? requestUrl : null;
   }
 
   static bool _isCatSourceUrl(String value) {
@@ -1095,22 +1344,37 @@ class ConfigRepository {
   Future<_ResolvedConfig> _resolveContent(
     String rawContent, {
     String? baseUrl,
+    String? iconBaseUrl,
+    String? localPackageRoot,
     required Set<String> visitedUrls,
     DepotSelector? selectDepot,
+    _DepotBrowse? browse,
     List<String> savedPath = const [],
     int depth = 0,
     List<String> chain = const [],
   }) async {
+    final iconBase = iconBaseUrl ?? baseUrl;
+    final icon = _sourceIcon(rawContent, baseUrl: iconBase);
     final entries = _parseDepotEntries(rawContent);
     if (entries != null) {
-      return _resolveDepot(
+      final selected = await _resolveDepot(
         entries: entries,
         baseUrl: baseUrl,
+        iconBaseUrl: iconBase,
+        localPackageRoot: localPackageRoot,
         visitedUrls: visitedUrls,
         selectDepot: selectDepot,
+        browse: browse,
         savedPath: savedPath,
         depth: depth,
         chain: chain,
+      );
+      // 来源图标属于当前订阅文档，不能借用最终叶子配置的图标。
+      return _ResolvedConfig(
+        selected.rawContent,
+        selected.depotPath,
+        sourceIcon: icon,
+        contentBaseUrl: selected.contentBaseUrl,
       );
     }
     final cmsSites = _parseCmsInterfaceSites(rawContent);
@@ -1118,8 +1382,19 @@ class ConfigRepository {
       return _ResolvedConfig(
           jsonEncode(VodConfig(sites: cmsSites).toJson()), chain);
     }
-    _parseConfig(rawContent, baseUrl: baseUrl);
-    return _ResolvedConfig(rawContent, chain);
+    final config = _parseConfig(rawContent, baseUrl: baseUrl);
+    if (browse != null && config.sites.isEmpty && config.lives.isEmpty) {
+      throw const FormatException('未包含站点或直播');
+    }
+    return _ResolvedConfig(rawContent, chain,
+        sourceIcon: icon, contentBaseUrl: baseUrl);
+  }
+
+  String? _sourceIcon(String content, {String? baseUrl}) {
+    final decoded = VodConfig.decodeRawString(content);
+    if (decoded is! Map) return null;
+    return resolveSiteIconUrl(decoded['icon'], baseUrl: baseUrl) ??
+        resolveSiteIconUrl(decoded['logo'], baseUrl: baseUrl);
   }
 
   List<String> _savedDepotPath(ConfigSourceKind kind, String location) =>
@@ -1146,7 +1421,8 @@ class ConfigRepository {
     return ++_loadGeneration;
   }
 
-  Future<VodConfig> _commitSnapshot(ConfigSnapshot snapshot, int generation) {
+  Future<VodConfig> _commitSnapshot(ConfigSnapshot snapshot, int generation,
+      {bool Function()? tryBeginCommit}) {
     final next = _snapshotSaveChain.then((_) async {
       if (_disposed || generation != _loadGeneration) {
         throw const ConfigLoadSuperseded();
@@ -1155,6 +1431,7 @@ class ConfigRepository {
       if (_disposed || generation != _loadGeneration) {
         throw const ConfigLoadSuperseded();
       }
+      if (tryBeginCommit?.call() == false) throw const DepotSelectionCancelled();
       await _storage.saveCurrentConfig(snapshot);
       if (_disposed) throw const ConfigLoadSuperseded();
       _applySnapshot(snapshot, parsed);
@@ -1183,9 +1460,10 @@ class ConfigRepository {
   Future<VodConfig> _parseSnapshot(ConfigSnapshot snapshot) async {
     final config = _parseConfig(snapshot.rawContent);
     final baseUrl = _snapshotBaseUrl(snapshot);
+    final baseUri = _configBaseUri(baseUrl);
     final localExt = snapshot.sourceKind == ConfigSourceKind.file &&
-            snapshot.depotPath.isEmpty && snapshot.sourceLocation != null
-        ? await PgPackageResources.localExtensions(File(snapshot.sourceLocation!), config.sites)
+            baseUri?.isScheme('file') == true
+        ? await PgPackageResources.localExtensions(File.fromUri(baseUri!), config.sites)
         : const <Site, String>{};
     return _absolutizeConfig(config, baseUrl, localExt: localExt);
   }
@@ -1201,30 +1479,60 @@ class ConfigRepository {
   }
 
   /// 检测内容是否为「多仓（Depot）」清单，返回条目列表；不是则返回 null。
-  /// 兼容 `{"urls":[{"name":...,"url":...}, ...]}` 及其 Base64 / `<pre>` 变体。
+  /// 兼容 urls 清单及 sites 内没有 api/type 的订阅引用，保留同文档的主配置。
   List<DepotEntry>? _parseDepotEntries(String rawContent) {
     final decoded = VodConfig.decodeRawString(rawContent);
     if (decoded is! Map) return null;
 
-    // 同时声明了有效 sites 的内容优先按普通配置处理，避免误判
     final sites = decoded['sites'];
-    if (sites is List && sites.isNotEmpty) return null;
-
+    final references = sites is List
+        ? sites.whereType<Map>().where(Site.isConfigReference).toList()
+        : const <Map>[];
+    // 普通 sites 配置仍优先于 urls；只有明确的订阅引用才展开混合配置。
+    if (references.isEmpty && sites is List && sites.isNotEmpty) return null;
     final urls = decoded['urls'];
-    if (urls is! List) return null;
+    final rows = <dynamic>[
+      if (urls is List) ...urls,
+      ...references,
+    ];
+    if (rows.isEmpty) return null;
 
     final entries = <DepotEntry>[];
-    for (final item in urls) {
+    for (final item in rows) {
       String name = '';
       String url = '';
+      String? icon;
       if (item is Map) {
         name = item['name']?.toString().trim() ?? '';
         url = item['url']?.toString().trim() ?? '';
+        icon = siteIconReference(item['icon']) ?? siteIconReference(item['logo']);
       } else {
         url = item?.toString().trim() ?? '';
       }
       if (url.isEmpty) continue;
-      entries.add(DepotEntry(name: name.isEmpty ? url : name, url: url));
+      entries.add(DepotEntry(
+        name: name.isEmpty ? url : name,
+        url: url,
+        unnamed: name.isEmpty,
+        icon: icon,
+      ));
+    }
+    final hasInlineSites = sites is List && sites.whereType<Map>().any((site) {
+      final api = site['api'];
+      return api is String && api.trim().isNotEmpty;
+    });
+    final lives = decoded['lives'];
+    if (references.isNotEmpty &&
+        (hasInlineSites || (lives is List && lives.isNotEmpty))) {
+      entries.insert(
+          0,
+          DepotEntry(
+            name: '主配置',
+            url: '',
+            content: rawContent,
+            icon: siteIconReference(decoded['icon']) ??
+                siteIconReference(decoded['logo']),
+          ));
     }
 
     return entries.isEmpty ? null : entries;
@@ -1284,11 +1592,21 @@ class ConfigRepository {
     return key;
   }
 
-  /// 将条目解析为可用的绝对 http(s) 地址并去重（相对地址基于 [baseUrl] 解析）
-  List<DepotEntry> _absoluteEntries(List<DepotEntry> entries, String? baseUrl) {
+  /// 远程条目用 HTTP(S)；只有从已导入本地包进入时才能选择包内文件。
+  List<DepotEntry> _absoluteEntries(List<DepotEntry> entries, String? baseUrl,
+      {String? iconBaseUrl, String? localPackageRoot}) {
     final resolved = <DepotEntry>[];
     final seen = <String>{};
     for (final entry in entries) {
+      if (entry.content != null) {
+        resolved.add(DepotEntry(
+          name: entry.name,
+          url: entry.url,
+          content: entry.content,
+          icon: resolveSiteIconUrl(entry.icon, baseUrl: iconBaseUrl ?? baseUrl),
+        ));
+        continue;
+      }
       var url = entry.url;
       if (!_isHttpUrl(url)) {
         if (baseUrl == null) continue;
@@ -1297,10 +1615,12 @@ class ConfigRepository {
         } catch (_) {
           continue;
         }
-        if (!_isHttpUrl(url)) continue;
+        if (!_isHttpUrl(url) &&
+            _localDepotFile(Uri.tryParse(url), localPackageRoot) == null) continue;
       }
       if (seen.add(url)) {
-        resolved.add(DepotEntry(name: entry.name, url: url));
+        resolved.add(DepotEntry(name: entry.name, url: url, unnamed: entry.unnamed,
+            icon: resolveSiteIconUrl(entry.icon, baseUrl: iconBaseUrl ?? baseUrl)));
       }
     }
     return resolved;
@@ -1310,8 +1630,11 @@ class ConfigRepository {
   Future<_ResolvedConfig> _resolveDepot({
     required List<DepotEntry> entries,
     required String? baseUrl,
+    String? iconBaseUrl,
+    String? localPackageRoot,
     required Set<String> visitedUrls,
     required DepotSelector? selectDepot,
+    required _DepotBrowse? browse,
     required List<String> savedPath,
     required int depth,
     required List<String> chain,
@@ -1320,27 +1643,87 @@ class ConfigRepository {
       throw const FormatException('多仓层级过深，疑似地址循环引用');
     }
 
-    final resolved = _absoluteEntries(entries, baseUrl);
+    final resolved = _absoluteEntries(entries, baseUrl,
+        iconBaseUrl: iconBaseUrl, localPackageRoot: localPackageRoot);
     if (resolved.isEmpty) {
-      throw const FormatException('多仓清单中没有可用的 http(s) 订阅地址');
+      throw const FormatException('多仓清单中没有可用的订阅地址');
     }
 
-    final chosenIndex =
-        await _chooseDepotIndex(resolved, selectDepot, depth, savedPath);
-    if (chosenIndex == null) {
-      throw const DepotSelectionCancelled();
-    }
-
-    final chosen = resolved[chosenIndex];
-    return _loadRemoteConfig(
-      _normalizeConfigUrl(chosen.url),
-      visitedUrls: visitedUrls,
-      selectDepot: selectDepot,
-      savedPath: savedPath,
-      depth: depth + 1,
-      chain: [...chain, chosen.url],
+    final level = browse == null ? null : (
+      entries: List<DepotEntry>.unmodifiable(resolved),
+      path: List<String>.unmodifiable(chain),
+      selectedIndex: browse.hasSavedSelection
+          ? _currentDepotIndex(resolved, chain, savedPath)
+          : null,
     );
+    while (true) {
+      if (browse?.cancelToken?.isCancelled == true) {
+        throw const DepotSelectionCancelled();
+      }
+      final int? chosenIndex;
+      if (browse == null) {
+        chosenIndex = await _chooseDepotIndex(resolved, selectDepot, depth, savedPath);
+      } else {
+        chosenIndex = switch (await browse.navigate(level!)) {
+          _DepotPick(:final index) when index >= 0 && index < resolved.length => index,
+          _DepotBack() when chain.isNotEmpty => throw const _DepotBack(),
+          _ => null,
+        };
+      }
+      if (chosenIndex == null) throw const DepotSelectionCancelled();
+
+      final chosen = resolved[chosenIndex];
+      final inline = chosen.content;
+      if (inline != null) {
+        final config = _parseConfig(inline, baseUrl: baseUrl);
+        if (config.sites.isEmpty && config.lives.isEmpty) {
+          throw const FormatException('未包含站点或直播');
+        }
+        return _ResolvedConfig(inline, chain, contentBaseUrl: baseUrl);
+      }
+      final requestUrl = _normalizeConfigUrl(chosen.url);
+      try {
+        final local = _localDepotFile(Uri.tryParse(requestUrl), localPackageRoot);
+        if (local != null) {
+          if (!visitedUrls.add(requestUrl)) {
+            throw const FormatException('本地包子配置发生循环引用');
+          }
+          final raw = await _readLocalDepotFile(local, localPackageRoot!);
+          return await _resolveContent(raw,
+              baseUrl: local.uri.toString(), localPackageRoot: localPackageRoot,
+              visitedUrls: visitedUrls, selectDepot: selectDepot, browse: browse,
+              savedPath: savedPath, depth: depth + 1, chain: [...chain, chosen.url]);
+        }
+        return await _loadRemoteConfig(
+          requestUrl,
+          visitedUrls: visitedUrls,
+          selectDepot: selectDepot,
+          browse: browse,
+          savedPath: savedPath,
+          depth: depth + 1,
+          chain: [...chain, chosen.url],
+        );
+      } on _DepotBack {
+        // Only the branch being returned from leaves the cycle-detection path.
+        visitedUrls.remove(requestUrl);
+      }
+    }
   }
+
+  int? _currentDepotIndex(
+      List<DepotEntry> entries, List<String> chain, List<String> savedPath) {
+    if (chain.length > savedPath.length) return null;
+    for (var i = 0; i < chain.length; i++) {
+      if (chain[i] != savedPath[i]) return null;
+    }
+    if (chain.length == savedPath.length) {
+      final index = entries.indexWhere((entry) => entry.content != null);
+      return index < 0 ? null : index;
+    }
+    final index = entries.indexWhere((entry) => entry.url == savedPath[chain.length]);
+    return index < 0 ? null : index;
+  }
+
 
   /// 决定本层选择：交互模式弹出选择器；非交互模式重放已保存链或回落第一项
   Future<int?> _chooseDepotIndex(List<DepotEntry> entries,
@@ -1377,6 +1760,15 @@ class ConfigRepository {
   }
 
   String _normalizeConfigUrl(String value) {
+    // Some subscriptions prefix a full GitHub URL with an HTTP proxy path.
+    final wrapped = RegExp(r'^(https?://[^/?#]+/)(https?://github\.com/[^#]+)$',
+        caseSensitive: false).firstMatch(value);
+    if (wrapped != null) {
+      final inner = _normalizeConfigUrl(wrapped[2]!);
+      if (Uri.tryParse(inner)?.host == 'raw.githubusercontent.com') {
+        return _asciiUrl('${wrapped[1]}$inner');
+      }
+    }
     final uri = Uri.parse(value);
     final host = uri.host.toLowerCase();
     final segments = uri.pathSegments;
@@ -1445,17 +1837,18 @@ class ConfigRepository {
     final base = _configBaseUri(baseUrl);
     if (base == null) return config;
     return VodConfig(
-      spider: RelativeUrl.resolve(base, config.spider, allowBareRelative: true),
+      spider: _resolveDeclaredResource(base, config.spider, const {'.jar'}),
       wallpaper: config.wallpaper,
       warning: config.warning,
       sites: config.sites
           .map((site) => site.copyWith(
-                api: RelativeUrl.resolve(base, site.api,
-                        allowBareRelative: true) ??
-                    site.api,
+                api: _resolveDeclaredResource(
+                      base,
+                      site.api,
+                      _usesScriptPath(site) ? _scriptResourceSuffixes : const {},
+                    ) ?? site.api,
                 ext: localExt[site] ?? _absolutizeSiteExt(site, base),
-                jar: RelativeUrl.resolve(base, site.jar,
-                    allowBareRelative: true),
+                jar: _resolveDeclaredResource(base, site.jar, const {'.jar'}),
                 icon: resolveSiteIconUrl(site.icon, baseUrl: base.toString()),
                 logo: resolveSiteIconUrl(site.logo, baseUrl: base.toString()),
               ))
@@ -1466,6 +1859,37 @@ class ConfigRepository {
       flags: config.flags,
       ads: config.ads,
     );
+  }
+
+  static const _scriptResourceSuffixes = {'.js', '.mjs', '.py'};
+
+  static bool _usesScriptPath(Site site) =>
+      site.isJavaScriptSource || site.isPythonSource;
+
+  /// 包内单段文件名也是有效引用，但不要把引擎别名或任意 ext 正文解释为路径。
+  static String? _resolveDeclaredResource(
+    Uri base,
+    String? value,
+    Set<String> suffixes, {
+    bool allowBareRelative = true,
+  }) {
+    if (value != null && suffixes.isNotEmpty && base.isScheme('file')) {
+      final text = value.trim();
+      final reference = Uri.tryParse(text.split(';').first);
+      if (reference != null &&
+          !reference.hasScheme &&
+          !reference.hasAuthority &&
+          !reference.path.startsWith('/') &&
+          reference.pathSegments.length == 1) {
+        final name = reference.pathSegments.single;
+        if (!name.contains(RegExp(r'[/\\:]')) &&
+            suffixes.contains(p.posix.extension(name).toLowerCase())) {
+          return RelativeUrl.resolve(base, './$text');
+        }
+      }
+    }
+    return RelativeUrl.resolve(base, value,
+        allowBareRelative: allowBareRelative);
   }
 
   /// 将标准站点扩展对象中的脚本路径按配置来源还原。
@@ -1483,7 +1907,10 @@ class ConfigRepository {
         final pg = PgPackageResources.resolve(site, base);
         if (pg != null) return pg;
       }
-      return RelativeUrl.resolve(base, ext);
+      return _usesScriptPath(site)
+          ? _resolveDeclaredResource(base, ext, _scriptResourceSuffixes,
+              allowBareRelative: false)
+          : RelativeUrl.resolve(base, ext);
     }
     final normalized = _absolutizeExtValue(decoded, base);
     return jsonEncode(normalized);
@@ -1516,11 +1943,18 @@ class ConfigRepository {
     return value;
   }
 
-  /// 快照对应的配置来源地址；粘贴内容没有基址。
-  ///
-  /// 经多仓选择得到的最终配置，其相对地址（如 `./spider.jar`）要按最后一跳
-  /// 子配置的地址还原，而不是按顶层多仓清单地址（手机端同样以子配置 URL 修正）。
+  /// 优先用内容的最终响应地址；旧快照按选中的子仓或原来源回退。
   String? _snapshotBaseUrl(ConfigSnapshot snapshot) {
+    final contentBaseUrl = snapshot.contentBaseUrl;
+    if (contentBaseUrl != null && _isHttpUrl(contentBaseUrl)) {
+      return contentBaseUrl;
+    }
+    if (contentBaseUrl != null && snapshot.sourceKind == ConfigSourceKind.file &&
+        snapshot.sourceLocation != null &&
+        _localDepotFile(Uri.tryParse(contentBaseUrl),
+            _packageRootOf(snapshot.sourceLocation!)) != null) {
+      return contentBaseUrl;
+    }
     final path = snapshot.depotPath;
     if (path.isNotEmpty && _isHttpUrl(path.last)) {
       return _normalizeConfigUrl(path.last);
@@ -1532,6 +1966,9 @@ class ConfigRepository {
   Uri? _configBaseUri(String? location) {
     final value = location?.trim();
     if (value == null || value.isEmpty) return null;
+    final fileUri = Uri.tryParse(value);
+    if (fileUri?.isScheme('file') == true && fileUri!.host.isEmpty &&
+        !fileUri.hasQuery && !fileUri.hasFragment) return fileUri;
     if (_isHttpUrl(value)) {
       final uri = Uri.tryParse(_asciiUrl(value));
       return uri == null || uri.host.isEmpty ? null : uri;
@@ -1652,6 +2089,7 @@ class ConfigRepository {
     await _snapshotSaveChain;
     await _windowSaveChain;
     await _homeSiteSaveChain;
+    await _favoritesSaveChain;
     await _homeSiteController.close();
     await _vodConfigController.close();
     await _windowConfigController.close();

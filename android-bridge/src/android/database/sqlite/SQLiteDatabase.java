@@ -3,16 +3,16 @@ package android.database.sqlite;
 import android.content.ContentValues;
 import android.database.Cursor;
 
+import java.io.Closeable;
 import java.io.File;
 
 /**
  * Minimal android.database.sqlite.SQLiteDatabase stub for standard JVM environment。
  *
  * 加固载荷的初始化路径（InitOrigin.init → merge.ME）会打开本地配置库并读取少量配置行；
- * 桌面端不执行真实 SQLite 语义（无原生库），提供签名匹配的空实现：
- * 打开成功、无数据返回。若后续功能依赖配置内容，再考虑接入真实 SQLite 引擎。
+ * 手动打开的数据库仍是空替身；只有 {@link SQLiteOpenHelper} 管理的库使用真实 SQLite。
  */
-public class SQLiteDatabase extends SQLiteClosable {
+public class SQLiteDatabase extends SQLiteClosable implements Closeable {
 
     /** 与 Android 同名的工厂接口（桌面端仅需类型存在）。 */
     public interface CursorFactory {
@@ -21,7 +21,7 @@ public class SQLiteDatabase extends SQLiteClosable {
     private final String path;
     private boolean open = true;
 
-    private SQLiteDatabase(String path) {
+    SQLiteDatabase(String path) {
         this.path = path;
     }
 
@@ -47,6 +47,24 @@ public class SQLiteDatabase extends SQLiteClosable {
 
     public String getPath() {
         return path;
+    }
+
+    public boolean isReadOnly() {
+        return false;
+    }
+
+    public int getVersion() {
+        return 0;
+    }
+
+    public void setVersion(int version) {
+    }
+
+    public boolean inTransaction() {
+        return false;
+    }
+
+    public void setForeignKeyConstraintsEnabled(boolean enabled) {
     }
 
     public void execSQL(String sql) {

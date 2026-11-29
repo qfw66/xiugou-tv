@@ -1,7 +1,7 @@
 part of 'vod_detail_dialog.dart';
 
 class _DetailComments extends StatefulWidget {
-  const _DetailComments({super.key, required this.load});
+  const _DetailComments({required this.load});
   final Future<List<DoubanComment>> Function(CancelToken) load;
 
   @override
@@ -10,7 +10,10 @@ class _DetailComments extends StatefulWidget {
 
 class _DetailCommentsState extends State<_DetailComments> {
   final _cancel = CancelToken();
-  late Future<List<DoubanComment>> _comments = widget.load(_cancel);
+  late Future<List<DoubanComment>> _comments = _load();
+
+  Future<List<DoubanComment>> _load() =>
+      Future.sync(() => widget.load(_cancel));
 
   @override
   void dispose() {
@@ -50,15 +53,18 @@ class _DetailCommentsState extends State<_DetailComments> {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Text('豆瓣短评暂时不可用', style: secondary),
-                  IconButton(
-                    tooltip: '重试豆瓣短评',
-                    icon: const Icon(Icons.refresh_rounded),
-                    onPressed: () {
-                      final next = widget.load(_cancel);
-                      setState(() {
-                        _comments = next;
-                      });
-                    },
+                  FocusOutline(
+                    radius: AppRadii.pill,
+                    child: IconButton(
+                      tooltip: '重试豆瓣短评',
+                      icon: const Icon(Icons.refresh_rounded),
+                      onPressed: () {
+                        final next = _load();
+                        setState(() {
+                          _comments = next;
+                        });
+                      },
+                    ),
                   ),
                 ],
               );
@@ -85,15 +91,27 @@ class _DetailCommentsState extends State<_DetailComments> {
                             fontWeight: FontWeight.w600,
                           ),
                         ),
-                        if (rows[i].stars case final stars?)
+                        if (rows[i].stars case final stars?
+                            when stars >= 1 && stars <= 5)
                           Semantics(
                             container: true,
                             label: '评分 $stars 星，满分 5 星',
                             excludeSemantics: true,
-                            child: _CommentBadge(
-                              '$stars / 5 星',
-                              color: palette.warning,
-                              icon: Icons.star_rounded,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              spacing: 2,
+                              children: [
+                                for (var star = 0; star < 5; star++)
+                                  Icon(
+                                    star < stars
+                                        ? Icons.star_rounded
+                                        : Icons.star_outline_rounded,
+                                    size: AppType.title,
+                                    color: star < stars
+                                        ? palette.warning
+                                        : palette.textDim,
+                                  ),
+                              ],
                             ),
                           ),
                         if (rows[i].votes case final votes?)
@@ -121,11 +139,10 @@ class _DetailCommentsState extends State<_DetailComments> {
 }
 
 class _CommentBadge extends StatelessWidget {
-  const _CommentBadge(this.label, {required this.color, this.icon});
+  const _CommentBadge(this.label, {required this.color});
 
   final String label;
   final Color color;
-  final IconData? icon;
 
   @override
   Widget build(BuildContext context) {
@@ -143,22 +160,13 @@ class _CommentBadge extends StatelessWidget {
           horizontal: AppSpacing.md,
           vertical: AppSpacing.xs,
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          spacing: AppSpacing.xs,
-          children: [
-            if (icon != null) Icon(icon, size: AppType.title, color: ink),
-            Flexible(
-              child: Text(
-                label,
-                style: TextStyle(
-                  color: ink,
-                  fontSize: AppType.label,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ],
+        child: Text(
+          label,
+          style: TextStyle(
+            color: ink,
+            fontSize: AppType.label,
+            fontWeight: FontWeight.w600,
+          ),
         ),
       ),
     );

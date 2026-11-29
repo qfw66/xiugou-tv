@@ -10,6 +10,10 @@ import '../player/playback_diagnostics.dart';
 import 'models/vod_models.dart';
 import 'search_cancel_token.dart';
 
+final class VodDetailNotFound extends StateError {
+  VodDetailNotFound(String id) : super('未找到影片详情 (ID: $id)');
+}
+
 /// 标准 CMS (AppleCMS / MacCMS / XML / JSON / Direct) 站点数据接口客户端
 class CmsJsonApi {
   final Dio _dio;
@@ -405,6 +409,7 @@ class CmsJsonApi {
       );
 
       final trimmed = raw.trim();
+      if (trimmed.isEmpty) throw VodDetailNotFound(vodId);
 
       // 判断是 XML 还是 JSON
       if (siteType == 0 || trimmed.startsWith('<?xml') || trimmed.startsWith('<rss') || trimmed.startsWith('<root') || trimmed.startsWith('<')) {
@@ -416,7 +421,7 @@ class CmsJsonApi {
       final map = _ensureJsonMap(trimmed);
       final list = (map['list'] as List<dynamic>?) ?? (map['data'] as List<dynamic>?) ?? [];
       if (list.isEmpty) {
-        if (siteType == 4) throw StateError('未找到影片详情 (ID: $vodId)');
+        if (siteType == 4) throw VodDetailNotFound(vodId);
         // Fallback: 尝试使用 id 代替 ids
         _log('SiteApi::fetchDetail', '--> 未找到详情，尝试 id 参数 fallback...');
         final fbParams = <String, dynamic>{
@@ -432,6 +437,7 @@ class CmsJsonApi {
           headers: _buildHeaders(site),
           logTag: 'SiteApi::fetchDetail',
         );
+        if (fbRaw.trim().isEmpty) throw VodDetailNotFound(vodId);
         final fbMap = _ensureJsonMap(fbRaw.trim());
         final fbList = (fbMap['list'] as List<dynamic>?) ?? (fbMap['data'] as List<dynamic>?) ?? [];
         if (fbList.isNotEmpty) {
@@ -440,7 +446,7 @@ class CmsJsonApi {
           _log('SiteApi::fetchDetail', '<-- [$siteName] 影片详情获取成功: ${detail.item.name}, 线路数=${detail.sources.length}');
           return detail;
         }
-        throw StateError('未找到影片详情 (ID: $vodId)');
+        throw VodDetailNotFound(vodId);
       }
 
       final detailJson = list.first as Map<String, dynamic>;
@@ -600,7 +606,7 @@ class CmsJsonApi {
 
   /// drpy-node type:4 的播放接口始终请求源站，包括输入本身已是媒体 URL 的情况。
   Future<SpiderPlayResult> fetchPlayResult(Site site,
-      {required String flag, required String id}) async {
+      {required String flag, required String id, CancelToken? cancelToken}) async {
     if (site.type != 4) throw UnsupportedError('只有 type:4 支持 HTTP 播放接口');
     final endpoint = _resolveHttpEndpoint(site.api, site);
     if (endpoint == null) throw const FormatException('type:4 站源没有有效的 HTTP API 地址');
@@ -614,8 +620,10 @@ class CmsJsonApi {
             if (extend != null) 'extend': extend,
           },
           headers: _buildHeaders(site),
+          cancelToken: cancelToken,
           logTag: 'SiteApi::fetchPlayResult');
     } on DioException catch (error) {
+      if (CancelToken.isCancel(error)) rethrow;
       final status = error.response?.statusCode;
       throw StateError('站源 [${site.name}] type:4 播放请求失败'
           '（${status == null ? error.type.name : 'HTTP $status'}）');

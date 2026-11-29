@@ -68,11 +68,14 @@ class DanmakuLayoutConfig {
 /// - 滚动弹幕找「前车已完全进入画面且不会被追尾」的轨道，顶部 / 底部弹幕找空闲轨道；
 /// - 找不到轨道或超出每秒配额时丢弃（弹幕少丢一些远比叠成一坨好）。
 class DanmakuLayout {
-  DanmakuLayout(this.track, this.config, {required this.measure});
+  DanmakuLayout(this.track, this.config, {required this.measure, this.onRetire});
 
   final DanmakuTrack track;
   DanmakuLayoutConfig config;
   final double Function(DanmakuItem item) measure;
+
+  /// Releases a measurement when it is rejected or no longer visible.
+  final void Function(DanmakuItem item)? onRetire;
 
   int _cursor = 0;
   double _lastTime = -1;
@@ -97,6 +100,11 @@ class DanmakuLayout {
 
   /// 跳转：清屏，游标移到 [time] 处（不回补已过去的弹幕）。
   void seek(double time) {
+    if (onRetire != null) {
+      for (final placed in _active) {
+        onRetire!(placed.item);
+      }
+    }
     _active.clear();
     _scrollTail = List.filled(config.lanes, null);
     _topUntil = List.filled(config.lanes, -1);
@@ -118,7 +126,11 @@ class DanmakuLayout {
       _place(track.items[_cursor]);
       _cursor++;
     }
-    _active.removeWhere((d) => !_visibleAt(d, time));
+    _active.removeWhere((placed) {
+      if (_visibleAt(placed, time)) return false;
+      onRetire?.call(placed.item);
+      return true;
+    });
     return _active;
   }
 
@@ -147,16 +159,23 @@ class DanmakuLayout {
     }
     if (_bucketCount >= config.maxPerSecond) return;
 
-    final width = measure(item);
-    final lane = switch (item.mode) {
-      DanmakuMode.scroll || DanmakuMode.advanced => _scrollLane(item, width),
-      DanmakuMode.top => _fixedLane(_topUntil, item),
-      DanmakuMode.bottom => _fixedLane(_bottomUntil, item),
-    };
-    if (lane == null) return;
-    final placed = PlacedDanmaku(item, lane, width);
-    if (_scrolls(item)) _scrollTail[lane] = placed;
-    _active.add(placed);
+    final int? lane;
+    final double width;
+    if (_scrolls(item)) {
+      width = measure(item);
+      lane = _scrollLane(item, width);
+      if (lane == null) {
+        onRetire?.call(item);
+        return;
+      }
+      _scrollTail[lane] = PlacedDanmaku(item, lane, width);
+      _active.add(_scrollTail[lane]!);
+    } else {
+      lane = _fixedLane(item.mode == DanmakuMode.top ? _topUntil : _bottomUntil, item);
+      if (lane == null) return;
+      width = measure(item);
+      _active.add(PlacedDanmaku(item, lane, width));
+    }
     _bucketCount++;
   }
 

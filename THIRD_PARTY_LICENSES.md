@@ -5,10 +5,10 @@
 
 - 生成方式：本地脚本读取每个 jar 的 `META-INF/maven/**/pom.properties`、`META-INF/MANIFEST.MF`
   与内嵌 `LICENSE*`，逐条列出「依据」；**无法从仓内证实的条目明确标为「待核实」**，不做推测。
-- Java 组件沿用 2026-11-18 核对的 **43 个 JAR**；v1.2.0 候选使用已提交的 `companion/deps.manifest.json`，不纳入工作区未提交的 SQLite／转换器试验。v1.2.0 的 MDK／FFmpeg 分发边界见 §2.1。
+- Java 组件以 `companion/deps.manifest.json` 为准：原核对的 43 个 JAR 加上 PG 分享数据库使用的 SQLite JDBC。v1.2.0 的 MDK／FFmpeg 分发边界见 §2.1。
 - 上游许可原文以各项目仓库为准；本文件只做转载与指向。
 
-## 1. 构建与分发使用的 Java 二进制（`companion/`，43 个 JAR）
+## 1. 构建与分发使用的 Java 二进制（`companion/`，44 个 JAR）
 
 ### 1.1 `companion/lib-unidbg/`（15 个 · unidbg 运行时）
 
@@ -30,7 +30,7 @@
 | `unidbg-android-0.9.9.jar` | `com.github.zhkl0228:unidbg-android:0.9.9` | Apache-2.0 | 上游声明（待核实） |
 | `unidbg-api-0.9.9.jar` | `com.github.zhkl0228:unidbg-api:0.9.9` | Apache-2.0 | 上游声明（待核实） |
 
-### 1.2 `companion/lib/`（27 个）
+### 1.2 `companion/lib/`（28 个）
 
 | 文件 | 上游坐标 / 名称 | 许可 | 依据 |
 | --- | --- | --- | --- |
@@ -48,6 +48,7 @@
 | `okio-1.17.5.jar` | `com.squareup.okio:okio:1.17.5` | Apache-2.0 | 上游声明（待核实） |
 | `smbj-0.13.0.jar` | `com.hierynomus:smbj:0.13.0` | Apache-2.0 | 对应版本 Maven Central POM；许可原文随伴随 JAR 的 `licenses/smbj-0.13.0/LICENSE.txt` 分发 |
 | `commons-lang3-3.18.0.jar` | `org.apache.commons:commons-lang3:3.18.0` | Apache-2.0 | 原 JAR 的 `META-INF/LICENSE.txt` / `NOTICE.txt`；伴随 JAR 保留在 `licenses/commons-lang3-3.18.0/` |
+| `sqlite-jdbc-3.51.3.0.jar` | `org.xerial:sqlite-jdbc:3.51.3.0`（含 Windows x64 `sqlitejdbc.dll`） | Apache-2.0；Zentus 原始代码的 BSD 式署名；SQLite 原生引擎为 Public Domain | 伴随 JAR 保留 `META-INF/maven/org.xerial/sqlite-jdbc/LICENSE` 和 `LICENSE.zentus` |
 
 ### 1.3 `companion/libs/`（1 个）
 
@@ -70,7 +71,7 @@
 | MDK 的 `ffmpeg-9.dll` | 随 MDK 以独立 DLL 动态加载 | LGPL-2.1-or-later；对应源码按书面提供方式给出，见 §2.1 |
 | Windows Media Foundation | 使用 Windows 系统组件，包内只有本项目接口实现 | 系统组件由 Windows 提供，不将系统 DLL 随包再分发 |
 
-> §1 的 43 个 JAR 是构建/分发输入；§2 的运行时由构建工具获取并随 Windows 二进制包分发，是否进入源码仓库是另一回事。安装包与便携包均应保留对应许可文件。
+> §1 的 44 个 JAR 是构建/分发输入；§2 的运行时由构建工具获取并随 Windows 二进制包分发，是否进入源码仓库是另一回事。安装包与便携包均应保留对应许可文件。
 
 ### 2.1 v1.2.0 可选原生播放器的分发边界
 
@@ -95,6 +96,7 @@ companion/lib/core-3.5.3.jar                     → META-INF/MANIFEST.MF   (Apa
 companion/lib/icu4j-24.1.2.jar                   → LICENSE                (UNICODE LICENSE V3)
 companion/lib/jsoup-1.18.3.jar                   → META-INF/LICENSE       (MIT)
 companion/lib/nanohttpd-2.3.1.jar                → LICENSE.txt            (BSD-3-Clause)
+companion/lib/sqlite-jdbc-3.51.3.0.jar           → META-INF/maven/org.xerial/sqlite-jdbc/{LICENSE,LICENSE.zentus}
 companion/libs/bcprov-jdk18on-1.78.1.jar         → org/bouncycastle/LICENSE.class（字符串）
 ```
 

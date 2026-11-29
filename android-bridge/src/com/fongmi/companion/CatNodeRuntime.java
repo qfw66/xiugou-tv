@@ -54,6 +54,10 @@ public final class CatNodeRuntime implements AutoCloseable {
         Source(String url, String md5, String configMd5, String route, Object siteExt) throws IOException {
             try {
                 URI uri = URI.create(url);
+                // The HTTP import and persisted site descriptor are network-only contracts.
+                if (uri.getScheme() == null || "file".equalsIgnoreCase(uri.getScheme())) {
+                    throw new IOException("本地 CatNode 包未获运行授权；仅支持 HTTP(S) 校验入口");
+                }
                 if (!("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()))
                         || uri.getHost() == null || uri.getUserInfo() != null || uri.getFragment() != null
                         || !uri.getPath().toLowerCase(Locale.ROOT).endsWith(".js.md5")) {

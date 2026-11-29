@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../../../core/companion/spider_ui_models.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
+import 'app_dialog.dart';
 
 /// 载荷弹窗的渲染：把 [SpiderDialog] 快照画成应用内对话框，并把用户操作交给 [onInput]。
 ///
@@ -118,13 +119,7 @@ class _SpiderDialogViewState extends State<SpiderDialogView> {
           onPopInvokedWithResult: (didPop, _) {
             if (!didPop) _requestCancel();
           },
-          child: Dialog(
-            backgroundColor: palette.panel,
-            insetPadding: const EdgeInsets.all(AppSpacing.xl),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(AppRadii.lg),
-              side: BorderSide(color: palette.border),
-            ),
+          child: CurtainDialogSurface(
             child: ConstrainedBox(
               constraints: BoxConstraints(
                 maxWidth: 560,

@@ -47,8 +47,8 @@ class _SearchSiteBarState extends State<SearchSiteBar> {
   @override
   Widget build(BuildContext context) {
     final rowHeight = math.max(
-      38.0,
-      MediaQuery.textScalerOf(context).scale(AppType.body) * 1.5 + 16,
+      36.0,
+      MediaQuery.textScalerOf(context).scale(AppType.label) * 1.4 + 8,
     );
     final expandedHeight = math.max(
       rowHeight,
@@ -61,7 +61,9 @@ class _SearchSiteBarState extends State<SearchSiteBar> {
         alignment: Alignment.topCenter,
         duration: MediaQuery.disableAnimationsOf(context)
             ? Duration.zero
-            : _expanded ? AppMotion.enter : AppMotion.exit,
+            : _expanded
+            ? AppMotion.enter
+            : AppMotion.exit,
         curve: AppMotion.ease,
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -76,19 +78,23 @@ class _SearchSiteBarState extends State<SearchSiteBar> {
               key: const ValueKey('search-site-toggle'),
               expanded: _expanded,
               child: FocusOutline(
+                radius: AppRadii.pill,
                 child: SizedBox.square(
-                  dimension: rowHeight,
+                  dimension: rowHeight - 4,
                   child: IconButton(
                     tooltip: label,
                     onPressed: _toggleExpanded,
                     color: context.palette.textBody,
                     style: IconButton.styleFrom(
-                      backgroundColor: context.palette.card,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(AppRadii.sm),
-                      ),
+                      padding: EdgeInsets.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      animationDuration: Duration.zero,
                     ),
-                    icon: Icon(_expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded),
+                    icon: Icon(
+                      _expanded
+                          ? Icons.expand_less_rounded
+                          : Icons.expand_more_rounded,
+                    ),
                   ),
                 ),
               ),
@@ -125,59 +131,68 @@ class _SearchSiteBarState extends State<SearchSiteBar> {
   }
 
   Widget _buildExpanded(double maxHeight) {
-    return LayoutBuilder(builder: (context, constraints) {
-      final width = math.max(0.0, constraints.maxWidth - AppSpacing.sm);
-      return ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: maxHeight),
-        child: ScrollConfiguration(
-          behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
-          child: Scrollbar(
-            controller: _vertical,
-            thumbVisibility: true,
-            child: SingleChildScrollView(
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = math.max(0.0, constraints.maxWidth - AppSpacing.sm);
+        return ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: maxHeight),
+          child: ScrollConfiguration(
+            behavior: ScrollConfiguration.of(
+              context,
+            ).copyWith(scrollbars: false),
+            child: Scrollbar(
               controller: _vertical,
-              primary: false,
-              padding: const EdgeInsets.only(right: AppSpacing.sm, top: 2, bottom: 2),
-              child: Wrap(
-                spacing: AppSpacing.sm,
-                runSpacing: AppSpacing.sm,
-                children: _items(context, maxWidth: width),
+              thumbVisibility: true,
+              child: SingleChildScrollView(
+                controller: _vertical,
+                primary: false,
+                padding: const EdgeInsets.only(
+                  right: AppSpacing.sm,
+                  top: 2,
+                  bottom: 2,
+                ),
+                child: Wrap(
+                  spacing: AppSpacing.sm,
+                  runSpacing: AppSpacing.sm,
+                  children: _items(context, maxWidth: width),
+                ),
               ),
             ),
           ),
-        ),
-      );
-    });
+        );
+      },
+    );
   }
 
   List<Widget> _items(BuildContext context, {double? maxWidth}) => [
-        if (widget.groups.length >= 2)
-          _pill(
-            context,
-            key: const ValueKey('search-site-pill-all'),
-            label: '全部',
-            count: widget.totalCount,
-            selected: widget.selectedKey == null,
-            onTap: () => widget.onSelected(null),
-            maxWidth: maxWidth,
-          ),
-        for (final group in widget.groups)
-          _pill(
-            context,
-            key: ValueKey('search-site-pill-${group.key}'),
-            label: group.name,
-            count: group.count,
-            selected: widget.selectedKey == group.key,
-            onTap: () => widget.onSelected(
-              widget.selectedKey == group.key ? null : group.key,
-            ),
-            maxWidth: maxWidth,
-          ),
-        if (widget.progress != null)
-          maxWidth == null
-              ? widget.progress!
-              : IntrinsicWidth(child: widget.progress!),
-      ];
+    if (widget.groups.length >= 2)
+      _pill(
+        context,
+        key: const ValueKey('search-site-pill-all'),
+        label: '全部',
+        count: widget.totalCount,
+        selected: widget.selectedKey == null,
+        onTap: () => widget.onSelected(null),
+        maxWidth: maxWidth,
+      ),
+    for (final group in widget.groups)
+      _pill(
+        context,
+        key: ValueKey('search-site-pill-${group.key}'),
+        label: group.name,
+        count: group.count,
+        unavailable: group.unavailable,
+        selected: widget.selectedKey == group.key,
+        onTap: () => widget.onSelected(
+          widget.selectedKey == group.key ? null : group.key,
+        ),
+        maxWidth: maxWidth,
+      ),
+    if (widget.progress != null)
+      maxWidth == null
+          ? widget.progress!
+          : IntrinsicWidth(child: widget.progress!),
+  ];
 
   Widget _pill(
     BuildContext context, {
@@ -187,18 +202,20 @@ class _SearchSiteBarState extends State<SearchSiteBar> {
     required bool selected,
     required VoidCallback onTap,
     double? maxWidth,
+    String? unavailable,
   }) {
     final displayLabel = maxWidth == null
         ? label
         : _fitLabel(context, label, count, selected, maxWidth);
     final pill = Tooltip(
-      message: label,
+      message: unavailable == null ? label : '$label：$unavailable',
       excludeFromSemantics: true,
       child: Semantics(
         container: true,
         button: true,
         label: label,
         value: '$count 个结果',
+        hint: unavailable,
         selected: selected,
         onTap: onTap,
         child: FocusRing(
@@ -211,6 +228,7 @@ class _SearchSiteBarState extends State<SearchSiteBar> {
               child: FilterPill(
                 label: displayLabel,
                 count: count,
+                noResults: count == 0,
                 isSelected: selected,
                 onTap: onTap,
               ),
@@ -244,15 +262,21 @@ class _SearchSiteBarState extends State<SearchSiteBar> {
     }
 
     try {
-      final badgeWidth = measure('$count', base.copyWith(
-        fontSize: AppType.caption,
-        fontWeight: FontWeight.bold,
-        fontFeatures: const [FontFeature.tabularFigures()],
-      ));
-      final available = math.max(0.0, math.min(220.0, maxWidth - badgeWidth - 52));
+      final badgeWidth = measure(
+        '$count',
+        base.copyWith(
+          fontSize: AppType.caption,
+          fontWeight: FontWeight.bold,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      );
+      final available = math.max(
+        0.0,
+        math.min(220.0, maxWidth - badgeWidth - 52),
+      );
       final style = base.copyWith(
-        fontSize: AppType.body,
-        fontWeight: selected ? FontWeight.bold : FontWeight.w500,
+        fontSize: AppType.label,
+        fontWeight: FontWeight.w500,
       );
       if (measure(label, style) <= available) return label;
       final characters = label.characters.toList(growable: false);

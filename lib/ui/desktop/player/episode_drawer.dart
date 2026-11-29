@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -99,6 +98,11 @@ class EpisodeDrawerLayer extends StatefulWidget {
   final PlayerEpisodeListNav? nav;
   final VoidCallback onClose;
   final Widget child;
+  final bool inline;
+  final bool descending;
+  final VoidCallback? onToggleOrder;
+  final Widget? footer;
+  final bool focusOnOpen;
 
   const EpisodeDrawerLayer({
     super.key,
@@ -106,7 +110,23 @@ class EpisodeDrawerLayer extends StatefulWidget {
     required this.nav,
     required this.onClose,
     required this.child,
-  });
+  }) : inline = false,
+       descending = false,
+       onToggleOrder = null,
+       footer = null,
+       focusOnOpen = true;
+
+  const EpisodeDrawerLayer.page({
+    super.key,
+    required this.nav,
+    required this.onClose,
+    required this.descending,
+    required this.onToggleOrder,
+    this.footer,
+    this.focusOnOpen = false,
+  }) : inline = true,
+       open = true,
+       child = const SizedBox.shrink();
 
   @override
   State<EpisodeDrawerLayer> createState() => _EpisodeDrawerLayerState();
@@ -117,6 +137,24 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
   static const double _topInset = 54;
   static const double _bottomInset = 96;
   static const double _itemExtent = 46;
+  static final _numberedTitle = RegExp(
+    r'^(?:第\s*)?[\d一二三四五六七八九十百零〇两\s]+(?:集|话|期)?$',
+  );
+
+  bool get _compactTiles =>
+      widget.nav?.episodes.every(
+        (episode) => _numberedTitle.hasMatch(episode.name.trim()),
+      ) ??
+      true;
+
+  int get _gridColumns {
+    final scale =
+        MediaQuery.textScalerOf(context).scale(AppType.label) / AppType.label;
+    return _compactTiles ? (5 / scale).floor().clamp(2, 5) : 2;
+  }
+
+  double get _tileHeight => _compactTiles ? 36 : 48;
+  double get _tileExtent => _tileHeight + 8;
 
   /// 悬停显示完整集名的等待时长（Tooltip 默认是 0，划过就会闪）。
   static const Duration _tooltipWait = Duration(milliseconds: 400);
@@ -143,8 +181,12 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
   int get _currentIndex {
     final episodes = widget.nav?.episodes ?? const <PlayerEpisodeOption>[];
     final index = episodes.indexWhere((episode) => episode.current);
-    return index < 0 ? 0 : index;
+    return index < 0 ? 0 : _visualIndex(index);
   }
+
+  int _visualIndex(int index) => widget.descending
+      ? (widget.nav?.episodes.length ?? 0) - 1 - index
+      : index;
 
   @override
   void initState() {
@@ -155,7 +197,7 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || !widget.open) return;
         _scrollToCursor(animate: false);
-        _focusNode.requestFocus();
+        if (widget.focusOnOpen) _focusNode.requestFocus();
       });
     }
   }
@@ -169,12 +211,20 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || !widget.open) return;
         _scrollToCursor(animate: false);
-        _focusNode.requestFocus();
+        if (widget.focusOnOpen) _focusNode.requestFocus();
       });
     } else if (!widget.open && oldWidget.open) {
       _focusNode.unfocus();
     }
-    if (widget.open) {
+    if (widget.inline && oldWidget.descending != widget.descending) {
+      _cursor = _visualIndex(
+        _cursor,
+      ).clamp(0, math.max(0, widget.nav!.episodes.length - 1));
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _scrollToCursor(animate: false);
+      });
+    }
+    if (widget.open && !widget.inline) {
       final length = widget.nav?.episodes.length ?? 0;
       if (length == 0) {
         // 会话被关闭：没有可选项时直接收起，避免空抽屉挂在屏幕上。
@@ -202,13 +252,17 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
   void _scrollToCursor({bool animate = true}) {
     if (!_scrollController.hasClients) return;
     final position = _scrollController.position;
-    final target =
-        (_cursor * _itemExtent - position.viewportDimension / 2 + _itemExtent)
-            .clamp(0.0, position.maxScrollExtent)
-            .toDouble();
-    if (animate) {
-      _scrollController.animateTo(target,
-          duration: AppMotion.enter, curve: AppMotion.ease);
+    final extent = widget.inline ? _tileExtent : _itemExtent;
+    final row = widget.inline ? _cursor ~/ _gridColumns : _cursor;
+    final target = (row * extent - position.viewportDimension / 2 + extent)
+        .clamp(0.0, position.maxScrollExtent)
+        .toDouble();
+    if (animate && !AppMotion.reduced(context)) {
+      _scrollController.animateTo(
+        target,
+        duration: AppMotion.enter,
+        curve: AppMotion.ease,
+      );
     } else {
       _scrollController.jumpTo(target);
     }
@@ -227,7 +281,7 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
     final nav = widget.nav;
     if (nav == null || nav.switching) return;
     if (index < 0 || index >= nav.episodes.length) return;
-    nav.onSelectEpisode(index);
+    nav.onSelectEpisode(nav.episodes[_visualIndex(index)].index);
     widget.onClose();
   }
 
@@ -242,18 +296,21 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
   }
 
   /// 行右键菜单：只复制，**绝不触发切集**（与时间轴右键菜单同一范式）。
-  Future<void> _showEpisodeMenu(PlayerEpisodeOption episode, String copyText,
-      TapUpDetails details) async {
-    // 右键顺带把键盘游标移到这一行（不改变当前播放集）。
-    if (_cursor != episode.index) {
-      setState(() => _cursor = episode.index);
+  Future<void> _showEpisodeMenu(
+    int index,
+    String copyText,
+    TapUpDetails details,
+  ) async {
+    if (_cursor != index) {
+      setState(() => _cursor = index);
     }
     final palette = context.palette;
     final choice = await showMenu<int>(
       context: context,
       color: palette.raised,
       shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppRadii.md)),
+        borderRadius: BorderRadius.circular(AppRadii.md),
+      ),
       position: RelativeRect.fromLTRB(
         details.globalPosition.dx,
         details.globalPosition.dy,
@@ -276,7 +333,9 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
               Text(
                 _copyMenuLabel,
                 style: TextStyle(
-                    color: palette.playerText, fontSize: AppType.label),
+                  color: palette.playerText,
+                  fontSize: AppType.label,
+                ),
               ),
             ],
           ),
@@ -299,22 +358,31 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
       widget.onClose();
       return KeyEventResult.handled;
     }
+    // 目录游标不接管 Tab 到达的开关、线路和排序按钮。
+    if (widget.inline && !node.hasPrimaryFocus) return KeyEventResult.ignored;
     // Ctrl+C：复制游标行（不切集、不收起抽屉）。
     if (key == LogicalKeyboardKey.keyC &&
         HardwareKeyboard.instance.isControlPressed) {
       final episodes = widget.nav?.episodes ?? const <PlayerEpisodeOption>[];
       if (episodes.isNotEmpty) {
-        final episode = episodes[_cursor.clamp(0, episodes.length - 1)];
+        final episode =
+            episodes[_visualIndex(_cursor.clamp(0, episodes.length - 1))];
         unawaited(_copyEpisode(_episodeLabel(episode)));
       }
       return KeyEventResult.handled;
     }
+    if (widget.inline &&
+        (key == LogicalKeyboardKey.arrowLeft ||
+            key == LogicalKeyboardKey.arrowRight)) {
+      _moveCursor(key == LogicalKeyboardKey.arrowLeft ? -1 : 1);
+      return KeyEventResult.handled;
+    }
     if (key == LogicalKeyboardKey.arrowUp) {
-      _moveCursor(-1);
+      _moveCursor(widget.inline ? -_gridColumns : -1);
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.arrowDown) {
-      _moveCursor(1);
+      _moveCursor(widget.inline ? _gridColumns : 1);
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.home) {
@@ -344,115 +412,289 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
     if (nav == null || (!_panelMounted && !widget.open)) {
       return widget.child;
     }
-
-    return LayoutBuilder(builder: (context, constraints) {
-      final width = math.min(_panelMaxWidth, constraints.maxWidth * 0.8);
-      return Stack(
-        fit: StackFit.expand,
-        children: [
-          widget.child,
-          // 遮罩：盖住视频与控制条，点空白处收起（模态侧面板）。
-          AnimatedOpacity(
-            duration: widget.open ? AppMotion.enter : AppMotion.exit,
-            opacity: widget.open ? 1 : 0,
-            child: IgnorePointer(
-              ignoring: !widget.open,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: widget.onClose,
-                child: const ColoredBox(color: Color(0x66000000)),
-              ),
-            ),
-          ),
-          AnimatedPositioned(
-            duration: widget.open ? AppMotion.enter : AppMotion.exit,
-            curve: AppMotion.ease,
-            top: _topInset,
-            bottom: _bottomInset,
-            right: widget.open ? 0 : -width,
-            width: width,
-            onEnd: () {
-              if (!widget.open && _panelMounted) {
-                setState(() => _panelMounted = false);
-              }
-            },
-            child: IgnorePointer(
-              ignoring: !widget.open,
-              child: Focus(
-                focusNode: _focusNode,
-                onKeyEvent: _onKey,
-                child: _buildPanel(context, nav),
-              ),
-            ),
-          ),
-        ],
+    if (widget.inline) {
+      return Focus(
+        focusNode: _focusNode,
+        onKeyEvent: _onKey,
+        child: _buildContents(context, nav, context.palette),
       );
-    });
+    }
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = math.min(_panelMaxWidth, constraints.maxWidth * 0.8);
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            widget.child,
+            // 遮罩：盖住视频与控制条，点空白处收起（模态侧面板）。
+            AnimatedOpacity(
+              duration: widget.open ? AppMotion.enter : AppMotion.exit,
+              opacity: widget.open ? 1 : 0,
+              child: IgnorePointer(
+                ignoring: !widget.open,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: widget.onClose,
+                  child: const ColoredBox(color: Color(0x66000000)),
+                ),
+              ),
+            ),
+            AnimatedPositioned(
+              duration: widget.open ? AppMotion.enter : AppMotion.exit,
+              curve: AppMotion.ease,
+              top: _topInset,
+              bottom: _bottomInset,
+              right: widget.open ? 0 : -width,
+              width: width,
+              onEnd: () {
+                if (!widget.open && _panelMounted) {
+                  setState(() => _panelMounted = false);
+                }
+              },
+              child: IgnorePointer(
+                ignoring: !widget.open,
+                child: Focus(
+                  focusNode: _focusNode,
+                  onKeyEvent: _onKey,
+                  child: _buildPanel(context, nav),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
   }
 
   Widget _buildPanel(BuildContext context, PlayerEpisodeListNav nav) {
     final palette = context.palette;
-    return ClipRect(
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
-        child: Container(
-          key: const ValueKey('episode-drawer-panel'),
-          // 跟随主题（与「播放设置」「弹幕设置」抽屉同一套 player 色）：
-          // 浅色主题下原先写死的深底 + 白描边会显得突兀（2026-10-27 实机反馈）。
-          decoration: BoxDecoration(
-            color: palette.playerChrome,
-            border: Border(
-              left: BorderSide(
-                color: palette.playerText.withValues(alpha: 0.12),
-                width: 1,
+    return Container(
+      key: const ValueKey('episode-drawer-panel'),
+      // 跟随主题（与「播放设置」「弹幕设置」抽屉同一套 player 色）：
+      // 浅色主题下原先写死的深底 + 白描边会显得突兀（2026-10-27 实机反馈）。
+      decoration: BoxDecoration(
+        color: palette.playerChrome,
+        border: Border(
+          left: BorderSide(
+            color: palette.playerText.withValues(alpha: 0.12),
+            width: 1,
+          ),
+        ),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x66000000),
+            blurRadius: 24,
+            offset: Offset(-8, 0),
+          ),
+        ],
+      ),
+      child: _buildContents(context, nav, palette),
+    );
+  }
+
+  Widget _buildContents(
+    BuildContext context,
+    PlayerEpisodeListNav nav,
+    AppPalette palette,
+  ) {
+    if (widget.inline) return _buildInlineContents(context, nav, palette);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (!widget.inline) _buildHeader(context, nav, palette),
+        if (nav.lines.length > 1) _buildLinePills(context, nav, palette),
+        const Divider(height: 1),
+        Expanded(
+          child: nav.episodes.isEmpty
+              ? const Center(child: Text('当前线路没有可选剧集'))
+              : ListView.builder(
+                  controller: _scrollController,
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  itemExtent: _itemExtent,
+                  itemCount: nav.episodes.length,
+                  itemBuilder: (context, index) =>
+                      _buildEpisodeRow(context, nav, palette, index),
+                ),
+        ),
+        if (widget.footer != null) ...[
+          const Divider(height: 1),
+          widget.footer!,
+        ],
+      ],
+    );
+  }
+
+  Widget _buildInlineContents(
+    BuildContext context,
+    PlayerEpisodeListNav nav,
+    AppPalette palette,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.all(AppSpacing.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (nav.lines.isNotEmpty) ...[
+            SizedBox(
+              height: 28,
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  '线路',
+                  style: TextStyle(color: palette.t2, fontSize: AppType.label),
+                ),
               ),
             ),
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x66000000),
-                blurRadius: 24,
-                offset: Offset(-8, 0),
-              ),
-            ],
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _buildHeader(context, nav, palette),
-              if (nav.lines.length > 1) ...[
-                Divider(
-                  height: 1,
-                  thickness: 1,
-                  color: palette.playerText.withValues(alpha: 0.08),
-                ),
-                _buildLinePills(context, nav, palette),
-              ],
-              Divider(
-                height: 1,
-                thickness: 1,
-                color: palette.playerText.withValues(alpha: 0.08),
-              ),
-              Expanded(
-                child: Opacity(
-                  opacity: nav.switching ? 0.5 : 1,
-                  child: IgnorePointer(
-                    ignoring: nav.switching,
-                    child: ListView.builder(
-                      controller: _scrollController,
-                      padding: const EdgeInsets.symmetric(vertical: 6),
-                      itemExtent: _itemExtent,
-                      itemCount: nav.episodes.length,
-                      itemBuilder: (context, index) => _buildEpisodeRow(
-                        context,
-                        nav,
-                        palette,
-                        index,
-                      ),
+            const SizedBox(height: 12),
+            _buildLinePills(context, nav, palette),
+            const SizedBox(height: 12),
+          ],
+          SizedBox(
+            height: 28,
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '共 ${nav.episodes.length} 集',
+                    style: TextStyle(
+                      color: palette.t2,
+                      fontSize: AppType.label,
                     ),
                   ),
                 ),
+                if (widget.onToggleOrder != null)
+                  FocusOutline(
+                    radius: AppRadii.pill,
+                    child: TextButton.icon(
+                      onPressed: widget.onToggleOrder,
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(0, 28),
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        visualDensity: VisualDensity.standard,
+                        foregroundColor: palette.t1,
+                        backgroundColor: palette.s2,
+                        textStyle: const TextStyle(fontSize: AppType.caption),
+                      ),
+                      icon: Icon(
+                        widget.descending
+                            ? Icons.arrow_downward_rounded
+                            : Icons.arrow_upward_rounded,
+                        size: 14,
+                      ),
+                      label: Text(widget.descending ? '倒序' : '正序'),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          Expanded(
+            child: nav.episodes.isEmpty
+                ? const Center(child: Text('当前线路没有可选剧集'))
+                : GridView.builder(
+                    controller: _scrollController,
+                    padding: EdgeInsets.zero,
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: _gridColumns,
+                      mainAxisExtent: _tileHeight,
+                      mainAxisSpacing: 8,
+                      crossAxisSpacing: 8,
+                    ),
+                    itemCount: nav.episodes.length,
+                    itemBuilder: (context, index) =>
+                        _buildEpisodeTile(nav, palette, index),
+                  ),
+          ),
+          if (widget.footer != null) ...[
+            const SizedBox(height: 12),
+            const Divider(height: 1),
+            widget.footer!,
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEpisodeTile(
+    PlayerEpisodeListNav nav,
+    AppPalette palette,
+    int index,
+  ) {
+    final episode = nav.episodes[_visualIndex(index)];
+    final selected = episode.current;
+    final label = _episodeLabel(episode);
+    return Tooltip(
+      message: label,
+      waitDuration: _tooltipWait,
+      excludeFromSemantics: true,
+      child: Semantics(
+        selected: selected,
+        child: FocusRing(
+          key: ValueKey('episode-drawer-item-${episode.index}'),
+          semanticLabel: '第 ${episode.ordinal} 项，${episode.name}',
+          onTap: nav.switching ? null : () => _select(index),
+          borderRadius: BorderRadius.circular(AppRadii.sm),
+          child: SizedBox.expand(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: nav.switching ? null : () => _select(index),
+              onSecondaryTapUp: nav.switching
+                  ? null
+                  : (details) =>
+                        unawaited(_showEpisodeMenu(index, label, details)),
+              child: MouseRegion(
+                cursor: nav.switching
+                    ? SystemMouseCursors.basic
+                    : SystemMouseCursors.click,
+                onEnter: (_) => setState(() => _cursor = index),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  decoration: BoxDecoration(
+                    color: selected
+                        ? palette.wash
+                        : (index == _cursor ? palette.s3 : palette.s2),
+                    borderRadius: BorderRadius.circular(AppRadii.sm),
+                    border: Border.all(
+                      color: selected ? palette.ink : palette.line,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      if (selected && _compactTiles) ...[
+                        Icon(
+                          Icons.equalizer_rounded,
+                          size: 12,
+                          color: palette.ink,
+                        ),
+                        const SizedBox(width: 4),
+                      ],
+                      Flexible(
+                        child: Text(
+                          _compactTiles ? '${episode.ordinal}' : label,
+                          key: ValueKey('episode-drawer-name-${episode.index}'),
+                          maxLines: _compactTiles ? 1 : 2,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: _compactTiles
+                              ? TextAlign.center
+                              : TextAlign.start,
+                          style: TextStyle(
+                            fontSize: AppType.label,
+                            fontWeight: FontWeight.w600,
+                            fontFeatures: AppType.numbers,
+                            color: nav.switching
+                                ? palette.t3
+                                : (selected ? palette.ink : palette.t1),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
-            ],
+            ),
           ),
         ),
       ),
@@ -460,7 +702,10 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
   }
 
   Widget _buildHeader(
-      BuildContext context, PlayerEpisodeListNav nav, AppPalette palette) {
+    BuildContext context,
+    PlayerEpisodeListNav nav,
+    AppPalette palette,
+  ) {
     final subtitle = nav.lineName == null || nav.lineName!.isEmpty
         ? '共 ${nav.episodes.length} 集'
         : '共 ${nav.episodes.length} 集 · ${nav.lineName}';
@@ -517,11 +762,15 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
             key: const ValueKey('episode-drawer-close'),
             onTap: widget.onClose,
             semanticLabel: '关闭选集',
-            borderRadius:
-                const BorderRadius.all(Radius.circular(AppRadii.pill)),
+            borderRadius: const BorderRadius.all(
+              Radius.circular(AppRadii.pill),
+            ),
             child: IconButton(
-              icon: Icon(Icons.close_rounded,
-                  size: 18, color: palette.playerText.withValues(alpha: 0.7)),
+              icon: Icon(
+                Icons.close_rounded,
+                size: 18,
+                color: palette.playerText.withValues(alpha: 0.7),
+              ),
               tooltip: '关闭（Esc）',
               onPressed: widget.onClose,
             ),
@@ -531,15 +780,18 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
     );
   }
 
-  /// 线路胶囊条：可横向滚动（线路多时不再只能看到前几条）。
+  /// 横向滚动的线路选择；面板内用短横标签，独立抽屉保留胶囊。
   ///
   /// 桌面鼠标默认拖不动横向 `ListView`、滚轮又只给 `dy`，所以统一交给
   /// [HorizontalScrollArea]（与影片分类栏同一套口径）。
   Widget _buildLinePills(
-      BuildContext context, PlayerEpisodeListNav nav, AppPalette palette) {
+    BuildContext context,
+    PlayerEpisodeListNav nav,
+    AppPalette palette,
+  ) {
     final onAccent = Theme.of(context).colorScheme.onPrimary;
     return SizedBox(
-      height: 46,
+      height: widget.inline ? 32 : 46,
       child: HorizontalScrollArea(
         controller: _lineScrollController,
         child: ListView.separated(
@@ -549,22 +801,25 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
           // —— 按住胶囊拖完全不动（只有按住 8px 空白才滚）。改从按下点起算。
           dragStartBehavior: DragStartBehavior.down,
           scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+          padding: widget.inline
+              ? EdgeInsets.zero
+              : const EdgeInsets.fromLTRB(12, 8, 12, 8),
           itemCount: nav.lines.length,
           separatorBuilder: (_, __) => const SizedBox(width: 8),
           itemBuilder: (context, index) {
             final line = nav.lines[index];
+            if (widget.inline) return _buildInlineLineTab(nav, line, palette);
             final disabled = nav.switching || line.unavailable;
             final background = line.current
                 ? palette.accent
                 : line.browsing
-                    ? palette.accentWash
-                    : palette.playerText.withValues(alpha: 0.08);
+                ? palette.accentWash
+                : palette.playerText.withValues(alpha: 0.08);
             final foreground = line.current
                 ? onAccent
                 : line.browsing
-                    ? palette.accentInk
-                    : palette.playerText.withValues(alpha: 0.78);
+                ? palette.accentInk
+                : palette.playerText.withValues(alpha: 0.78);
             return FocusRing(
               key: ValueKey('episode-drawer-line-${line.index}'),
               onTap: disabled
@@ -573,10 +828,11 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
                       if (!line.browsing) nav.onSelectLine(line.index);
                     },
               semanticLabel: line.unavailable ? '${line.name}（不可用）' : line.name,
-              borderRadius:
-                  const BorderRadius.all(Radius.circular(AppRadii.pill)),
+              borderRadius: const BorderRadius.all(
+                Radius.circular(AppRadii.pill),
+              ),
               child: AnimatedOpacity(
-                duration: AppMotion.exit,
+                duration: Duration.zero,
                 opacity: disabled && !line.current ? 0.4 : 1,
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
@@ -602,8 +858,11 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         if (line.current) ...[
-                          Icon(Icons.play_arrow_rounded,
-                              size: 13, color: foreground),
+                          Icon(
+                            Icons.play_arrow_rounded,
+                            size: 13,
+                            color: foreground,
+                          ),
                           const SizedBox(width: 2),
                         ],
                         Flexible(
@@ -614,9 +873,10 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
                             style: TextStyle(
                               color: foreground,
                               fontSize: AppType.caption,
-                              fontWeight: line.current
-                                  ? FontWeight.bold
-                                  : FontWeight.w500,
+                              fontWeight: FontWeight.w500,
+                              decoration: line.unavailable
+                                  ? TextDecoration.lineThrough
+                                  : null,
                             ),
                           ),
                         ),
@@ -632,9 +892,82 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
     );
   }
 
-  Widget _buildEpisodeRow(BuildContext context, PlayerEpisodeListNav nav,
-      AppPalette palette, int index) {
-    final episode = nav.episodes[index];
+  Widget _buildInlineLineTab(
+    PlayerEpisodeListNav nav,
+    PlayerLineChoice line,
+    AppPalette palette,
+  ) {
+    final selected = line.browsing ||
+        (line.current && !nav.lines.any((choice) => choice.browsing));
+    final label = line.unavailable ? '${line.name}（不可用）' : line.name;
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 264),
+      child: Tooltip(
+        message: label,
+        excludeFromSemantics: true,
+        child: Semantics(
+          selected: selected,
+          child: TextButton(
+            key: ValueKey('episode-drawer-line-${line.index}'),
+            onPressed: nav.switching || line.unavailable ? null : () {
+              if (!line.browsing) nav.onSelectLine(line.index);
+            },
+            style: TextButton.styleFrom(
+              animationDuration: Duration.zero,
+              foregroundColor: selected ? palette.ink : palette.t2,
+              disabledForegroundColor: palette.t3,
+              backgroundColor: Colors.transparent,
+              overlayColor: Colors.transparent,
+              splashFactory: NoSplash.splashFactory,
+              shape: const RoundedRectangleBorder(),
+              side: BorderSide.none,
+              minimumSize: const Size(32, 32),
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              visualDensity: VisualDensity.standard,
+              textStyle: const TextStyle(
+                fontSize: AppType.label,
+                fontWeight: FontWeight.w500,
+              ),
+            ).copyWith(backgroundBuilder: (_, states, child) {
+              final focused = states.contains(WidgetState.focused);
+              if (!selected && !focused) return child!;
+              return Stack(
+                alignment: Alignment.bottomCenter,
+                children: [
+                  child!,
+                  Positioned(
+                    bottom: 1,
+                    child: SizedBox(
+                      width: focused ? 26 : 20,
+                      height: focused ? 3 : 2,
+                      child: ColoredBox(color: palette.ink),
+                    ),
+                  ),
+                ],
+              );
+            }),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (line.current) const Icon(Icons.play_arrow_rounded, size: 13),
+                Flexible(child: Text(line.name, semanticsLabel: label,
+                    maxLines: 1, overflow: TextOverflow.ellipsis)),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildEpisodeRow(
+    BuildContext context,
+    PlayerEpisodeListNav nav,
+    AppPalette palette,
+    int index,
+  ) {
+    final episode = nav.episodes[_visualIndex(index)];
     final isCurrent = episode.current;
     final isCursor = index == _cursor;
     // 序号只表示「这次列表里的位置」（1 基、不补零），不是集号。
@@ -654,7 +987,7 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
             onSecondaryTapUp: nav.switching
                 ? null
                 : (details) =>
-                    unawaited(_showEpisodeMenu(episode, copyText, details)),
+                      unawaited(_showEpisodeMenu(index, copyText, details)),
             child: MouseRegion(
               cursor: SystemMouseCursors.click,
               onEnter: (_) {
@@ -662,23 +995,22 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
                 setState(() => _cursor = index);
               },
               child: AnimatedContainer(
-                duration:
-                    isCursor || isCurrent ? AppMotion.enter : AppMotion.exit,
+                duration: Duration.zero,
                 height: _itemExtent - 4,
                 padding: const EdgeInsets.symmetric(horizontal: 8),
                 decoration: BoxDecoration(
                   color: isCurrent
                       ? palette.accentInk.withValues(alpha: 0.22)
                       : (isCursor
-                          ? palette.playerText.withValues(alpha: 0.08)
-                          : Colors.transparent),
+                            ? palette.playerText.withValues(alpha: 0.08)
+                            : Colors.transparent),
                   borderRadius: BorderRadius.circular(AppRadii.sm),
                   border: Border.all(
                     color: isCurrent
                         ? palette.accentInk.withValues(alpha: 0.45)
                         : (isCursor
-                            ? palette.playerText.withValues(alpha: 0.12)
-                            : Colors.transparent),
+                              ? palette.playerText.withValues(alpha: 0.12)
+                              : Colors.transparent),
                     width: 1,
                   ),
                 ),
@@ -689,7 +1021,9 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
                       constraints: const BoxConstraints(minWidth: 30),
                       alignment: Alignment.center,
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 5, vertical: 2),
+                        horizontal: 5,
+                        vertical: 2,
+                      ),
                       decoration: BoxDecoration(
                         color: isCurrent
                             ? palette.accentInk.withValues(alpha: 0.25)
@@ -698,7 +1032,9 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
                       ),
                       child: Text(
                         ordinalText,
-                        key: ValueKey('episode-drawer-ordinal-$index'),
+                        key: ValueKey(
+                          'episode-drawer-ordinal-${episode.index}',
+                        ),
                         style: TextStyle(
                           color: isCurrent
                               ? palette.accentInk
@@ -722,11 +1058,12 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
                         message: copyText,
                         waitDuration: _tooltipWait,
                         excludeFromSemantics: true,
-                        constraints:
-                            const BoxConstraints(maxWidth: _panelMaxWidth),
+                        constraints: const BoxConstraints(
+                          maxWidth: _panelMaxWidth,
+                        ),
                         child: Text(
                           episode.name,
-                          key: ValueKey('episode-drawer-name-$index'),
+                          key: ValueKey('episode-drawer-name-${episode.index}'),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -734,8 +1071,7 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
                                 ? palette.playerText
                                 : palette.playerText.withValues(alpha: 0.82),
                             fontSize: AppType.body,
-                            fontWeight:
-                                isCurrent ? FontWeight.w700 : FontWeight.w500,
+                            fontWeight: FontWeight.w500,
                           ),
                         ),
                       ),
@@ -755,9 +1091,12 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
       ),
     );
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 1),
+      padding: EdgeInsets.symmetric(
+        horizontal: widget.inline ? 3 : 10,
+        vertical: 1,
+      ),
       child: KeyedSubtree(
-        key: ValueKey('episode-drawer-item-$index'),
+        key: ValueKey('episode-drawer-item-${episode.index}'),
         child: item,
       ),
     );

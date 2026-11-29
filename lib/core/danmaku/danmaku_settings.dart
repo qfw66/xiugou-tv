@@ -5,7 +5,7 @@ import 'danmaku_source.dart';
 /// 所有字段反序列化时做范围校验，非法 / 缺失回落默认值（与 [PlayerSettings] 同口径）。
 class DanmakuSettings {
   const DanmakuSettings({
-    this.source = DanmakuSource.primary,
+    this.source = DanmakuSource.automatic,
     this.blockScroll = false,
     this.blockTop = false,
     this.blockBottom = false,

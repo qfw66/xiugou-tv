@@ -470,7 +470,7 @@ try {
         $StagedAppDir = $reference.Root
     }
     $cleanReference = Get-PackageSelection -SourceDir $StagedAppDir -RejectExcluded
-    $IncludeMdk = $IncludeMdk -or (Test-Path -LiteralPath (Join-Path $cleanReference.Root 'mdk') -PathType Container)
+    $IncludeMdk = Test-PackageRequiresMdk $cleanReference -IncludeMdk:$IncludeMdk
     Assert-PackageRuntimeFiles $cleanReference -IncludeMdk:$IncludeMdk
     $StagedAppDir = $cleanReference.Root
     $testEnvironment = New-ReleaseTestEnvironment -TestRoot (Join-Path $SmokeRoot 'environment')

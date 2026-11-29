@@ -26,9 +26,7 @@ class WindowFullscreen {
   bool IsFullScreen() const { return fullscreen_; }
   void SetFullScreen(bool value);
 
-  // 必须在插件 HandleTopLevelWindowProc 之前调用：全屏期间接管
-  // WM_NCCALCSIZE，让客户区等于整个窗口矩形（插件对「隐藏标题栏」样式
-  // 会扣掉 8px 边框，直接用会在屏幕三边留缝）。
+  // 全屏期间先于插件处理无边框客户区和互斥的窗口系统命令。
   std::optional<LRESULT> HandleMessage(UINT message, WPARAM wparam,
                                        LPARAM lparam);
 
@@ -37,6 +35,7 @@ class WindowFullscreen {
   bool fullscreen_ = false;
   LONG_PTR saved_style_ = 0;
   RECT saved_rect_{};
+  WINDOWPLACEMENT saved_placement_{};
 };
 
 std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>

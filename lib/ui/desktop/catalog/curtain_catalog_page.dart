@@ -1,0 +1,667 @@
+import 'package:flutter/material.dart';
+
+import '../../../core/api/models/vod_models.dart';
+import '../../theme/app_palette.dart';
+import '../../theme/app_tokens.dart';
+import '../components/curtain_components.dart';
+import '../widgets/desktop_config_loading.dart';
+import '../widgets/horizontal_scroll_area.dart';
+import '../widgets/focus_ring.dart';
+import 'category_filter_bar.dart';
+import 'curtain_catalog_header.dart';
+import 'search_site_bar.dart';
+import 'search_site_groups.dart';
+import 'vod_grid_skeleton.dart';
+import 'vod_grid_view.dart';
+import 'vod_list_view.dart';
+
+class CurtainBrowsePage extends StatelessWidget {
+  const CurtainBrowsePage({
+    super.key,
+    required this.sourceName,
+    required this.categories,
+    required this.categoryId,
+    required this.onCategory,
+    required this.categoryScroll,
+    required this.filters,
+    required this.selection,
+    required this.filtersExpanded,
+    required this.onToggleFilters,
+    required this.onFilters,
+    required this.results,
+    required this.ratingPick,
+    required this.onRefresh,
+    this.onSource,
+  });
+
+  final String? sourceName, categoryId;
+  final List<VodCategory> categories;
+  final ValueChanged<VodCategory> onCategory;
+  final ScrollController categoryScroll;
+  final List<VodFilter> filters;
+  final Map<String, String> selection;
+  final bool filtersExpanded;
+  final VoidCallback onToggleFilters, onRefresh;
+  final ValueChanged<BuildContext>? onSource;
+  final ValueChanged<Map<String, String>> onFilters;
+  final CurtainCatalogResults results;
+  final Widget ratingPick;
+
+  @override
+  Widget build(BuildContext context) => results.buildPage(
+    context,
+    showBackToTop: true,
+    header: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        CurtainCatalogHeader(
+          sourceName: sourceName,
+          onSource: onSource,
+          list: results.list,
+          onListChanged: results.onListChanged,
+          ratingPick: ratingPick,
+          onRefresh: results.loading ? null : onRefresh,
+        ),
+        if (categories.isNotEmpty || filters.isNotEmpty)
+          Column(
+            key: const ValueKey('category-filter-section'),
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  border: Border(
+                    bottom: BorderSide(color: context.palette.line),
+                  ),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 1),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: SizedBox(
+                          height: 40,
+                          child: HorizontalScrollArea(
+                            controller: categoryScroll,
+                            child: ListView.separated(
+                              key: const ValueKey('category-bar'),
+                              controller: categoryScroll,
+                              scrollDirection: Axis.horizontal,
+                              itemCount: categories.length,
+                              separatorBuilder: (_, _) =>
+                                  const SizedBox(width: 28),
+                              itemBuilder: (context, index) {
+                                final category = categories[index];
+                                return CurtainTab(
+                                  label: category.name,
+                                  selected: category.id == categoryId,
+                                  onPressed: () => onCategory(category),
+                                );
+                              },
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (filters.isNotEmpty && !filtersExpanded) ...[
+                        const SizedBox(width: AppSpacing.sm),
+                        CategoryFilterToggle(
+                          filters: filters,
+                          selection: selection,
+                          expanded: false,
+                          onToggle: onToggleFilters,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              if (filtersExpanded && filters.isNotEmpty)
+                CategoryFilterBar(
+                  filters: filters,
+                  selection: selection,
+                  onChanged: onFilters,
+                  onCollapse: onToggleFilters,
+                ),
+              const SizedBox(height: 20),
+            ],
+          ),
+      ],
+    ),
+  );
+}
+
+class CurtainSearchPage extends StatelessWidget {
+  const CurtainSearchPage({
+    super.key,
+    required this.query,
+    required this.totalResults,
+    required this.groups,
+    required this.selectedSite,
+    required this.onSite,
+    required this.generation,
+    required this.results,
+    required this.aggregate,
+    this.completed,
+    this.total,
+    this.onStop,
+    this.notice,
+    this.onRetry,
+  });
+
+  final String query;
+  final int totalResults, generation;
+  final bool aggregate;
+  final List<SearchSiteGroup> groups;
+  final String? selectedSite, notice;
+  final ValueChanged<String?> onSite;
+  final int? completed, total;
+  final VoidCallback? onStop, onRetry;
+  final CurtainCatalogResults results;
+
+  @override
+  Widget build(BuildContext context) {
+    final onStop = this.onStop;
+    final notice = this.notice;
+    return results.buildPage(
+      context,
+      query: query,
+      header: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            key: const ValueKey('curtain-search-heading'),
+            padding: const EdgeInsets.only(top: 20, bottom: AppSpacing.lg),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              spacing: AppSpacing.lg,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Semantics(
+                        header: true,
+                        child: Text(
+                          '“$query” 的搜索结果',
+                          style: Theme.of(context).textTheme.headlineLarge,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      Text(
+                        '${aggregate ? '聚合搜索' : '站内搜索'} · 已返回 $totalResults 条',
+                        style: TextStyle(
+                          fontSize: AppType.label,
+                          height: 1.4,
+                          color: context.palette.t2,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (onStop != null)
+                  _SearchProgress(
+                    completed ?? 0,
+                    total ?? 0,
+                    onStop,
+                    aggregate: aggregate,
+                  ),
+              ],
+            ),
+          ),
+          if (groups.isNotEmpty && results.error == null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: AppSpacing.lg),
+              child: SearchSiteBar(
+                key: ValueKey('search-sites-$generation'),
+                groups: groups,
+                totalCount: totalResults,
+                selectedKey: selectedSite,
+                onSelected: onSite,
+              ),
+            ),
+        ],
+      ),
+      bottomNotice: notice != null && results.items.isNotEmpty
+          ? _SearchNoticeBar(
+              key: const ValueKey('curtain-search-notice'),
+              message: notice,
+              onRetry: onRetry,
+            )
+          : null,
+    );
+  }
+}
+
+/// The header and results share one scroll position. Search feedback stays outside it.
+class CurtainCatalogResults {
+  const CurtainCatalogResults({
+    required this.items,
+    required this.onItem,
+    required this.loading,
+    required this.emptyTitle,
+    required this.emptyIcon,
+    required this.emptyAction,
+    required this.onEmptyAction,
+    required this.onRetry,
+    this.list = false,
+    this.search = false,
+    this.loadingMore = false,
+    this.switchingSite = false,
+    this.error,
+    this.emptyBody,
+    this.scrollController,
+    this.onScroll,
+    this.onListChanged,
+  });
+
+  final List<VodItem> items;
+  final ValueChanged<VodItem> onItem;
+  final bool loading, list, search, loadingMore;
+  final bool switchingSite;
+  final IconData emptyIcon;
+  final String emptyTitle;
+  final String? emptyAction;
+  final String? error, emptyBody;
+  final VoidCallback onEmptyAction, onRetry;
+  final ScrollController? scrollController;
+  final NotificationListenerCallback<ScrollNotification>? onScroll;
+  final ValueChanged<bool>? onListChanged;
+
+  Widget buildPage(
+    BuildContext context, {
+    required Widget header,
+    Widget? bottomNotice,
+    bool showBackToTop = false,
+    String? query,
+  }) {
+    return LayoutBuilder(
+      builder: (context, bounds) {
+        final inset = VodGridMetrics.gutter(bounds.maxWidth);
+        SliverPadding padded(Widget child) => SliverPadding(
+          padding: EdgeInsets.symmetric(horizontal: inset),
+          sliver: SliverToBoxAdapter(child: child),
+        );
+        final content = CustomScrollView(
+          key: ValueKey(
+            search ? 'curtain-search-scroll' : 'curtain-browse-scroll',
+          ),
+          controller: scrollController,
+          primary: false,
+          slivers: [
+            padded(header),
+            if (loading && switchingSite && !search)
+              const SliverFillRemaining(
+                hasScrollBody: false,
+                child: Center(child: DesktopConfigLoading(label: '正在切换站源…')),
+              )
+            else if (loading && !search)
+              VodGridSkeleton(asSliver: true, horizontal: list)
+            else if (loading || error != null || items.isEmpty)
+              SliverFillRemaining(
+                hasScrollBody: true,
+                child: error != null
+                    ? CurtainStatusPanel(
+                        title: '暂时无法加载',
+                        icon: Icons.error_outline_rounded,
+                        message: error,
+                        actionLabel: '重试',
+                        onAction: onRetry,
+                      )
+                    : loading
+                    ? const CurtainStatusPanel(title: '正在搜索…', loading: true)
+                    : CurtainStatusPanel(
+                        title: emptyTitle,
+                        icon: emptyIcon,
+                        message: emptyBody,
+                        actionLabel: emptyAction,
+                        onAction: onEmptyAction,
+                      ),
+              )
+            else if (list && search)
+              VodListView(
+                items: items,
+                onItemTap: onItem,
+                asSliver: true,
+                gutter: inset,
+              )
+            else
+              VodGridView(
+                items: items,
+                onItemTap: onItem,
+                asSliver: true,
+                searchResults: search,
+                horizontalRows: list || search,
+                searchQuery: query,
+              ),
+            if (!loading && error == null && items.isNotEmpty)
+              const SliverToBoxAdapter(child: SizedBox(height: 40)),
+          ],
+        );
+        final viewport = Stack(
+          fit: StackFit.expand,
+          children: [
+            Semantics(
+              container: true,
+              explicitChildNodes: true,
+              liveRegion: loading && !search && !switchingSite,
+              label: loading && !search && !switchingSite ? '正在加载站点…' : null,
+              child: onScroll == null
+                  ? content
+                  : NotificationListener<ScrollNotification>(
+                      onNotification: onScroll!,
+                      child: content,
+                    ),
+            ),
+            if (loadingMore)
+              const Positioned(
+                left: AppSpacing.xl,
+                right: AppSpacing.xl,
+                bottom: AppSpacing.sm,
+                child: IgnorePointer(
+                  child: Center(child: CurtainBusyLabel(label: '正在加载更多…')),
+                ),
+              ),
+            if (scrollController case final controller?
+                when showBackToTop &&
+                    !loading &&
+                    error == null &&
+                    items.isNotEmpty)
+              PositionedDirectional(
+                end: AppSpacing.xl,
+                bottom: AppSpacing.lg,
+                child: _CatalogBackToTop(controller: controller),
+              ),
+          ],
+        );
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(child: viewport),
+            if (bottomNotice != null)
+              SafeArea(
+                top: false,
+                minimum: const EdgeInsets.fromLTRB(
+                  AppSpacing.sm,
+                  AppSpacing.sm,
+                  AppSpacing.sm,
+                  AppSpacing.md,
+                ),
+                child: bottomNotice,
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _CatalogBackToTop extends StatefulWidget {
+  const _CatalogBackToTop({required this.controller});
+
+  final ScrollController controller;
+
+  @override
+  State<_CatalogBackToTop> createState() => _CatalogBackToTopState();
+}
+
+class _CatalogBackToTopState extends State<_CatalogBackToTop> {
+  bool _visible = false;
+
+  ScrollPosition? get _position => widget.controller.positions.singleOrNull;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_syncVisibility);
+    _readAfterLayout();
+  }
+
+  @override
+  void didUpdateWidget(_CatalogBackToTop oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_syncVisibility);
+      widget.controller.addListener(_syncVisibility);
+      _visible = false;
+    }
+    _readAfterLayout();
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_syncVisibility);
+    super.dispose();
+  }
+
+  void _readAfterLayout() => WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (mounted) _syncVisibility();
+  });
+
+  void _syncVisibility() {
+    final position = _position;
+    final show =
+        position != null &&
+        position.hasPixels &&
+        position.hasContentDimensions &&
+        position.viewportDimension > 0 &&
+        position.extentBefore >= position.viewportDimension;
+    if (show != _visible) setState(() => _visible = show);
+  }
+
+  Future<void> _backToTop() async {
+    final position = _position;
+    if (position == null || !position.hasContentDimensions) return;
+    final top = position.minScrollExtent;
+    if (AppMotion.reduced(context)) {
+      position.jumpTo(top);
+    } else {
+      await position.animateTo(
+        top,
+        duration: AppMotion.rowScroll,
+        curve: AppMotion.ease,
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_visible) return const SizedBox.shrink();
+    final p = context.palette;
+    return FocusOutline(
+      radius: AppRadii.pill,
+      color: p.focus,
+      child: IconButton(
+        key: const ValueKey('catalog-back-to-top'),
+        tooltip: '回到顶部',
+        onPressed: _backToTop,
+        icon: const Icon(Icons.arrow_upward_rounded, size: 20),
+        style: ButtonStyle(
+          animationDuration: AppMotion.hover,
+          visualDensity: VisualDensity.standard,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          fixedSize: const WidgetStatePropertyAll(Size.square(44)),
+          padding: const WidgetStatePropertyAll(EdgeInsets.zero),
+          shape: const WidgetStatePropertyAll(CircleBorder()),
+          side: WidgetStatePropertyAll(BorderSide(color: p.ctl)),
+          foregroundColor: WidgetStatePropertyAll(p.ink),
+          backgroundColor: WidgetStateProperty.fromMap({
+            WidgetState.pressed: p.wash,
+            WidgetState.hovered: p.s3,
+            WidgetState.any: p.pop,
+          }),
+          overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+          elevation: const WidgetStatePropertyAll(2),
+          shadowColor: WidgetStatePropertyAll(
+            AppShadows.level1(Theme.of(context).brightness).first.color,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SearchNoticeBar extends StatelessWidget {
+  const _SearchNoticeBar({super.key, required this.message, this.onRetry});
+
+  final String message;
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final background = dark
+        ? const Color(0xFF2C2920)
+        : Color.alphaBlend(palette.warning.withValues(alpha: .08), palette.s1);
+    final outline = dark
+        ? const Color(0xFF756133)
+        : Color.alphaBlend(palette.warning.withValues(alpha: .46), background);
+    final separator = message.indexOf('；');
+    final title = separator < 0 ? message : message.substring(0, separator);
+    final detail = separator < 0
+        ? null
+        : message.substring(separator + 1).trim();
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: background,
+        border: Border.all(color: outline),
+        borderRadius: BorderRadius.circular(AppRadii.sm),
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 42),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.md,
+            vertical: AppSpacing.xs,
+          ),
+          child: Row(
+            spacing: AppSpacing.sm,
+            children: [
+              ExcludeSemantics(
+                child: Icon(
+                  Icons.warning_amber_rounded,
+                  color: palette.warning,
+                  size: 16,
+                ),
+              ),
+              Expanded(
+                child: Semantics(
+                  liveRegion: true,
+                  child: Tooltip(
+                    message: message,
+                    excludeFromSemantics: true,
+                    child: Text.rich(
+                      TextSpan(
+                        children: [
+                          TextSpan(
+                            text: title,
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                          if (detail != null && detail.isNotEmpty)
+                            TextSpan(
+                              text: ' · $detail',
+                              style: TextStyle(color: palette.t2),
+                            ),
+                        ],
+                      ),
+                      style: Theme.of(
+                        context,
+                      ).textTheme.labelMedium?.copyWith(color: palette.t1),
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+              ),
+              if (onRetry != null)
+                CurtainButton(
+                  label: '重试',
+                  icon: Icons.refresh_rounded,
+                  onPressed: onRetry,
+                  variant: CurtainButtonVariant.text,
+                  size: CurtainButtonSize.small,
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SearchProgress extends StatelessWidget {
+  const _SearchProgress(
+    this.completed,
+    this.total,
+    this.onStop, {
+    required this.aggregate,
+  });
+  final int completed, total;
+  final VoidCallback onStop;
+  final bool aggregate;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final reduced = AppMotion.reduced(context);
+    final label = total > 0 ? '搜索中 $completed/$total' : '搜索中…';
+    final compact = MediaQuery.sizeOf(context).width < 1040;
+    return ConstrainedBox(
+      key: aggregate ? const ValueKey('search-progress-pill') : null,
+      constraints: const BoxConstraints(minHeight: 36),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        spacing: AppSpacing.md,
+        children: [
+          if (aggregate) ...[
+            ExcludeSemantics(
+              child: SizedBox.square(
+                dimension: 14,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: p.ink,
+                  value: reduced ? .75 : null,
+                ),
+              ),
+            ),
+            Semantics(
+              liveRegion: true,
+              child: Text(
+                label,
+                style: const TextStyle(
+                  fontSize: AppType.label,
+                  fontFeatures: AppType.numbers,
+                ),
+              ),
+            ),
+            SizedBox(
+              width: compact ? 80 : 160,
+              child: LinearProgressIndicator(
+                value: total > 0
+                    ? (completed / total).clamp(0.0, 1.0)
+                    : reduced
+                    ? .35
+                    : null,
+                minHeight: 4,
+                borderRadius: BorderRadius.circular(AppRadii.pill),
+                color: p.ink,
+                backgroundColor: p.s3,
+                stopIndicatorRadius: 0,
+              ),
+            ),
+          ],
+          Tooltip(
+            message: '停止搜索',
+            excludeFromSemantics: true,
+            child: CurtainButton(
+              label: '停止',
+              onPressed: onStop,
+              variant: CurtainButtonVariant.secondary,
+              size: CurtainButtonSize.small,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

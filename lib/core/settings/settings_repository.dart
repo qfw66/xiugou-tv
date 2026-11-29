@@ -379,6 +379,8 @@ class SettingsRepository {
       final existing = current.entries.where((e) => e.location == location).firstOrNull;
       final updated = (existing ?? ConfigSourceEntry(kind: event.kind, location: location)).copyWith(
         lastUsedAt: usedAt, siteCount: event.siteCount, liveCount: event.liveCount,
+        isDepot: event.isDepot,
+        icon: event.icon, clearIcon: event.icon == null,
       );
       return ConfigSourceCatalog([
         updated, ...current.entries.where((e) => e.location != location),

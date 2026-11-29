@@ -25,14 +25,17 @@ class _NativePlaybackChoicesState extends State<NativePlaybackChoices> {
   bool _busy = false;
   String? _message;
 
-  String? _reason() {
+  String? _reason(NativePlaybackBackend backend) {
     final e = widget.engine;
     final spec = e.currentSpec;
     if (spec == null) return '尚无播放中的节目';
-    final reason = EmbeddedPlaybackChannel.input(
-      spec,
-      browserHeaders: e.playbackSettings.browserHeaders,
-    ).reason;
+    final reason = widget.channel
+        .input(
+          spec,
+          browserHeaders: e.playbackSettings.browserHeaders,
+          backend: backend,
+        )
+        .reason;
     if (reason != null) return reason;
     if (e.rate != 1.0) return '此倍速需要 mpv';
     if (e.status != PlaybackStatus.playing &&
@@ -43,7 +46,7 @@ class _NativePlaybackChoicesState extends State<NativePlaybackChoices> {
   }
 
   Future<void> _select(NativePlaybackBackend? backend) async {
-    if (_busy || (backend != null && _reason() != null)) return;
+    if (_busy || (backend != null && _reason(backend) != null)) return;
     setState(() {
       _busy = true;
       _message = null;
@@ -86,7 +89,6 @@ class _NativePlaybackChoicesState extends State<NativePlaybackChoices> {
                 builder: (context, available) => StreamBuilder<PlaybackStatus>(
                   stream: widget.engine.statusStream,
                   builder: (context, _) {
-                    final reason = _reason();
                     return Column(
                       children: [
                         for (final backend in <NativePlaybackBackend?>[
@@ -101,7 +103,7 @@ class _NativePlaybackChoicesState extends State<NativePlaybackChoices> {
                                   : !available.hasData
                                   ? '正在检查…'
                                   : available.data!.contains(backend)
-                                  ? reason
+                                  ? _reason(backend)
                                   : backend == NativePlaybackBackend.mdk
                                   ? 'MDK 运行库不可用'
                                   : 'Windows 媒体组件不可用';

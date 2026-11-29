@@ -235,7 +235,11 @@ class _DanmakuLayerState extends State<DanmakuLayer> with SingleTickerProviderSt
         final size = constraints.biggest;
         if (size.width <= 0 || size.height <= 0) return const SizedBox.shrink();
         if (_layout == null) {
-          _layout = DanmakuLayout(_track, _config(size), measure: (i) => _painterFor(i).width);
+          _layout = DanmakuLayout(
+            _track, _config(size),
+            measure: (item) => _painterFor(item).width,
+            onRetire: (item) => _painters.remove(item)?.dispose(),
+          );
           _layout!.seek(_time.value);
         } else if (size != _size) {
           _layout!.reset(_config(size), _time.value);
@@ -250,11 +254,6 @@ class _DanmakuLayerState extends State<DanmakuLayer> with SingleTickerProviderSt
               painterFor: _painterFor,
               opacity: widget.settings.opacity,
               lineHeight: _lineHeight,
-              onRetire: (items) {
-                for (final i in items) {
-                  _painters.remove(i)?.dispose();
-                }
-              },
             ),
           ),
         );
@@ -270,7 +269,6 @@ class _DanmakuPainter extends CustomPainter {
     required this.painterFor,
     required this.opacity,
     required this.lineHeight,
-    required this.onRetire,
   }) : super(repaint: time);
 
   final DanmakuLayout layout;
@@ -278,15 +276,11 @@ class _DanmakuPainter extends CustomPainter {
   final TextPainter Function(DanmakuItem) painterFor;
   final double opacity;
   final double lineHeight;
-  final void Function(Iterable<DanmakuItem>) onRetire;
-
-  Set<DanmakuItem> _prev = {};
 
   @override
   void paint(Canvas canvas, Size size) {
     final t = time.value;
     final visible = layout.advance(t);
-    final now = <DanmakuItem>{};
     final useLayer = opacity < 0.999;
     if (useLayer) {
       canvas.saveLayer(Offset.zero & size, Paint()..color = Color.fromRGBO(0, 0, 0, opacity));
@@ -294,7 +288,6 @@ class _DanmakuPainter extends CustomPainter {
     // 底部弹幕从显示区域的下沿往上排（区域 < 全屏时不贴到画面最底下）
     final areaBottom = size.height * layout.config.areaFraction;
     for (final d in visible) {
-      now.add(d.item);
       final tp = painterFor(d.item);
       final double x;
       final double y;
@@ -313,10 +306,6 @@ class _DanmakuPainter extends CustomPainter {
       tp.paint(canvas, Offset(x, y + (lineHeight - tp.height) / 2));
     }
     if (useLayer) canvas.restore();
-    // 离屏的弹幕释放排版缓存，避免 4 万条全堆在内存里
-    final gone = _prev.difference(now);
-    if (gone.isNotEmpty) onRetire(gone);
-    _prev = now;
   }
 
   @override

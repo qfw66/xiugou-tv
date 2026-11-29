@@ -1,31 +1,48 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:dio/dio.dart';
 
 import '../config/app_env.dart';
-import '../danmaku/danmaku_api.dart';
-import '../net/http_client_factory.dart';
+import '../net/tmdb_image_router.dart';
 import '../settings/models/tmdb_preferences.dart';
-import 'detail_lookup_title.dart';
 import 'models/vod_models.dart';
+import 'tmdb_episode_cache.dart';
 import 'tmdb_release_name.dart';
+import 'tmdb_title_query.dart';
+
+export '../net/tmdb_image_router.dart' show TmdbRouteScope;
+export 'tmdb_episode_cache.dart' show TmdbSeriesIdentity;
+part 'tmdb_lookup_flight.dart';
 
 typedef TmdbActor = ({String name, String role, String? portrait});
 typedef TmdbRecommendation = ({String title, String year, String? poster});
+typedef TmdbEpisode = ({String name, String? still});
 typedef _FilmQuery = ({String title, String year, String? kind});
+typedef _SearchFilter = ({String kind, String year});
+typedef _TitleCandidates = ({List<Map> rows, bool narrow});
 typedef _CreditEvidence = ({String directors, String actors});
+typedef _TmdbKeys = ({String primary, String publicOne, String publicTwo});
+typedef _ApiTarget = ({String host, Dio client});
 typedef _MovieKey = (
   String,
-  String,
+  _TmdbKeys,
   TmdbImageEndpoint,
   _FilmQuery,
+  (String?, String),
   TmdbReleaseName?,
   _CreditEvidence?,
 );
+typedef _SeasonKey = (int, int, String, TmdbImageEndpoint, _TmdbKeys?);
 
 /// 只有站源确认打开同片，预取才能重试故障请求或按单片文件名补查。
 class _CardRequest extends CancelToken {
   final _confirmed = Completer<bool>();
+  final _series = Completer<TmdbSeriesIdentity?>();
+
+  void _publishSeries(TmdbSeriesIdentity? value) {
+    if (!_series.isCompleted) _series.complete(value);
+  }
   TmdbReleaseName? release;
   _CreditEvidence? credits;
 
@@ -40,6 +57,7 @@ class _CardRequest extends CancelToken {
   void cancel([Object? reason]) {
     super.cancel(reason);
     if (!_confirmed.isCompleted) _confirmed.complete(false);
+    _publishSeries(null);
   }
 }
 
@@ -47,19 +65,25 @@ class _CardRequest extends CancelToken {
 class TmdbCardPreview {
   TmdbCardPreview._(
     this._id,
+    this._siteKey,
     this._query,
     this._settings,
     this._cancel, {
+    this.route,
     this.movie,
     this._completeSearch,
   });
 
   final String _id;
+  final String? _siteKey;
   final _FilmQuery _query;
   final TmdbPreferences _settings;
   final _CardRequest _cancel;
+  final TmdbRouteScope? route;
   final Future<TmdbMovie?>? movie;
   final Future<TmdbMovie?> Function(_FilmQuery)? _completeSearch;
+  _FilmQuery? _resolvedQuery;
+  Future<TmdbMovie?>? _resolvedMovie;
 
   bool get cancelled => _cancel.isCancelled;
   void cancel() => _cancel.cancel();
@@ -75,6 +99,9 @@ class TmdbCardPreview {
         !detail.isFolder &&
         detail.action == null &&
         detail.id == _id &&
+        (_siteKey == null ||
+            detail.siteKey == null ||
+            detail.siteKey == _siteKey) &&
         settings == _settings &&
         confirmed.title == _query.title) {
       // 详情缺字段不等于否定片卡；但明确给出的年份或类型优先于片卡。
@@ -84,11 +111,16 @@ class TmdbCardPreview {
         kind: confirmed.kind ?? _query.kind,
       );
       if (_completeSearch != null || resolved == _query) {
+        if (_resolvedQuery != null && _resolvedQuery != resolved) {
+          cancel();
+          return null;
+        }
         _cancel.confirm(
           singleMovieReleaseName(detail.name, sources),
           TmdbRepository._creditEvidence(detail),
         );
-        return _completeSearch?.call(resolved) ?? movie;
+        _resolvedQuery = resolved;
+        return _resolvedMovie ??= _completeSearch?.call(resolved) ?? movie;
       }
     }
     cancel();
@@ -99,6 +131,8 @@ class TmdbCardPreview {
 class TmdbMovie {
   const TmdbMovie({
     required this.kind,
+    this.tmdbId,
+    this.seasonNumbers = const [],
     this.year = '',
     this.genres = const [],
     this.countries = const [],
@@ -113,32 +147,45 @@ class TmdbMovie {
   });
 
   final String kind, year, overview;
+  final int? tmdbId;
+  final List<int> seasonNumbers;
   final List<String> genres, countries;
   final String? backdrop, backdropPreview, logo;
   final List<String> backdropFallbacks;
   final double? rating;
   final List<TmdbActor> cast;
   final List<TmdbRecommendation> recommendations;
+
+  TmdbSeriesIdentity? get episodeSeries => kind == '剧集' && tmdbId != null
+      ? (id: tmdbId!, seasonNumbers: seasonNumbers)
+      : null;
 }
 
 /// TMDB 只补充展示信息。密钥只发送给选定的 HTTPS 主机，不跟随重定向。
 class TmdbRepository {
-  TmdbRepository({Dio? client, String Function()? defaultKey})
-    : _client =
-          client ??
-          HttpClientFactory.createDio(
-            BaseOptions(
-              connectTimeout: const Duration(seconds: 6),
-              receiveTimeout: const Duration(seconds: 8),
-            ),
-            proxy: DanmakuApi.systemProxy,
-          ),
-      _defaultKey = defaultKey ?? (() => AppEnv.get('XIUGOU_TMDB_API_KEY'));
+  TmdbRepository({
+    Dio? client,
+    String Function()? defaultKey,
+    TmdbEpisodeCache? episodeCache,
+  })
+    : _client = client,
+      _defaultKey = defaultKey ?? (() => AppEnv.get('XIUGOU_TMDB_API_KEY')),
+      _episodeCache = episodeCache;
 
-  final Dio _client;
+  final Dio? _client;
   final String Function() _defaultKey;
+  final TmdbEpisodeCache? _episodeCache;
   final _cache = <_MovieKey, TmdbMovie>{};
+  final _seasonCache = <_SeasonKey, ({Map<int, TmdbEpisode> rows, DateTime? retryAt})>{};
+  static const _incompleteSeasonRetry = Duration(minutes: 15);
+  final _flights = <(_MovieKey, _ApiTarget), _TmdbLookupFlight>{};
+  final _cardRequests = <(_CardRequest, Object)>{};
+  final _keyRetryAfter = <(String, String), DateTime>{};
+  final _refreshEpochs = <(String?, String), int>{};
+  var _closed = false;
   static const _maxSearchPages = 3;
+  static const _maxCachedMovies = 128;
+  static const _maxCachedSeasons = 32;
   static final _nonFilmTitle = RegExp(
     r'://|magnet:\?|^(?:[a-z]:[\\/]|[\\/])|(?:cookie|token)\s*=',
     caseSensitive: false,
@@ -148,7 +195,7 @@ class TmdbRepository {
       title.isNotEmpty && title.length <= 160 && !_nonFilmTitle.hasMatch(title);
 
   static _FilmQuery? _queryFor(VodItem item) {
-    final name = detailLookupTitle(item.name, _year(item.year));
+    final name = TmdbTitleQuery.parse(item.name, _year(item.year));
     if (name == null || !_searchableTitle(name.title)) return null;
     return (
       title: name.title,
@@ -160,11 +207,15 @@ class TmdbRepository {
   static String _personName(Object? value) =>
       _text(value).toLowerCase().replaceAll(RegExp(r'[\s·•・‧.]'), '');
 
+  static final _creditSeparator = RegExp(
+    r'[、,，/;；|\r\n]+|(?<=[\u3400-\u9fff])[\t \u3000]+(?=[\u3400-\u9fff])',
+  );
+
   static _CreditEvidence? _creditEvidence(VodItem item) {
     List<String> names(String? value) {
       if (value == null || value.length > 4096) return const [];
       return (value
-          .split(RegExp(r'[、,，/;；|\r\n]+'))
+          .split(_creditSeparator)
           .map(_personName)
           .where((name) => name.length >= 2)
           .toSet()
@@ -209,13 +260,53 @@ class TmdbRepository {
     return matchedNames.length >= 2 && matchedPeople.length >= 2;
   }
 
+  String _cacheHost(TmdbPreferences settings) => _client == null
+      ? TmdbEndpoint.official.host : settings.endpoint.host;
+
+  TmdbImageEndpoint _artworkEndpoint(TmdbPreferences settings) => _client == null
+      ? TmdbImageEndpoint.automatic : settings.imageEndpoint;
+
+  Future<_ApiTarget?> _apiFor(
+    TmdbPreferences settings,
+    TmdbRouteScope? scope,
+    CancelToken? cancel, {
+    bool refresh = false,
+  }) async {
+    if (_closed || cancel?.isCancelled == true) return null;
+    if (_client case final client?) {
+      return (host: settings.endpoint.host, client: client);
+    }
+    try {
+      final page = scope ?? TmdbImageRouter.shared.openScope();
+      final selection = refresh ? page.retryFailedConnection() : page.connection;
+      final connection = cancel == null
+          ? await selection
+          : await Future.any<TmdbConnection?>([
+              selection,
+              cancel.whenCancel.then<TmdbConnection?>((_) => null),
+            ]);
+      return connection == null || _closed || cancel?.isCancelled == true
+          ? null
+          : (host: connection.api.host, client: connection.client);
+    } on StateError {
+      return null;
+    }
+  }
+
+  TmdbMovie? _cachedMovie(_MovieKey key) {
+    final movie = _cache.remove(key);
+    if (movie != null) _cache[key] = movie;
+    return movie;
+  }
+
   TmdbCardPreview? preloadCard(
     VodItem item,
     TmdbPreferences settings, {
     required bool allowPosterOnly,
   }) {
     final query = _queryFor(item);
-    if (!settings.cinematic ||
+    if (_closed ||
+        !settings.cinematic ||
         item.action != null ||
         item.isFolder ||
         query == null ||
@@ -235,36 +326,85 @@ class TmdbRepository {
             poster.host.isNotEmpty)) {
       return null;
     }
+    final key = _keyFor(settings);
+    final origin = (item.siteKey, item.id);
+    final verified = key != null && _cache.keys.any((entry) =>
+        entry.$1 == _cacheHost(settings) &&
+        entry.$2 == key &&
+        entry.$3 == _artworkEndpoint(settings) &&
+        entry.$4.title == query.title &&
+        entry.$5 == origin);
     final token = _CardRequest();
-    if (query.year.isEmpty || query.kind == null) {
-      final key = _keyFor(settings);
-      if (key.isEmpty) return null;
-      // 搜索只用片名。等站源补齐年份、类型后用同一份候选匹配，不重复查询或提前下载错图。
-      final search = _search(
-        settings.endpoint.host,
-        key,
-        query.title,
-        1,
+    final route = _client == null ? TmdbImageRouter.shared.openScope() : null;
+    if (verified || query.year.isEmpty || query.kind == null) {
+      if (key == null) return null;
+      // 已有缓存时等详情核对年份、类型和线路证据，不做推测性搜索。
+      final search = verified ? null : _trackCard<Map?>(
         token,
+        () async {
+          final api = await _apiFor(settings, route, token);
+          if (api == null) return null;
+          return _search(api, key, query.title, 1, token);
+        },
       ).onError<Object>((_, _) => null);
       return TmdbCardPreview._(
         item.id,
+        item.siteKey,
         query,
         settings,
         token,
-        completeSearch: (confirmed) =>
-            _lookup(confirmed, settings, cancel: token, firstSearch: search),
+        route: route,
+        completeSearch: (confirmed) => _lookup(
+          confirmed,
+          settings,
+          origin: origin,
+          cancel: token,
+          firstSearch: search,
+          scope: route,
+        ),
       );
     }
     // 可选资料可能早于详情页返回；网络异常不应成为未处理异常，也不能中断站源取集。
     final movie = Future<TmdbMovie?>.sync(
-      () => lookup(item, settings, cancel: token),
+      () => lookup(item, settings, cancel: token, scope: route),
     ).onError<Object>((_, _) => null);
-    return TmdbCardPreview._(item.id, query, settings, token, movie: movie);
+    return TmdbCardPreview._(
+      item.id,
+      item.siteKey,
+      query,
+      settings,
+      token,
+      route: route,
+      movie: movie,
+    );
   }
 
-  String _keyFor(TmdbPreferences settings) =>
-      settings.apiKey.isEmpty ? _defaultKey() : settings.apiKey;
+  Future<T> _trackCard<T>(
+    _CardRequest token,
+    Future<T> Function() fetch,
+  ) async {
+    final entry = (token, Object());
+    _cardRequests.add(entry);
+    try {
+      return await fetch();
+    } finally {
+      _cardRequests.remove(entry);
+    }
+  }
+
+  _TmdbKeys? _keyFor(TmdbPreferences settings) {
+    if (settings.apiKey.isNotEmpty) {
+      return (primary: settings.apiKey, publicOne: '', publicTwo: '');
+    }
+    final keys = (
+      primary: _defaultKey(),
+      publicOne: AppEnv.get('XIUGOU_TMDB_PUBLIC_API_KEY_ONE'),
+      publicTwo: AppEnv.get('XIUGOU_TMDB_PUBLIC_API_KEY_TWO'),
+    );
+    return keys.primary.isEmpty && keys.publicOne.isEmpty && keys.publicTwo.isEmpty
+        ? null
+        : keys;
+  }
 
   static bool _isTransient(DioException error) => switch (error.type) {
     DioExceptionType.connectionError ||
@@ -282,46 +422,71 @@ class TmdbRepository {
   };
 
   Future<Map?> _get(
-    String host,
-    String key,
+    _ApiTarget api,
+    _TmdbKeys keys,
     String path,
     Map<String, String> params,
-    CancelToken? cancel,
-  ) async {
-    final uri = Uri.https(host, '/3/$path', {
-      'api_key': key,
-      'language': 'zh-CN',
-      ...params,
-    });
-    Future<Response<Object?>> request() => _client.getUri<Object?>(
-      uri,
+    CancelToken? cancel, {
+    bool localized = true,
+  }) async {
+    Future<Response<Object?>> request(String key) => api.client.getUri<Object?>(
+      Uri.https(api.host, '/3/$path', {
+        if (localized) 'language': 'zh-CN',
+        ...params,
+        'api_key': key,
+      }),
       cancelToken: cancel,
       options: Options(
         followRedirects: false,
         headers: {'Accept': 'application/json'},
       ),
     );
-    Response<Object?> res;
-    try {
-      res = await request();
-    } on DioException catch (e) {
-      if (!_isTransient(e)) rethrow;
-      if (cancel is _CardRequest && !await cancel._confirmed.future) rethrow;
-      await Future<void>.delayed(const Duration(milliseconds: 200));
-      if (cancel?.isCancelled == true) rethrow;
-      res = await request();
+
+    Future<Response<Object?>> requestWithRetry(String key) async {
+      try {
+        return await request(key);
+      } on DioException catch (e) {
+        if (!_isTransient(e)) rethrow;
+        if (cancel is _CardRequest && !await cancel._confirmed.future) rethrow;
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        if (cancel?.isCancelled == true) rethrow;
+        return request(key);
+      }
     }
-    return res.data is Map ? res.data as Map : null;
+
+    final candidates = {keys.primary, keys.publicOne, keys.publicTwo}..remove('');
+    final canRotate = candidates.length > 1;
+    for (final key in candidates) {
+      if (cancel?.isCancelled == true) return null;
+      final identity = (api.host, key);
+      final retryAfter = canRotate ? _keyRetryAfter[identity] : null;
+      if (retryAfter != null && DateTime.now().isBefore(retryAfter)) continue;
+      try {
+        final res = await requestWithRetry(key);
+        return res.data is Map ? res.data as Map : null;
+      } on DioException catch (e) {
+        final status = e.response?.statusCode;
+        if (!canRotate || cancel?.isCancelled == true ||
+            e.type != DioExceptionType.badResponse ||
+            (status != 401 && status != 429)) {
+          rethrow;
+        }
+        final retry = e.response?.headers['retry-after']?.firstOrNull;
+        final seconds = status == 401 ? 300 : (int.tryParse(retry ?? '') ?? 60).clamp(1, 3600);
+        _keyRetryAfter[identity] = DateTime.now().add(Duration(seconds: seconds));
+      }
+    }
+    return null;
   }
 
   Future<Map?> _search(
-    String host,
-    String key,
+    _ApiTarget api,
+    _TmdbKeys key,
     String name,
     int page,
     CancelToken? cancel, {
-    _FilmQuery? filter,
-  }) => _get(host, key, 'search/${filter?.kind ?? 'multi'}', {
+    _SearchFilter? filter,
+  }) => _get(api, key, 'search/${filter?.kind ?? 'multi'}', {
     'query': name,
     'include_adult': 'false',
     if (filter != null)
@@ -335,6 +500,229 @@ class TmdbRepository {
     TmdbPreferences settings, {
     CancelToken? cancel,
     List<PlayFrom> sources = const [],
+    TmdbRouteScope? scope,
+  }) => _lookupItem(item, settings, sources, cancel, scope: scope);
+
+  /// Re-resolves the same film without reading the metadata cache.
+  Future<TmdbMovie?> refresh(
+    VodItem item,
+    TmdbPreferences settings, {
+    CancelToken? cancel,
+    List<PlayFrom> sources = const [],
+    TmdbRouteScope? scope,
+  }) => _lookupItem(item, settings, sources, cancel, refresh: true, scope: scope);
+
+  TmdbMovie? cachedForDetail(
+    VodItem item,
+    TmdbPreferences settings, {
+    List<PlayFrom> sources = const [],
+  }) {
+    if (_closed || !settings.cinematic || item.isFolder || item.action != null) return null;
+    final query = _queryFor(item);
+    final key = _keyFor(settings);
+    if (query == null || key == null) return null;
+    return _cachedMovie((
+      _cacheHost(settings),
+      key,
+      _artworkEndpoint(settings),
+      query,
+      (item.siteKey, item.id),
+      singleMovieReleaseName(item.name, sources),
+      _creditEvidence(item),
+    ));
+  }
+
+  Future<TmdbSeriesIdentity?> lookupEpisodeSeries(
+    VodItem item,
+    TmdbPreferences settings, {
+    required List<PlayFrom> sources,
+    required CancelToken cancel,
+    TmdbMovie? verified,
+    TmdbCardPreview? preview,
+    void Function(TmdbMovie)? onMatched,
+    TmdbRouteScope? scope,
+  }) async {
+    if (_closed || !settings.cinematic || cancel.isCancelled ||
+        item.isFolder || item.action != null) {
+      return null;
+    }
+    final known = verified ?? cachedForDetail(item, settings, sources: sources);
+    final query = _queryFor(item);
+    if (query == null) return known?.episodeSeries;
+    final credits = _creditEvidence(item);
+    final identity = jsonEncode([
+      item.siteKey,
+      item.id,
+      query.title,
+      query.year,
+      query.kind,
+      credits?.directors,
+      credits?.actors,
+    ]);
+    final cached = known == null
+        ? await _episodeCache?.readSeries(identity)
+        : null;
+    if (_closed || cancel.isCancelled) return null;
+    if (cached != null) return cached;
+
+    var series = known?.episodeSeries;
+    if (known == null) {
+      final aborted = cancel.whenCancel.then<TmdbSeriesIdentity?>((_) => null);
+      final preloaded = preview != null && !preview.cancelled &&
+              preview._settings == settings && (scope == null || preview.route == scope)
+          ? preview._resolvedMovie
+          : null;
+      if (preloaded != null) {
+        series = await Future.any<TmdbSeriesIdentity?>([
+          preview!._cancel._series.future,
+          preloaded.then((movie) => movie?.episodeSeries),
+          aborted,
+        ]);
+        if (_closed || cancel.isCancelled) return null;
+        if (series == null) {
+          final movie = await Future.any<TmdbMovie?>([
+            preloaded,
+            cancel.whenCancel.then<TmdbMovie?>((_) => null),
+          ]);
+          if (movie != null && movie.episodeSeries == null) return null;
+          series = movie?.episodeSeries;
+        }
+      }
+      if (series == null && !cancel.isCancelled) {
+        final early = Completer<TmdbSeriesIdentity?>();
+        final movie = _lookupItem(
+          item, settings, sources, cancel,
+          onSeries: early.complete, scope: scope ?? preview?.route,
+        );
+        series = await Future.any<TmdbSeriesIdentity?>([
+          early.future,
+          movie.then((value) {
+            if (value != null && !_closed && !cancel.isCancelled) {
+              onMatched?.call(value);
+            }
+            return value?.episodeSeries;
+          }),
+          aborted,
+        ]);
+      }
+    }
+    if (_closed || cancel.isCancelled) return null;
+    final cache = _episodeCache;
+    if (series != null && cache != null) {
+      unawaited(cache.writeSeries(identity, series));
+    }
+    return series;
+  }
+
+  /// Loads display metadata for a season of an already matched TMDB TV show.
+  Future<Map<int, TmdbEpisode>> loadSeasonEpisodes(
+    int tmdbId,
+    int seasonNumber,
+    TmdbPreferences settings, {
+    CancelToken? cancel,
+    TmdbRouteScope? scope,
+  }) async {
+    if (_closed ||
+        !settings.cinematic ||
+        tmdbId <= 0 ||
+        seasonNumber < 0 ||
+        cancel?.isCancelled == true) {
+      return const {};
+    }
+    final host = _cacheHost(settings);
+    final imageEndpoint = _artworkEndpoint(settings);
+    final key = _keyFor(settings);
+    final request = (tmdbId, seasonNumber, host, imageEndpoint, key);
+    final memory = _seasonCache[request];
+    if (memory != null &&
+        (memory.retryAt == null || DateTime.now().isBefore(memory.retryAt!))) {
+      return memory.rows;
+    }
+    var fallback = memory?.rows ?? const <int, TmdbEpisode>{};
+    if (memory == null) {
+      final saved = await _episodeCache?.readSeason(tmdbId, seasonNumber);
+      if (_closed || cancel?.isCancelled == true) return const {};
+      if (saved != null) {
+        fallback = _seasonView(imageEndpoint, saved);
+        if (fallback.values.every((e) => e.still != null)) {
+          return _rememberSeason(request, fallback);
+        }
+      }
+    }
+    Map<int, TmdbEpisode> stale() {
+      if (_closed || cancel?.isCancelled == true || fallback.isEmpty) return const {};
+      final latest = _seasonCache[request];
+      if (latest != null && latest != memory) return latest.rows;
+      return _rememberSeason(request, fallback);
+    }
+    if (key == null) return stale();
+    final api = await _apiFor(settings, scope, cancel);
+    if (api == null) return stale();
+
+    try {
+      final data = await _get(
+        api,
+        key,
+        'tv/$tmdbId/season/$seasonNumber',
+        const {},
+        cancel,
+      );
+      if (data == null || _closed || cancel?.isCancelled == true) {
+        return stale();
+      }
+      final episodes = _parseSeasonEpisodes(data, tmdbId, seasonNumber);
+      if (episodes == null ||
+          !episodes.values.any(
+            (episode) => episode.name.isNotEmpty || episode.stillPath != null,
+          )) {
+        return stale();
+      }
+      if (_episodeCache case final cache?) {
+        unawaited(cache.writeSeason(tmdbId, seasonNumber, episodes));
+      }
+      return _rememberSeason(request, _seasonView(imageEndpoint, episodes));
+    } on DioException {
+      return stale();
+    } on FormatException {
+      return stale();
+    }
+  }
+
+  static Map<int, TmdbEpisode> _seasonView(
+    TmdbImageEndpoint imageEndpoint,
+    Map<int, CachedTmdbEpisode> episodes,
+  ) => Map<int, TmdbEpisode>.unmodifiable({
+      for (final entry in episodes.entries)
+        entry.key: (
+          name: entry.value.name,
+          still: imageEndpoint.urlFor(entry.value.stillPath, 'w300'),
+        ),
+    });
+
+  Map<int, TmdbEpisode> _rememberSeason(
+    _SeasonKey key,
+    Map<int, TmdbEpisode> result,
+  ) {
+    _seasonCache[key] = (
+      rows: result,
+      retryAt: result.values.any((episode) => episode.still == null)
+          ? DateTime.now().add(_incompleteSeasonRetry)
+          : null,
+    );
+    if (_seasonCache.length > _maxCachedSeasons) {
+      _seasonCache.remove(_seasonCache.keys.first);
+    }
+    return result;
+  }
+
+  Future<TmdbMovie?> _lookupItem(
+    VodItem item,
+    TmdbPreferences settings,
+    List<PlayFrom> sources,
+    CancelToken? cancel, {
+    bool refresh = false,
+    void Function(TmdbSeriesIdentity)? onSeries,
+    TmdbRouteScope? scope,
   }) async {
     if (item.isFolder || item.action != null) return null;
     final query = _queryFor(item);
@@ -342,26 +730,30 @@ class TmdbRepository {
     return _lookup(
       query,
       settings,
+      origin: (item.siteKey, item.id),
+      refresh: refresh,
       cancel: cancel,
       release: singleMovieReleaseName(item.name, sources),
       credits: cancel is _CardRequest ? null : _creditEvidence(item),
+      onSeries: onSeries,
+      scope: scope,
     );
   }
 
   Future<List<Map>?> _candidates(
-    String host,
-    String key,
+    _ApiTarget api,
+    _TmdbKeys key,
     String name,
     CancelToken? cancel, {
     Map? firstPage,
-    _FilmQuery? filter,
+    _SearchFilter? filter,
   }) async {
     final rows = <Map>[];
     var pages = 1;
     for (var page = 1; page <= pages; page++) {
       final search =
           (page == 1 ? firstPage : null) ??
-          await _search(host, key, name, page, cancel, filter: filter);
+          await _search(api, key, name, page, cancel, filter: filter);
       if (search == null ||
           search['results'] is! List ||
           (search['page'] != null && search['page'] != page)) {
@@ -386,6 +778,36 @@ class TmdbRepository {
     return rows;
   }
 
+  Future<_TitleCandidates?> _titleCandidates(
+    _ApiTarget api,
+    _TmdbKeys key,
+    String title,
+    String year,
+    String? kind,
+    CancelToken? cancel, {
+    Future<Map?>? firstSearch,
+  }) async {
+    final first = await (firstSearch ?? _search(api, key, title, 1, cancel));
+    if (first == null) return null;
+    final pageCount = first['total_pages'];
+    final narrow =
+        kind != null &&
+        year.isNotEmpty &&
+        (first['page'] ?? 1) == 1 &&
+        first['results'] is List &&
+        pageCount is int &&
+        pageCount > _maxSearchPages;
+    final rows = await _candidates(
+      api,
+      key,
+      title,
+      cancel,
+      firstPage: narrow ? null : first,
+      filter: narrow ? (kind: kind, year: year) : null,
+    );
+    return rows == null ? null : (rows: rows, narrow: narrow);
+  }
+
   static List<Map> _matchesFor(
     List<Map> rows,
     String title,
@@ -400,63 +822,239 @@ class TmdbRepository {
     }.values.toList();
   }
 
+  Future<List<Map>?> _withAliases(
+    _ApiTarget api,
+    _TmdbKeys key,
+    List<Map> rows,
+    String year,
+    String? kind,
+    Map<(Object?, Object?), Map> checked,
+    CancelToken? cancel,
+  ) async {
+    final eligible = rows
+        .where((row) => _sameContext(row, year, kind))
+        .toList();
+    final missing = eligible.where(
+      (row) => !checked.containsKey((row['media_type'], row['id'])),
+    );
+    // 只核对一小组完整候选，不把尚未检查的同名片当成不存在。
+    if (eligible.length > 3 || checked.length + missing.length > 3) return rows;
+    for (final row in missing) {
+      if (cancel?.isCancelled == true) return null;
+      final identity = (row['media_type'], row['id']);
+      final data = await _get(
+        api,
+        key,
+        '${identity.$1}/${identity.$2}/alternative_titles',
+        const {},
+        cancel,
+      );
+      if (data == null ||
+          data['id'] != identity.$2 ||
+          (data['titles'] ?? data['results']) is! List) {
+        return null;
+      }
+      checked[identity] = data;
+    }
+    return [
+      for (final row in rows)
+        if (checked[(row['media_type'], row['id'])] case final aliases?)
+          {...row, 'alternative_titles': aliases}
+        else
+          row,
+    ];
+  }
+
   Future<TmdbMovie?> _lookup(
     _FilmQuery query,
     TmdbPreferences settings, {
+    required (String?, String) origin,
+    bool refresh = false,
     CancelToken? cancel,
     Future<Map?>? firstSearch,
     TmdbReleaseName? release,
     _CreditEvidence? credits,
+    void Function(TmdbSeriesIdentity)? onSeries,
+    TmdbRouteScope? scope,
   }) async {
-    final name = query.title;
-    final target = _normalized(name);
-    if (!settings.cinematic || target.isEmpty || !_searchableTitle(name)) {
+    if (_closed ||
+        !settings.cinematic ||
+        !_searchableTitle(query.title) ||
+        _normalized(query.title).isEmpty ||
+        cancel?.isCancelled == true) {
       return null;
     }
     final key = _keyFor(settings);
-    if (key.isEmpty) return null;
-    final host = settings.endpoint.host;
+    if (key == null) return null;
+    final request = (
+      _cacheHost(settings),
+      key,
+      _artworkEndpoint(settings),
+      query,
+      origin,
+      release ?? (cancel is _CardRequest ? cancel.release : null),
+      credits ?? (cancel is _CardRequest ? cancel.credits : null),
+    );
+    final cached = refresh ? null : _cachedMovie(request);
+    if (cached != null) {
+      final series = cached.episodeSeries;
+      if (cancel is _CardRequest) cancel._publishSeries(series);
+      if (series != null) onSeries?.call(series);
+      return cached;
+    }
+    final api = await _apiFor(settings, scope, cancel, refresh: refresh);
+    if (api == null) return null;
+
+    // Preload owns a confirmation gate and cannot borrow another caller's gate.
+    if (cancel is _CardRequest) {
+      return _trackCard(
+        cancel,
+        () => _lookupVerified(
+          request,
+          api,
+          cancel,
+          _refreshEpochs[origin] ?? 0,
+          firstSearch: firstSearch,
+          onSeries: cancel._publishSeries,
+        ),
+      ).whenComplete(() => cancel._publishSeries(null));
+    }
+    final flightKey = (request, api);
+    final pending = _flights[flightKey];
+    if (pending != null &&
+        !pending.cancel.isCancelled &&
+        (!refresh || pending.refreshing)) {
+      return pending.listen(cancel, onSeries);
+    }
+    if (refresh) {
+      _refreshEpochs.update(origin, (epoch) => epoch + 1, ifAbsent: () => 1);
+      pending?.cancel.cancel();
+    }
+    final flight = _flights[flightKey] = _TmdbLookupFlight(refresh);
+    flight.result =
+        _lookupVerified(
+          request,
+          api,
+          flight.cancel,
+          _refreshEpochs[origin] ?? 0,
+          allowSearchFallback: !refresh,
+          onSeries: flight.series.complete,
+        ).whenComplete(() {
+          flight.finished = true;
+          if (!flight.series.isCompleted) flight.series.complete(null);
+          if (identical(_flights[flightKey], flight)) _flights.remove(flightKey);
+        });
+    return flight.listen(cancel, onSeries);
+  }
+
+  Future<TmdbMovie?> _lookupVerified(
+    _MovieKey request,
+    _ApiTarget api,
+    CancelToken cancel,
+    int epoch, {
+    bool allowSearchFallback = true,
+    Future<Map?>? firstSearch,
+    void Function(TmdbSeriesIdentity)? onSeries,
+  }) async {
+    var (host, key, imageEndpoint, query, origin, release, credits) = request;
+    final name = query.title;
+    final target = _normalized(name);
+    final plan = TmdbTitleQuery.parse(name, query.year)!;
     final year = query.year;
     final hint = query.kind;
-    final imageEndpoint = settings.imageEndpoint;
-    _MovieKey keyFor(TmdbReleaseName? file, [_CreditEvidence? evidence]) =>
-        (host, key, imageEndpoint, query, file, evidence);
-    var cacheKey = keyFor(null);
-    final cached =
-        _cache[cacheKey] ??
-        (release == null ? null : _cache[keyFor(release)]) ??
-        (credits == null ? null : _cache[keyFor(release, credits)]);
-    if (cached != null) return cached;
 
     try {
-      final first = await (firstSearch ?? _search(host, key, name, 1, cancel));
-      if (first == null) return null;
-      final pageCount = first['total_pages'];
-      final narrow =
-          hint != null &&
-          year.isNotEmpty &&
-          (first['page'] ?? 1) == 1 &&
-          first['results'] is List &&
-          pageCount is int &&
-          pageCount > _maxSearchPages;
-      final rows = await _candidates(
-        host,
-        key,
-        name,
-        cancel,
-        firstPage: narrow ? null : first,
-        filter: narrow ? query : null,
-      );
-      if (rows == null) return null;
-      var matches = _matchesFor(rows, name, year, hint);
+      final candidatesById = <(Object?, Object?), Map>{};
+      final aliases = <(Object?, Object?), Map>{};
+      final searchedKeywords = <String>{};
+      final narrowedKeywords = <String>{};
+      var rows = <Map>[];
+      var narrow = false;
+      var matches = <Map>[];
+      for (var round = 0; round < plan.keywords.length; round++) {
+        if (cancel.isCancelled) return null;
+        searchedKeywords.add(plan.keywords[round]);
+        final primary = await _titleCandidates(
+          api,
+          key,
+          plan.keywords[round],
+          year,
+          hint,
+          cancel,
+          firstSearch: round == 0 ? firstSearch : null,
+        );
+        if (primary == null) return null;
+        narrow = narrow || primary.narrow;
+        if (primary.narrow) {
+          narrowedKeywords.add(_normalized(plan.keywords[round]));
+        }
+        for (final row in primary.rows) {
+          candidatesById[(row['media_type'], row['id'])] = row;
+        }
+        rows = candidatesById.values.toList();
+        matches = _matchesFor(rows, name, year, hint);
+        if (matches.isNotEmpty) break;
+        if (plan.keywords.length > 1) {
+          final enriched = await _withAliases(
+            api,
+            key,
+            rows,
+            year,
+            hint,
+            aliases,
+            cancel,
+          );
+          if (enriched == null) return null;
+          rows = enriched;
+          matches = _matchesFor(rows, name, year, hint);
+          if (matches.isNotEmpty) break;
+        }
+      }
       var needsCredits = false;
-      if (matches.isEmpty && hint != 'tv') {
+      var structureConfirmed = false;
+      var matchedTitle = name;
+      if (matches.isEmpty) {
         if (cancel is _CardRequest) {
           if (!await cancel._confirmed.future) return null;
           release = cancel.release;
           credits = cancel.credits;
         }
-        if (cancel?.isCancelled == true) return null;
+        if (cancel.isCancelled) return null;
+        var byStructure = const <Map>[];
+        final formatTitle = plan.titleWithoutFormat;
+        if (formatTitle != null) {
+          final exact = _matchesFor(rows, formatTitle, year, hint);
+          if (exact.length > 1) return null;
+          if (exact.length == 1 &&
+              _normalized(_primaryTitle(exact.single)) == _normalized(formatTitle)) {
+            byStructure = exact;
+          }
+        }
+        final fromFormat = byStructure.isNotEmpty;
+        if (!fromFormat && plan.keywords.length > 1 && credits != null && year.isNotEmpty) {
+          final eligible = rows.where((row) => _sameContext(row, year, hint));
+          if (eligible.every((row) => row['alternative_titles'] is Map)) {
+            byStructure = eligible.where((row) => plan.canDescribe(_primaryTitle(row))).toList();
+          }
+        }
+        if (byStructure.length == 1 && !plan.conflictsWith(_names(byStructure.single))) {
+          final file = release;
+          if (file != null &&
+              !_matches(
+                byStructure.single,
+                _normalized(file.title),
+                file.year,
+                'movie',
+              )) {
+            return null;
+          }
+          matches = byStructure;
+          matchedTitle = _primaryTitle(byStructure.single);
+          needsCredits = !fromFormat;
+          structureConfirmed = true;
+        }
+      }
+      if (matches.isEmpty && hint != 'tv') {
         final byTitle =
             credits != null && hint == 'movie' && year.isNotEmpty && !narrow
             ? _matchesFor(rows, name, '', 'movie')
@@ -473,31 +1071,31 @@ class TmdbRepository {
                 ))) {
           matches = byTitle;
           needsCredits = true;
-          cacheKey = keyFor(file, credits);
-          final verified = _cache[cacheKey];
-          if (verified != null) return verified;
-        } else {
-          if (file == null) return null;
+        } else if (file != null) {
           final differentYear = year.isNotEmpty && year != file.year;
           if (differentYear &&
               (int.parse(year) - int.parse(file.year)).abs() > 1) {
             return null;
           }
-          // 按文件认出的资料只缓存到这份片名和年份证据，不能污染同中文译名的另一部片。
-          cacheKey = keyFor(file);
-          final byFile = _cache[cacheKey];
-          if (byFile != null) return byFile;
           final sameTitle = _normalized(file.title) == target;
-          final candidates = sameTitle && !(narrow && differentYear)
+          // 旧年份窄搜没有覆盖文件年份；同一关键词换筛选条件不占新词预算。
+          final correctYear =
+              differentYear &&
+              narrowedKeywords.contains(_normalized(file.title));
+          // 文件名补查与标题变体共用三个不同关键词的预算。
+          final reuseSearch =
+              !correctYear &&
+              (sameTitle ||
+                  searchedKeywords.contains(file.title) ||
+                  searchedKeywords.length >= 3);
+          final candidates = reuseSearch
               ? rows
               : await _candidates(
-                  host,
+                  api,
                   key,
                   file.title,
                   cancel,
-                  filter: sameTitle && narrow
-                      ? (title: file.title, kind: 'movie', year: file.year)
-                      : null,
+                  filter: correctYear ? (kind: 'movie', year: file.year) : null,
                 );
           if (candidates == null ||
               (differentYear &&
@@ -510,16 +1108,19 @@ class TmdbRepository {
             return null;
           }
           matches = _matchesFor(candidates, file.title, file.year, 'movie');
+          if (matches.isEmpty) return null;
         }
       }
-      if (matches.length != 1 || cancel?.isCancelled == true) return null;
+      if (matches.length != 1 || cancel.isCancelled) return null;
       final match = matches.single;
+      final id = match['id'] as int;
+      if (id <= 0) return null;
       final kind = match['media_type'] as String;
       final originalLanguage = _text(match['original_language']);
       final searchOverview = _text(match['overview']);
       Map? data;
       try {
-        data = await _get(host, key, '$kind/${match['id']}', {
+        data = await _get(api, key, '$kind/$id', {
           'append_to_response': 'images,credits,recommendations,similar',
           'include_image_language': {
             'zh',
@@ -531,39 +1132,90 @@ class TmdbRepository {
       } on DioException catch (e) {
         if (CancelToken.isCancel(e)) return null;
       }
+      if (cancel.isCancelled) return null;
       if (data == null) {
-        if (needsCredits) return null;
+        if (structureConfirmed || needsCredits || !allowSearchFallback) return null;
         // 搜索结果已经唯一匹配；详情暂不可用时不缓存，下次打开仍取完整资料。
-        return searchOverview.isEmpty
+        return searchOverview.isEmpty && kind != 'tv'
             ? null
-            : _movie(
-                match,
-                kind,
-                originalLanguage,
-                searchOverview,
-                imageEndpoint,
+            : TmdbMovie(
+                kind: kind == 'movie' ? '电影' : '剧集',
+                tmdbId: id,
+                year: _year(
+                  match[kind == 'movie' ? 'release_date' : 'first_air_date'],
+                ),
+                overview: searchOverview,
               );
       }
-      if (data['id'] != match['id'] || cancel?.isCancelled == true) return null;
+      if (data['id'] != id) return null;
+      final detailRow = {
+        ...data,
+        'media_type': kind,
+        if (match['alternative_titles'] is Map)
+          'alternative_titles': match['alternative_titles'],
+      };
+      if (structureConfirmed && !needsCredits &&
+          (!_sameContext(detailRow, year, kind) ||
+              _normalized(_primaryTitle(detailRow)) != _normalized(matchedTitle))) {
+        return null;
+      }
+      if (structureConfirmed &&
+          (!plan.canDescribe(_primaryTitle(detailRow)) ||
+              plan.conflictsWith(_names(detailRow)) ||
+              (release != null &&
+                  !_matches(
+                    detailRow,
+                    _normalized(release.title),
+                    release.year,
+                    'movie',
+                  )))) {
+        return null;
+      }
       if (needsCredits &&
           (!_matches(
-                {...data, 'media_type': kind},
-                target,
-                _year(match['release_date']),
+                detailRow,
+                _normalized(matchedTitle),
+                _year(
+                  kind == 'movie'
+                      ? match['release_date']
+                      : match['first_air_date'],
+                ),
                 kind,
               ) ||
               !_creditsMatch(data, credits!))) {
         return null;
       }
+      if (kind == 'tv') {
+        onSeries?.call((id: id, seasonNumbers: _seasonNumbers(data['seasons'])));
+      }
+      final logo = await _preferredLogo(
+        api, key, kind, id, data,
+        originalLanguage, imageEndpoint, cancel,
+      );
+      if (cancel.isCancelled) return null;
       final movie = _movie(
         data,
         kind,
-        originalLanguage,
+        id,
+        logo,
         searchOverview,
         imageEndpoint,
       );
-      if (_cache.length >= 40) _cache.remove(_cache.keys.first);
-      _cache[cacheKey] = movie;
+      if (!_closed && !cancel.isCancelled &&
+          epoch == (_refreshEpochs[origin] ?? 0)) {
+        final cacheKey = (
+          host,
+          key,
+          imageEndpoint,
+          query,
+          origin,
+          release,
+          credits,
+        );
+        _cache.remove(cacheKey);
+        _cache[cacheKey] = movie;
+        if (_cache.length > _maxCachedMovies) _cache.remove(_cache.keys.first);
+      }
       return movie;
     } on DioException {
       // 异常含带 key 的请求地址，不写入错误面板或日志；失败也不写缓存。
@@ -573,7 +1225,7 @@ class TmdbRepository {
     }
   }
 
-  static bool _matches(Map row, String title, String year, String? hint) {
+  static bool _sameContext(Map row, String year, String? hint) {
     final kind = row['media_type'];
     if ((kind != 'movie' && kind != 'tv') ||
         (hint != null && hint != kind) ||
@@ -582,13 +1234,34 @@ class TmdbRepository {
     }
     final date = kind == 'movie' ? row['release_date'] : row['first_air_date'];
     if (year.isNotEmpty && year != _year(date)) return false;
-    return const [
+    return true;
+  }
+
+  static Iterable<String> _names(Map row) sync* {
+    for (final key in const [
       'title',
       'original_title',
       'name',
       'original_name',
-    ].any((key) => _normalized(_text(row[key])) == title);
+    ]) {
+      final value = _text(row[key]);
+      if (value.isNotEmpty) yield value;
+    }
+    final aliases = row['alternative_titles'];
+    if (aliases is Map) {
+      for (final alias in _rows(aliases['titles'] ?? aliases['results'])) {
+        final title = _text(alias['title']);
+        if (title.isNotEmpty) yield title;
+      }
+    }
   }
+
+  static String _primaryTitle(Map row) =>
+      _text(row[row['media_type'] == 'tv' ? 'name' : 'title']);
+
+  static bool _matches(Map row, String title, String year, String? hint) =>
+      _sameContext(row, year, hint) &&
+      _names(row).any((name) => _normalized(name) == title);
 
   static String? _mediaHint(String? value) {
     final text = value ?? '';
@@ -599,10 +1272,55 @@ class TmdbRepository {
     return RegExp(r'电视剧|连续剧|剧集|国产剧|美剧|韩剧|日剧|综艺').hasMatch(text) ? 'tv' : null;
   }
 
+  Future<String?> _preferredLogo(
+    _ApiTarget api,
+    _TmdbKeys key,
+    String kind,
+    int id,
+    Map data,
+    String originalLanguage,
+    TmdbImageEndpoint endpoint,
+    CancelToken cancel,
+  ) async {
+    String language(Map row) =>
+        _text(row['iso_639_1']).toLowerCase().replaceAll('_', '-').split('-').first;
+    String? pick(Iterable<Map> rows) => rows
+        .map((row) => endpoint.urlFor(row['file_path'], 'w500'))
+        .whereType<String>()
+        .firstOrNull;
+
+    String? preferred(List<Map> logos) {
+      for (final locale in {'zh', originalLanguage.toLowerCase(), 'en', ''}) {
+        final found = pick(logos.where((row) => language(row) == locale));
+        if (found != null) return found;
+      }
+      return pick(logos);
+    }
+
+    final images = data['images'];
+    final rows = images is Map ? images['logos'] : null;
+    // An endpoint that omits the appended catalog has not confirmed a logo miss.
+    if (rows is! List) return null;
+    final appended = preferred(_rows(rows).toList());
+    if (appended != null || cancel.isCancelled) return appended;
+
+    try {
+      final gallery = await _get(api, key, '$kind/$id/images', const {},
+          cancel, localized: false);
+      if (gallery != null && gallery['id'] == id) {
+        return preferred(_rows(gallery['logos']).toList());
+      }
+    } on DioException {
+      // A failed optional image request must not discard the verified metadata.
+    }
+    return null;
+  }
+
   static TmdbMovie _movie(
     Map data,
     String kind,
-    String lang,
+    int id,
+    String? logo,
     String searchOverview,
     TmdbImageEndpoint imageEndpoint,
   ) {
@@ -611,15 +1329,6 @@ class TmdbRepository {
       images is Map ? images['backdrops'] : null,
       data['backdrop_path'],
     );
-    final logos = _rows(images is Map ? images['logos'] : null).toList();
-    String? logo;
-    for (final language in {'zh', lang, 'en', ''}) {
-      for (final row in logos.where((r) => _text(r['iso_639_1']) == language)) {
-        logo = imageEndpoint.urlFor(row['file_path'], 'w500');
-        if (logo != null) break;
-      }
-      if (logo != null) break;
-    }
     final countries = <String>{};
     for (final row in _rows(data['production_countries'])) {
       final name = _countryNames[row['iso_3166_1']] ?? _text(row['name']);
@@ -637,6 +1346,8 @@ class TmdbRepository {
     final overview = _text(data['overview']);
     return TmdbMovie(
       kind: kind == 'movie' ? '电影' : '剧集',
+      tmdbId: id,
+      seasonNumbers: kind == 'tv' ? _seasonNumbers(data['seasons']) : const [],
       year: _year(
         kind == 'movie' ? data['release_date'] : data['first_air_date'],
       ),
@@ -677,6 +1388,54 @@ class TmdbRepository {
           ),
       ],
     );
+  }
+
+  static List<int> _seasonNumbers(Object? rows) {
+    final seasons = <int>{};
+    for (final row in _rows(rows)) {
+      final number = _nonNegativeInt(row['season_number']);
+      if (number != null) seasons.add(number);
+    }
+    return List<int>.unmodifiable(seasons);
+  }
+
+  static Map<int, CachedTmdbEpisode>? _parseSeasonEpisodes(
+    Map data,
+    int tmdbId,
+    int seasonNumber,
+  ) {
+    // The top-level `id` identifies the season, not its show.
+    if (!_matchesSeasonIdentity(data, tmdbId, seasonNumber)) return null;
+    final rows = data['episodes'];
+    if (rows is! List) return null;
+    if (rows.isEmpty) return const {};
+
+    final episodes = <int, CachedTmdbEpisode>{};
+    for (final row in rows.whereType<Map>()) {
+      if (!_matchesSeasonIdentity(row, tmdbId, seasonNumber)) continue;
+      final number = _nonNegativeInt(row['episode_number']);
+      if (number == null || number == 0 || episodes.containsKey(number)) {
+        continue;
+      }
+      episodes[number] = (
+        name: _text(row['name']),
+        stillPath: TmdbImageEndpoint.filePath(row['still_path']),
+      );
+    }
+    if (episodes.isEmpty) return null;
+    return episodes;
+  }
+
+  static bool _matchesSeasonIdentity(Map row, int tmdbId, int seasonNumber) =>
+      (!row.containsKey('show_id') ||
+          _nonNegativeInt(row['show_id']) == tmdbId) &&
+      (!row.containsKey('season_number') ||
+          _nonNegativeInt(row['season_number']) == seasonNumber);
+
+  static int? _nonNegativeInt(Object? value) {
+    if (value is! num || !value.isFinite || value < 0) return null;
+    final number = value.toInt();
+    return number == value ? number : null;
   }
 
   static List<String> _backdropPaths(Object? gallery, Object? defaultPath) {
@@ -744,8 +1503,7 @@ class TmdbRepository {
   static String _text(Object? value) => value is String ? value.trim() : '';
   static String _year(Object? date) =>
       RegExp(r'\b(?:18|19|20)\d{2}\b').firstMatch(_text(date))?.group(0) ?? '';
-  static String _normalized(String name) =>
-      name.toLowerCase().replaceAll(RegExp(r'''[\s·：:.,，。!！?？'"“”《》\-]'''), '');
+  static String _normalized(String name) => tmdbTitleKey(name);
   static Iterable<Map> _rows(Object? value) =>
       value is List ? value.whereType<Map>() : const [];
   static const _countryNames = {
@@ -766,5 +1524,20 @@ class TmdbRepository {
     'AU': '澳大利亚',
   };
 
-  void dispose() => _client.close(force: true);
+  void dispose() {
+    if (_closed) return;
+    _closed = true;
+    _cache.clear();
+    _seasonCache.clear();
+    _refreshEpochs.clear();
+    for (final (request, _) in _cardRequests) {
+      request.cancel();
+    }
+    _cardRequests.clear();
+    for (final flight in _flights.values) {
+      flight.cancel.cancel();
+    }
+    _flights.clear();
+    _client?.close(force: true);
+  }
 }

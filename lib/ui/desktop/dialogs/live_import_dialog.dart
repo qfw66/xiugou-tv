@@ -13,30 +13,54 @@ import '../../../core/player/models/player_state.dart';
 import '../../../core/player/playback_http_headers.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
+import '../components/curtain_button.dart';
 import '../widgets/focus_ring.dart';
 import 'escape_closable.dart';
+import 'app_dialog.dart';
 
 /// 导入只影响直播仓库，取消文件选择不会提交任何变更。
 class LiveImportDialog extends StatefulWidget {
   final LiveRepository repository;
   final Future<String?> Function()? pickPlaylistFile;
 
+  /// 从普通配置入口转交的清单原文或远端地址。
+  final String? initialInput;
+
+  /// 从普通配置入口转交的本地文件路径，与 [initialInput] 二选一。
+  final String? initialFilePath;
+  final LiveTextDocument? initialRemoteDocument;
+
   const LiveImportDialog({
     super.key,
     required this.repository,
     this.pickPlaylistFile,
-  });
+    this.initialInput,
+    this.initialFilePath,
+    this.initialRemoteDocument,
+  }) : assert(initialInput == null || initialFilePath == null),
+       assert(initialRemoteDocument == null || initialInput != null);
 
   @override
   State<LiveImportDialog> createState() => _LiveImportDialogState();
 }
 
 class _LiveImportDialogState extends State<LiveImportDialog> {
-  final _input = TextEditingController();
+  late final TextEditingController _input;
+  String? _filePath;
   final _name = TextEditingController();
   final _epg = TextEditingController();
   bool _busy = false;
   String? _error;
+
+  bool get _isHandoff =>
+      widget.initialInput != null || widget.initialFilePath != null;
+
+  @override
+  void initState() {
+    super.initState();
+    _filePath = widget.initialFilePath;
+    _input = TextEditingController(text: _filePath ?? widget.initialInput);
+  }
 
   @override
   void dispose() {
@@ -74,11 +98,31 @@ class _LiveImportDialogState extends State<LiveImportDialog> {
     }
   }
 
-  Future<void> _importFile() => _run(() async {
+  Future<void> _selectFile() => _run(() async {
         final path = await (widget.pickPlaylistFile ?? _pickFile)();
         if (!mounted || path == null || path.isEmpty) return null;
-        return widget.repository
-            .importFile(path, name: _name.text, epg: _epgUrl());
+        if (!_isHandoff) return _importFile(path);
+        setState(() {
+          _filePath = path;
+          _input.text = path;
+        });
+        return null;
+      });
+
+  Future<LiveSource> _importFile(String path) =>
+      widget.repository.importFile(path, name: _name.text, epg: _epgUrl());
+
+  Future<void> _confirm() => _run(() {
+        final path = _filePath;
+        if (path != null) return _importFile(path);
+        final value = _input.text.trim();
+        final document = widget.initialRemoteDocument;
+        if (document != null && value == widget.initialInput) {
+          return widget.repository.importFetchedHttpPlaylist(
+              Uri.parse(value), document, name: _name.text, epg: _epgUrl());
+        }
+        return widget.repository.importInput(value,
+            name: _name.text, epg: _epgUrl());
       });
 
   Future<String?> _pickFile() async {
@@ -91,103 +135,59 @@ class _LiveImportDialogState extends State<LiveImportDialog> {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final fromFile = _filePath != null;
     return EscapeClosable(child: PopScope(
       canPop: !_busy,
-      child: AlertDialog(
-        backgroundColor: palette.panel,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppRadii.lg),
-          side: BorderSide(color: palette.borderStrong),
-        ),
-        title: Row(children: [
-          Container(
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: palette.accentWash,
-              borderRadius: BorderRadius.circular(AppRadii.md),
+      child: CurtainDialog(
+        title: '导入直播源',
+        width: 608,
+        onClose: _busy ? null : () => Navigator.of(context).pop(),
+        body: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: AppSpacing.lg,
+          children: [
+            const Text('支持 M3U / TXT 地址、粘贴清单或本地文件。不会覆盖影视配置。'),
+            CurtainDialogField(
+              label: '直播源名称（可选）',
+              controller: _name,
+              enabled: !_busy,
             ),
-            child: Icon(Icons.playlist_add_rounded, color: palette.accentInk, size: 20),
-          ),
-          const SizedBox(width: 10),
-          Text('导入直播源', style: TextStyle(color: palette.textTitle)),
-        ]),
-        content: SizedBox(
-          width: 560,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('支持 M3U / TXT 地址、粘贴清单或本地文件。不会覆盖影视配置。',
-                    style: TextStyle(
-                        color: palette.textBody, fontSize: AppType.label)),
-                const SizedBox(height: 16),
-                TextField(
-                  controller: _name,
-                  enabled: !_busy,
-                  style: TextStyle(color: palette.textMain),
-                  decoration: _inputDecoration('直播源名称（可选）', palette),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _input,
-                  enabled: !_busy,
-                  minLines: 3,
-                  maxLines: 6,
-                  style: TextStyle(
-                      color: palette.textMain, fontSize: AppType.label),
-                  decoration: _inputDecoration('M3U / TXT 地址或内容', palette,
-                      hint: 'https://example.com/live.m3u'),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _epg,
-                  enabled: !_busy,
-                  style: TextStyle(
-                      color: palette.textMain, fontSize: AppType.label),
-                  decoration: _inputDecoration('EPG 地址（可选）', palette,
-                      hint: 'XMLTV / XMLTV.gz，或包含 {name}、{date} 的 JSON 接口'),
-                ),
-                const SizedBox(height: 8),
-                Text('留空时使用清单声明的节目单。远程源与本地文件可在直播页刷新。',
-                    style: TextStyle(
-                        color: palette.textSub, fontSize: AppType.body)),
-                if (_error != null) ...[
-                  const SizedBox(height: 12),
-                  Text(_error!, style: TextStyle(color: palette.danger)),
-                ],
-                if (_busy) ...[
-                  const SizedBox(height: 16),
-                  const LinearProgressIndicator(),
-                ],
-              ],
+            CurtainDialogField(
+              label: fromFile ? '本地清单文件' : 'M3U / TXT 地址或内容',
+              controller: _input,
+              enabled: !_busy,
+              readOnly: fromFile,
+              minLines: fromFile ? 1 : 3,
+              maxLines: 6,
+              icon: fromFile ? Icons.folder_open_rounded : Icons.link_rounded,
+              hint: fromFile ? null : 'https://example.com/live.m3u',
             ),
-          ),
+            CurtainDialogField(
+              label: 'EPG 地址（可选）',
+              controller: _epg,
+              enabled: !_busy,
+              hint: 'XMLTV / XMLTV.gz 或节目单接口',
+              helper: '留空时使用清单声明的节目单。',
+            ),
+            if (_error case final error?)
+              Text(error, style: TextStyle(color: palette.danger)),
+          ],
         ),
         actions: [
-          FocusOutline(
-            radius: AppRadii.pill,
-            child: TextButton(
-                onPressed: _busy ? null : () => Navigator.of(context).pop(),
-                child: const Text('取消')),
+          CurtainButton(
+            label: '取消',
+            variant: CurtainButtonVariant.secondary,
+            onPressed: _busy ? null : () => Navigator.of(context).pop(),
           ),
-          FocusOutline(
-            radius: AppRadii.pill,
-            child: OutlinedButton.icon(
-              onPressed: _busy ? null : _importFile,
-              icon: const Icon(Icons.folder_open_rounded, size: 18),
-              label: const Text('选择本地文件'),
-            ),
+          CurtainButton(
+            label: '选择本地文件',
+            icon: Icons.folder_open_rounded,
+            variant: CurtainButtonVariant.secondary,
+            onPressed: _busy ? null : _selectFile,
           ),
-          FocusOutline(
-            radius: AppRadii.pill,
-            child: FilledButton(
-              onPressed: _busy
-                  ? null
-                  : () => _run(() => widget.repository.importInput(_input.text,
-                      name: _name.text, epg: _epgUrl())),
-              child: const Text('导入清单'),
-            ),
+          CurtainButton(label: '导入清单', loading: _busy,
+            onPressed: _busy ? null : _confirm,
           ),
         ],
       ),
@@ -382,30 +382,12 @@ class _LiveDirectDialogState extends State<LiveDirectDialog> {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    return PopScope(
+    return EscapeClosable(child: PopScope<void>(
       canPop: !_busy,
-      child: AlertDialog(
-        backgroundColor: palette.panel,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppRadii.lg),
-          side: BorderSide(color: palette.borderStrong),
-        ),
-        title: Row(children: [
-          Container(
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: palette.accentWash,
-              borderRadius: BorderRadius.circular(AppRadii.md),
-            ),
-            child: Icon(Icons.link_rounded, color: palette.accentInk, size: 20),
-          ),
-          const SizedBox(width: 10),
-          Text('播放直播直链', style: TextStyle(color: palette.textTitle)),
-        ]),
-        content: SizedBox(
-          width: 500,
-          child: SingleChildScrollView(
-              child: Column(
+      child: CurtainDialog(
+        title: '播放直播直链',
+        width: 548,
+        body: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -454,7 +436,6 @@ class _LiveDirectDialogState extends State<LiveDirectDialog> {
                 Text(_error!, style: TextStyle(color: palette.danger)),
               ],
             ],
-          )),
         ),
         actions: [
           FocusOutline(
@@ -472,7 +453,7 @@ class _LiveDirectDialogState extends State<LiveDirectDialog> {
           ),
         ],
       ),
-    );
+    ));
   }
 }
 

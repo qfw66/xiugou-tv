@@ -1,25 +1,38 @@
 import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../../../core/config/models/vod_config.dart';
+import '../../../core/live/epg_program.dart';
 import '../../../core/live/epg_repository.dart';
 import '../../../core/live/live_playlist_parser.dart';
 import '../../../core/live/live_repository.dart';
+import '../../../core/live/live_switch_reconcile.dart';
 import '../../../core/live/live_source.dart';
 import '../../../core/live/live_text_loader.dart';
 import '../../../core/player/hls_playlist_probe.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
+import '../components/curtain_components.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/horizontal_scroll_area.dart';
 import '../widgets/live_indicator.dart';
 import 'live_channel_columns.dart';
 import 'live_channel_logo.dart';
-import 'live_epg_dialog.dart';
 import 'live_import_dialog.dart';
+import 'live_source_filter.dart';
 import 'app_dialog.dart';
+import 'escape_closable.dart';
 
-/// 「直播」管理弹窗的频道区布局。
+part '../live/curtain_live_workspace.dart';
+part '../live/live_epg_panel.dart';
+part '../live/live_manual_input_dialog.dart';
+
+/// 直播页的频道区布局。
 enum LiveChannelsLayout {
+  /// 幕布：来源、搜索、分组胶囊和单列频道行。
+  prototype,
+
   /// 两栏（TVBox 样式，试用）：左分组、右频道列表，见 [LiveChannelColumns]。
   columns,
 
@@ -29,8 +42,8 @@ enum LiveChannelsLayout {
 
 /// 频道浏览与直播源管理；仓库由应用注入，播放沿用主窗口入口。
 class LiveChannelsDialog extends StatefulWidget {
-  /// 打开弹窗时的默认布局（唯一开关）。不保留两栏时改成 [LiveChannelsLayout.tabs]。
-  static const defaultLayout = LiveChannelsLayout.columns;
+  /// 频道区的默认布局；可在浏览时切换。
+  static const defaultLayout = LiveChannelsLayout.prototype;
 
   final List<Live> lives;
   final ValueChanged<Live> onPlayLive;
@@ -42,7 +55,7 @@ class LiveChannelsDialog extends StatefulWidget {
   /// 已收藏的频道键集合（§33）；为 null 时卡片不展示收藏入口。
   final Set<String>? favoritedKeys;
 
-  /// 切换收藏；失败时应抛错，弹窗据此回退星标。
+  /// 切换收藏；失败时应抛错，页面据此回退星标。
   final Future<void> Function(Live channel)? onToggleFavorite;
 
   /// 「播放直链」弹窗：设置项「直链自动识别播放方式」（默认开）。
@@ -54,10 +67,37 @@ class LiveChannelsDialog extends StatefulWidget {
   /// 「播放直链」弹窗的探针（测试注入；null 用共享实例）。
   final HlsPlaylistProbe? directProbe;
 
-  /// 打开时的布局；头部「两栏 / 标签」可随时切换（只在本次打开内有效）。
+  /// 打开时的布局；可从直播操作菜单切换（只在本次打开内有效）。
   final LiveChannelsLayout initialLayout;
 
-  const LiveChannelsDialog({
+  /// 跳往设置的「直播源」分区。
+  final VoidCallback? onManage;
+
+  final bool autoPreview;
+  final int previewRequest;
+
+  /// 目录就绪后自动预览一次；之后仅响应用户明确的预览操作。
+  /// 选台本身只切换浏览和节目单。
+  final ValueChanged<Live>? onPreview;
+
+  /// 用户明确点击「全屏观看」时传递当前选台；宿主决定如何全屏。
+  final ValueChanged<Live>? onFullscreen;
+
+  /// 由宿主提供的真实预览画面；页面不会自行创建播放器会话。
+  final Widget? preview;
+
+  /// 可选：宿主画面所属的频道，与用户浏览的频道可以不同。
+  final Live? previewChannel;
+
+  /// 由宿主提供、作用于同一真实播放会话的预览控制。
+  final LiveWorkspacePreviewControls? previewControls;
+
+  /// 节目单显示时钟；缺省为系统时间，以北京时间分日。
+  final DateTime Function()? epgClock;
+
+  /// 全页直播工作区。双击、「观看直播」和播放直链沿用 [onPlayLive]，
+  /// 并且不会关闭页面；导航、播放与全屏始终由宿主负责。
+  const LiveChannelsDialog.page({
     super.key,
     required this.lives,
     required this.onPlayLive,
@@ -71,6 +111,15 @@ class LiveChannelsDialog extends StatefulWidget {
     this.browserHeaderFallbacks = true,
     this.directProbe,
     this.initialLayout = defaultLayout,
+    this.onManage,
+    this.onPreview,
+    this.autoPreview = true,
+    this.previewRequest = 0,
+    this.onFullscreen,
+    this.preview,
+    this.previewChannel,
+    this.previewControls,
+    this.epgClock,
   });
 
   @override
@@ -79,7 +128,8 @@ class LiveChannelsDialog extends StatefulWidget {
 
 class _LiveChannelsDialogState extends State<LiveChannelsDialog> {
   final _search = TextEditingController();
-  late List<Live> _channels;
+  late LiveCatalog _catalog;
+  String? _sourceId;
   List<String> _warnings = const [];
   String? _group;
   String _keyword = '';
@@ -87,20 +137,68 @@ class _LiveChannelsDialogState extends State<LiveChannelsDialog> {
   int _generation = 0;
   StreamSubscription<void>? _sourceChanges;
   late LiveChannelsLayout _layout = widget.initialLayout;
+  final _detailsAnchor = GlobalKey(debugLabel: 'live-workspace-details');
+  final _detailsFocus = FocusNode(debugLabel: '直播预览与节目单', skipTraversal: true);
+  final _previewSurfaceKey = GlobalKey(debugLabel: 'live-preview-surface');
+  String? _selectedChannelKey;
+  bool _restoreBookmark = true;
+  bool _autoPreviewPending = true;
+  final _onAir = <Object, EpgSchedule>{};
+  String? _onAirDate;
+  String? _actionError;
 
-  /// 标签布局的分组胶囊条：鼠标按住拖动 / 滚轮横滚（#10 ③）。
+  String? _actionNotice;
+
+  /// 分组胶囊条支持鼠标拖动和滚轮横滚。
   final _groupTabs = ScrollController();
 
   /// 收藏态的本地视图（§33）：点星标立刻反馈，落盘失败再回退。
   late final Set<String> _favorited = {...?widget.favoritedKeys};
+  final _pendingFavorites = <Live>{};
 
   /// 置顶「收藏频道」分类的哨兵值（§34）。真实分组来自数据，不会等于它。
   static const String _favoriteGroup = '\u0000favorites';
 
-  bool _isFavorited(Live channel) => _favorited.any(channel.matchesKey);
+  LiveCatalogSource? get _selectedSource => _sourceId == null
+      ? null
+      : _catalog.sources.where((source) => source.id == _sourceId).firstOrNull;
 
-  String get _favoriteGroupLabel =>
-      '收藏频道 ${_channels.where(_isFavorited).length}';
+  List<Live> get _channels => _selectedSource?.channels ?? _catalog.channels;
+  bool get _canFilterSources => _catalog.sources.isNotEmpty;
+
+  void _selectSource(String? id) {
+    if (id != null &&
+        (!_canFilterSources ||
+            !_catalog.sources.any((source) => source.id == id))) {
+      return;
+    }
+    if (id == _sourceId) return;
+    _sourceId = id;
+    _selectedChannelKey = null;
+    if (_group != _favoriteGroup) _group = null;
+    if (_groupTabs.hasClients) _groupTabs.jumpTo(0);
+  }
+
+  void _showCatalog(LiveCatalog catalog) {
+    _catalog = catalog;
+    if (!_canFilterSources || _selectedSource == null) {
+      _selectSource(null);
+    }
+    if (_group != null &&
+        _group != _favoriteGroup &&
+        !_groups.contains(_group)) {
+      _group = null;
+    }
+    _warnings = catalog.warnings;
+  }
+
+  LiveCatalog _initialCatalog() => LiveCatalog(
+    channels: widget.repository != null
+        ? const []
+        : widget.lives.where((channel) => !channel.isPlaylist).toList(),
+  );
+
+  bool _isFavorited(Live channel) => _favorited.any(channel.matchesKey);
 
   bool _matchesGroup(Live channel) {
     if (_group == null) return true;
@@ -110,10 +208,15 @@ class _LiveChannelsDialogState extends State<LiveChannelsDialog> {
 
   Future<void> _toggleFavorite(Live channel) async {
     final toggle = widget.onToggleFavorite;
-    if (toggle == null) return;
+    if (toggle == null ||
+        _pendingFavorites.any((c) => c.matchesKey(channel.key))) {
+      return;
+    }
     final previousKeys = _favorited.where(channel.matchesKey).toSet();
     final wasFavorited = previousKeys.isNotEmpty;
     setState(() {
+      _pendingFavorites.add(channel);
+      _actionError = null;
       if (wasFavorited) {
         _favorited.removeAll(previousKeys);
       } else {
@@ -125,72 +228,109 @@ class _LiveChannelsDialogState extends State<LiveChannelsDialog> {
     } catch (_) {
       if (!mounted) return;
       setState(() {
+        _actionError = '收藏保存失败，请稍后重试';
         if (wasFavorited) {
           _favorited.addAll(previousKeys);
         } else {
           _favorited.remove(channel.key);
         }
       });
+    } finally {
+      _pendingFavorites.remove(channel);
     }
   }
 
   List<String> get _groups =>
       _channels.map((channel) => channel.groupName).toSet().toList();
 
-  bool _matchesKeyword(Live channel, String keyword) =>
+  bool _matchesKeyword(Live channel, String keyword, int number) =>
       keyword.isEmpty ||
       channel.name.toLowerCase().contains(keyword) ||
       (channel.epgName ?? '').toLowerCase().contains(keyword) ||
-      channel.groupName.toLowerCase().contains(keyword);
+      channel.groupName.toLowerCase().contains(keyword) ||
+      (RegExp(r'^\d+$').hasMatch(keyword) && int.tryParse(keyword) == number);
 
-  /// 两栏布局左侧：收藏（有收藏回调时）、全部、各分组；数量随搜索词变化。
+  /// 数量随搜索词变化；台号在各分组内按未搜索的原始顺序排列。
   List<LiveGroupItem> _groupItems(List<String> groups, String keyword) {
+    final positions = <String, int>{};
     final counts = <String, int>{};
     var total = 0;
     var favorites = 0;
-    for (final channel in _channels) {
-      if (!_matchesKeyword(channel, keyword)) continue;
-      total++;
-      counts.update(channel.groupName, (n) => n + 1, ifAbsent: () => 1);
-      if (_isFavorited(channel)) favorites++;
+    var favoritePosition = 0;
+    for (final (index, channel) in _channels.indexed) {
+      final group = channel.groupName;
+      final position = positions.update(group, (n) => n + 1, ifAbsent: () => 1);
+      if (_matchesKeyword(channel, keyword, index + 1)) total++;
+      if (_matchesKeyword(channel, keyword, position)) {
+        counts.update(group, (n) => n + 1, ifAbsent: () => 1);
+      }
+      if (_isFavorited(channel) &&
+          _matchesKeyword(channel, keyword, ++favoritePosition)) {
+        favorites++;
+      }
     }
     return [
       if (widget.onToggleFavorite != null)
         LiveGroupItem(
-            value: _favoriteGroup,
-            label: '收藏频道',
-            count: favorites,
-            keyName: 'favorites'),
+          value: _favoriteGroup,
+          label: '收藏频道',
+          count: favorites,
+          keyName: 'favorites',
+        ),
       LiveGroupItem(value: null, label: '全部', count: total, keyName: 'all'),
       for (final group in groups)
         LiveGroupItem(
-            value: group,
-            label: group,
-            count: counts[group] ?? 0,
-            keyName: group),
+          value: group,
+          label: group,
+          count: counts[group] ?? 0,
+          keyName: group,
+        ),
     ];
   }
-
-  VoidCallback? _epgAction(Live channel) =>
-      widget.epgRepository == null || (channel.epg?.isEmpty ?? true)
-          ? null
-          : () => _showEpg(channel);
 
   @override
   void initState() {
     super.initState();
-    // 已设置独立直播源时不先展示主配置的频道，等加载结果。
-    _channels = widget.repository?.sourceHistory.activeEntry != null
-        ? const []
-        : widget.lives.where((channel) => !channel.isPlaylist).toList();
+    _catalog = _initialCatalog();
     _listenSourceChanges();
-    if (widget.repository != null) _reload();
+    if (widget.repository == null) {
+      _selectInitialChannel();
+      _scheduleInitialPreview();
+    } else {
+      unawaited(_reload());
+    }
   }
 
   @override
   void didUpdateWidget(covariant LiveChannelsDialog oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.repository != widget.repository) _listenSourceChanges();
+    if (oldWidget.previewRequest != widget.previewRequest) {
+      _restoreBookmark = true;
+      _autoPreviewPending = true;
+      if (widget.repository == null) {
+        _selectInitialChannel();
+        _scheduleInitialPreview();
+      } else {
+        unawaited(_reload());
+      }
+    } else if (!oldWidget.autoPreview && widget.autoPreview) {
+      _selectInitialChannel();
+      _scheduleInitialPreview();
+    }
+    if (!setEquals(oldWidget.favoritedKeys, widget.favoritedKeys)) {
+      final keys = {...?widget.favoritedKeys};
+      for (final channel in _pendingFavorites) {
+        keys.removeWhere(channel.matchesKey);
+        keys.addAll(_favorited.where(channel.matchesKey));
+      }
+      _favorited
+        ..clear()
+        ..addAll(keys);
+    }
+    if (oldWidget.repository != widget.repository) {
+      _selectSource(null);
+      _listenSourceChanges();
+    }
     if (!identical(oldWidget.lives, widget.lives) ||
         oldWidget.baseUri != widget.baseUri ||
         oldWidget.repository != widget.repository) {
@@ -203,6 +343,7 @@ class _LiveChannelsDialogState extends State<LiveChannelsDialog> {
     unawaited(_sourceChanges?.cancel());
     _search.dispose();
     _groupTabs.dispose();
+    _detailsFocus.dispose();
     super.dispose();
   }
 
@@ -219,24 +360,39 @@ class _LiveChannelsDialogState extends State<LiveChannelsDialog> {
     final repository = widget.repository;
     if (repository == null) {
       setState(() {
-        _channels =
-            widget.lives.where((channel) => !channel.isPlaylist).toList();
-        if (_group != _favoriteGroup && !_groups.contains(_group)) _group = null;
+        _showCatalog(_initialCatalog());
+        _selectInitialChannel();
+        _busy = false;
       });
+      _scheduleInitialPreview();
       return;
     }
+    final source = _selectedSource;
     setState(() => _busy = true);
     try {
-      final catalog = await repository.load(widget.lives,
-          baseUri: widget.baseUri, refresh: refresh);
+      final catalog = refresh && source != null
+          ? await repository.refreshCatalogSource(_catalog, source.id)
+          : await repository.load(
+              widget.lives,
+              baseUri: widget.baseUri,
+              refresh: refresh,
+            );
       if (!mounted || generation != _generation) return;
-      setState(() {
-        _channels = catalog.channels;
-        _warnings = catalog.warnings;
-        if (_group != _favoriteGroup && !_groups.contains(_group)) {
-          _group = null;
+      final restore = _choosingInitialChannel && catalog.channels.isNotEmpty;
+      String? lastKey;
+      if (restore) {
+        try {
+          lastKey = await repository.loadLastChannelKey();
+        } catch (_) {
+          // A damaged or unavailable bookmark must not hide the directory.
         }
+        if (!mounted || generation != _generation) return;
+      }
+      setState(() {
+        _showCatalog(catalog);
+        _selectInitialChannel(bookmark: lastKey);
       });
+      _scheduleInitialPreview();
     } catch (error) {
       if (mounted && generation == _generation) {
         setState(() => _warnings = [liveErrorMessage(error)]);
@@ -246,14 +402,115 @@ class _LiveChannelsDialogState extends State<LiveChannelsDialog> {
     }
   }
 
-  void _play(Live channel) {
-    if (channel.isPlaylist || !LivePlaylistParser.isStreamUrl(channel.url)) {
-      setState(() => _warnings = ['请选择有效频道，清单地址应先导入而不是直接播放']);
+  bool get _canAutoPreview =>
+      widget.autoPreview && _autoPreviewPending && widget.onPreview != null;
+
+  bool get _choosingInitialChannel => _restoreBookmark || _canAutoPreview;
+
+  void _selectInitialChannel({String? bookmark}) {
+    if (!_choosingInitialChannel || _channels.isEmpty) return;
+    final playable = _channels.where(_isPlayable).toList(growable: false);
+    if (_canAutoPreview && playable.isEmpty) {
       return;
     }
-    Navigator.of(context).pop();
-    widget.onPlayLive(channel);
+    final candidates = playable.isEmpty ? _channels : playable;
+    final currentKey = widget.previewChannel?.key;
+    final current = candidates
+        .where((item) => item.key == currentKey)
+        .firstOrNull;
+    _selectedChannelKey =
+        (current ?? candidates[resolveLiveBookmark(candidates, bookmark)]).key;
+    _restoreBookmark = false;
   }
+
+  void _scheduleInitialPreview() {
+    if (!_canAutoPreview) return;
+    final generation = _generation;
+    // invariant: 宿主会更新播放状态，只能在本帧目录完成布局后请求。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_canAutoPreview || generation != _generation) return;
+      final preview = widget.onPreview;
+      if (preview == null) return;
+      if (widget.previewChannel != null || widget.preview != null) {
+        _autoPreviewPending = false;
+        return;
+      }
+      final playable = _channels.where(_isPlayable);
+      final channel = playable
+          .where((item) => item.key == _selectedChannelKey)
+          .firstOrNull;
+      if (channel == null) return;
+      _autoPreviewPending = false;
+      preview(channel);
+    });
+  }
+
+  static bool _isPlayable(Live channel) =>
+      !channel.isPlaylist && LivePlaylistParser.isStreamUrl(channel.url);
+
+  void _requestPlayback(Live channel, ValueChanged<Live> request) {
+    if (!_isPlayable(channel)) {
+      setState(() => _actionError = '请选择有效频道，清单地址应先导入而不是直接播放');
+      return;
+    }
+    _autoPreviewPending = false;
+    request(channel);
+  }
+
+  void _play(Live channel) => _requestPlayback(channel, widget.onPlayLive);
+
+  void _selectChannel(Live channel) => setState(() {
+    _restoreBookmark = false;
+    _autoPreviewPending = false;
+    _selectedChannelKey = channel.key;
+    _actionError = null;
+  });
+
+  void _playFromBrowser(Live channel) {
+    _selectChannel(channel);
+    _play(channel);
+  }
+
+  void _jumpToDetails(Live channel) {
+    _selectChannel(channel);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final target = _detailsAnchor.currentContext;
+      if (!mounted || target == null) return;
+      _detailsFocus.requestFocus();
+      unawaited(
+        Scrollable.ensureVisible(
+          target,
+          duration: AppMotion.durationOf(target, AppMotion.enter),
+          curve: AppMotion.ease,
+        ),
+      );
+    });
+  }
+
+  void _reportOnAir(Object identity, EpgSchedule? schedule, DateTime now) {
+    if (!mounted) return;
+    final date = _liveEpgDateKey(now);
+    setState(() {
+      if (_onAirDate != date) {
+        _onAirDate = date;
+        _onAir.clear();
+      }
+      _onAir.remove(identity);
+      if (schedule != null) {
+        // Keep titles for recently browsed channels without scanning their feeds.
+        if (_onAir.length >= 24) _onAir.remove(_onAir.keys.first);
+        _onAir[identity] = schedule;
+      }
+    });
+  }
+
+  EpgProgram? _currentProgram(Live channel, DateTime now) =>
+      _onAirDate == _liveEpgDateKey(now)
+      ? _onAir[_epgIdentity(channel)]?.currentAt(now)
+      : null;
+
+  void _changeLayout(LiveChannelsLayout layout) =>
+      setState(() => _layout = layout);
 
   Future<void> _import() async {
     final repository = widget.repository;
@@ -266,65 +523,109 @@ class _LiveChannelsDialogState extends State<LiveChannelsDialog> {
         pickPlaylistFile: widget.pickPlaylistFile,
       ),
     );
-    if (!mounted || imported == null) return;
-    _group = null;
-    _keyword = '';
-    _search.clear();
+    if (!mounted || imported == null || repository != widget.repository) return;
+    _resetBrowser();
     await _reload();
   }
 
+  void _resetBrowser({Live? manualChannel}) {
+    setState(() {
+      _selectSource(null);
+      _group = manualChannel?.groupName;
+      _selectedChannelKey = manualChannel?.key;
+      _keyword = '';
+      _search.clear();
+      _actionError = null;
+      _actionNotice = null;
+    });
+  }
+
+  Future<void> _manual() async {
+    final repository = widget.repository;
+    if (repository == null) return;
+    final result = await showAppDialog<({Live? channel, String notice})>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _LiveManualInputDialog(repository: repository),
+    );
+    if (!mounted || result == null || repository != widget.repository) return;
+    _resetBrowser(manualChannel: result.channel);
+    setState(() => _actionNotice = result.notice);
+    await _reload();
+    if (!mounted || repository != widget.repository || result.channel == null) {
+      return;
+    }
+    // A source listener may have reloaded the catalog before the dialog returned.
+    final channel = result.channel!;
+    if (_channels.any((item) => item.key == channel.key)) {
+      setState(() {
+        _group = channel.groupName;
+        _selectedChannelKey = channel.key;
+      });
+    }
+  }
+
   Future<void> _direct() async {
+    _autoPreviewPending = false;
     final channel = await showAppDialog<Live>(
-        context: context,
-        builder: (_) => LiveDirectDialog(
-              repository: widget.repository,
-              autoDetect: widget.autoDetectDirectMode,
-              browserHeaderFallbacks: widget.browserHeaderFallbacks,
-              probe: widget.directProbe,
-            ));
+      context: context,
+      builder: (_) => LiveDirectDialog(
+        repository: widget.repository,
+        autoDetect: widget.autoDetectDirectMode,
+        browserHeaderFallbacks: widget.browserHeaderFallbacks,
+        probe: widget.directProbe,
+      ),
+    );
     if (mounted && channel != null) _play(channel);
   }
 
   Future<void> _removeSource(LiveSource source) async {
-    final confirmed = await showAppDialog<bool>(
+    final repository = widget.repository;
+    if (repository == null) return;
+    final confirmed = await confirmCurtainAction(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text('移除「${source.name}」？'),
-        content: const Text('仅移除此自定义直播源；不删除原文件，也不影响影视配置。'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('取消')),
-          FilledButton(
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: const Text('移除')),
-        ],
-      ),
+      title: '移除「${source.name}」？',
+      message: '仅移除此自定义直播源；不删除原文件，也不影响影视配置。',
+      confirmLabel: '移除',
     );
-    if (!mounted || confirmed != true) return;
-    setState(() => _busy = true);
+    if (!mounted || !confirmed || repository != widget.repository) {
+      return;
+    }
+    final generation = ++_generation;
+    setState(() {
+      _busy = true;
+      _actionNotice = null;
+      _actionError = null;
+    });
     try {
-      await widget.repository!.removeSource(source.id);
-      if (mounted) await _reload();
+      await repository.removeSource(source.id, expected: source);
     } catch (error) {
-      if (mounted) setState(() => _warnings = [liveErrorMessage(error)]);
+      if (mounted && generation == _generation) {
+        setState(
+          () => _actionError = error is StateError
+              ? error.message
+              : liveErrorMessage(error),
+        );
+      }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && generation == _generation) setState(() => _busy = false);
     }
   }
 
-  void _showEpg(Live channel) {
-    final repository = widget.epgRepository;
-    if (repository == null) return;
-    showAppDialog<void>(
-      context: context,
-      builder: (_) => LiveEpgDialog(
-        channel: channel,
-        repository: repository,
-        onPlay: () => _play(channel),
-      ),
+  Iterable<LiveSource> get _customSources {
+    final stored = widget.repository?.sources ?? const <LiveSource>[];
+    final selected = _selectedSource;
+    return stored.where(
+      (source) =>
+          source.id != LiveRepository.manualSourceId &&
+          (selected == null || selected.importedSourceId == source.id),
     );
   }
+
+  bool get _canRefresh =>
+      !_busy &&
+      widget.repository != null &&
+      _selectedSource?.canRefresh != false;
 
   String _emptyTitle() {
     if (_channels.isEmpty) return '暂无直播频道';
@@ -335,312 +636,321 @@ class _LiveChannelsDialogState extends State<LiveChannelsDialog> {
   String _emptyHint() {
     if (_channels.isEmpty) return '可导入 M3U / TXT 清单，或直接播放直播流';
     if (_group == _favoriteGroup) {
-      return _layout == LiveChannelsLayout.columns
-          ? '在频道行右侧点星标即可收藏'
-          : '在频道卡片上点右下角星标即可收藏';
+      return _layout == LiveChannelsLayout.tabs
+          ? '在频道卡片上点右下角星标即可收藏'
+          : '在频道行右侧点星标即可收藏';
     }
     return '换个分组或清空搜索词试试';
   }
 
   Widget _emptyState(AppPalette palette) => Center(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
+    key: const ValueKey('live-workspace-empty'),
+    child: SingleChildScrollView(
+      primary: false,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
           Icon(Icons.tv_off_outlined, size: 42, color: palette.textDim),
           const SizedBox(height: 12),
-          Text(_emptyTitle(), style: TextStyle(color: palette.textBody)),
+          Text(
+            _busy && _channels.isEmpty ? '正在加载直播频道' : _emptyTitle(),
+            textAlign: TextAlign.center,
+            style: TextStyle(color: palette.textBody),
+          ),
           const SizedBox(height: 6),
-          Text(_emptyHint(),
+          if (!_busy || _channels.isNotEmpty)
+            Text(
+              _emptyHint(),
               textAlign: TextAlign.center,
-              style: TextStyle(color: palette.textSub, fontSize: AppType.body)),
-          if (_channels.isEmpty && widget.repository != null) ...[
+              style: TextStyle(color: palette.textSub, fontSize: AppType.body),
+            ),
+          if (!_busy && _channels.isEmpty && widget.repository != null) ...[
             const SizedBox(height: 14),
             FocusOutline(
               radius: AppRadii.pill,
               child: FilledButton.icon(
                 key: const ValueKey('live-empty-import'),
-                onPressed: _busy ? null : _import,
-                style: FilledButton.styleFrom(backgroundColor: palette.accent),
+                onPressed: _import,
                 icon: const Icon(Icons.playlist_add_rounded, size: 18),
                 label: const Text('导入直播源'),
               ),
             ),
           ],
-        ]),
-      );
+        ],
+      ),
+    ),
+  );
+
+  Widget _sourcePicker() => SizedBox(
+    height: 36,
+    child: LiveSourceFilter(
+      sources: _catalog.sources,
+      selectedId: _sourceId,
+      channelCount: _channels.length,
+      onChanged: (id) => setState(() {
+        _autoPreviewPending = false;
+        _selectSource(id);
+      }),
+      enabled: !_busy,
+    ),
+  );
+
+  Widget _channelSearch(AppPalette p) {
+    OutlineInputBorder border(Color color) => OutlineInputBorder(
+      borderRadius: BorderRadius.circular(AppRadii.sm),
+      borderSide: BorderSide(color: color),
+    );
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 36),
+      child: TextField(
+        key: const ValueKey('live-workspace-search'),
+        controller: _search,
+        style: TextStyle(color: p.t1, fontSize: AppType.label, height: 1.35),
+        onChanged: (value) => setState(() => _keyword = value.trim()),
+        decoration: InputDecoration(
+          hintText: '搜索频道或台号',
+          hintStyle: TextStyle(color: p.t3),
+          prefixIcon: Icon(Icons.search_rounded, color: p.t3, size: 17),
+          prefixIconConstraints: const BoxConstraints(minWidth: 36),
+          suffixIconConstraints: const BoxConstraints(minWidth: 28),
+          suffixIcon: _keyword.isEmpty
+              ? null
+              : _LiveIconButton(
+                  tooltip: '清除搜索',
+                  icon: Icons.close_rounded,
+                  size: 28,
+                  onPressed: () {
+                    _search.clear();
+                    setState(() => _keyword = '');
+                  },
+                ),
+          contentPadding: const EdgeInsets.symmetric(vertical: 8, horizontal: 12),
+          isDense: true,
+          filled: true,
+          fillColor: p.s2,
+          enabledBorder: border(p.ctl),
+          focusedBorder: border(p.focus),
+        ),
+      ),
+    );
+  }
+
+  List<String> get _messages => [
+    if (_actionError != null) _actionError!,
+    ..._warnings,
+    if (_actionNotice != null) _actionNotice!,
+  ];
+
+  Widget _messageBar(AppPalette palette) => Semantics(
+    liveRegion: true,
+    child: Tooltip(
+      message: _messages.join('\n'),
+      child: Text(
+        _messages.take(2).join('\n'),
+        maxLines: 3,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          color: _actionError != null
+              ? palette.danger
+              : (_warnings.isNotEmpty ? palette.warning : palette.success),
+          fontSize: AppType.body,
+        ),
+      ),
+    ),
+  );
+
+  Widget _groupTabsBar(AppPalette p, List<LiveGroupItem> groups) => SizedBox(
+    key: const ValueKey('live-group-tabs'),
+    height: 32,
+    child: HorizontalScrollArea(
+      controller: _groupTabs,
+      child: SingleChildScrollView(
+        controller: _groupTabs,
+        primary: false,
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+        child: Row(
+          children: [
+            for (final (i, group) in groups.indexed) ...[
+              if (i > 0) const SizedBox(width: AppSpacing.sm),
+              FocusOutline(
+                radius: AppRadii.pill,
+                child: ChoiceChip(
+                  key: ValueKey('live-group-${group.keyName}'),
+                  label: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (group.value == _favoriteGroup) ...[
+                        Icon(
+                          Icons.star_rounded,
+                          size: 14,
+                          color: _group == group.value ? p.ink : p.t2,
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                      Text(group.label),
+                      const SizedBox(width: 6),
+                      Text(
+                        '${group.count}',
+                        style: TextStyle(
+                          color: _group == group.value ? p.ink : p.t3,
+                          fontSize: AppType.caption,
+                          fontFeatures: AppType.numbers,
+                        ),
+                      ),
+                    ],
+                  ),
+                  labelStyle: TextStyle(
+                    color: _group == group.value ? p.ink : p.t2,
+                    fontSize: AppType.label,
+                    fontWeight: FontWeight.w500,
+                  ),
+                  labelPadding: const EdgeInsets.symmetric(horizontal: 0),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  showCheckmark: false,
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  shape: const StadiumBorder(),
+                  side: BorderSide(
+                    color: _group == group.value
+                        ? Color.lerp(p.wash, p.ink, .55)!
+                        : p.lineStrong,
+                  ),
+                  backgroundColor: Colors.transparent,
+                  selectedColor: p.wash,
+                  selected: _group == group.value,
+                  onSelected: (_) => setState(() => _group = group.value),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    ),
+  );
+
+  Object _epgIdentity(Live channel) => (
+    widget.epgRepository,
+    _sourceId,
+    channel.key,
+    channel.epg,
+    channel.epgName,
+    channel.epgId,
+  );
+
+  Live? _channelInView(List<Live> filtered) =>
+      filtered
+          .where((channel) => channel.key == _selectedChannelKey)
+          .firstOrNull ??
+      filtered.firstOrNull;
+
+  Widget _browser(
+    AppPalette palette,
+    List<LiveGroupItem> groups,
+    List<Live> filtered,
+    Map<Live, int> numbers, {
+    required Live? selected,
+    required bool stacked,
+  }) {
+    final previewKey = widget.preview == null ? null : widget.previewChannel?.key;
+    final now = (widget.epgClock ?? DateTime.now)();
+    final current = selected == null ? null : _currentProgram(selected, now)?.title;
+    final toggle = widget.onToggleFavorite == null
+        ? null
+        : (Live channel) => unawaited(_toggleFavorite(channel));
+    VoidCallback details(Live channel) => () => _jumpToDetails(channel);
+    final empty = _emptyState(palette);
+    final list = _layout == LiveChannelsLayout.prototype
+        ? LivePrototypeChannelList(
+            key: const ValueKey('live-channel-columns'),
+            channels: filtered,
+            selectedGroup: _group,
+            selectedChannelKey: selected?.key,
+            emptyState: empty,
+            numberOf: (channel) => numbers[channel]!,
+            currentProgramOf: (channel) => _currentProgram(channel, now)?.title,
+            isFavorited: _isFavorited,
+            onToggleFavorite: toggle,
+            onPlay: _playFromBrowser,
+            onSelect: _selectChannel,
+            onDetails: stacked ? _jumpToDetails : null,
+          )
+        : _layout == LiveChannelsLayout.columns
+        ? LiveChannelColumns(
+            key: const ValueKey('live-channel-columns'),
+            groups: groups,
+            selectedGroup: _group,
+            onSelectGroup: (group) => setState(() => _group = group),
+            channels: filtered,
+            emptyState: empty,
+            onPlay: _playFromBrowser,
+            isFavorited: _isFavorited,
+            onToggleFavorite: toggle,
+            numberOf: (channel) => numbers[channel]!,
+            epgAction: details,
+            workspace: true,
+            selectedChannelKey: selected?.key,
+            previewChannelKey: previewKey,
+            currentProgram: current,
+            onSelectChannel: _selectChannel,
+          )
+        : filtered.isEmpty
+        ? empty
+        : GridView.builder(
+            primary: false,
+            key: ValueKey('live-channel-grid:${_group ?? ''}'),
+            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+              maxCrossAxisExtent: 340,
+              mainAxisExtent: 132,
+              crossAxisSpacing: 10,
+              mainAxisSpacing: 10,
+            ),
+            itemCount: filtered.length,
+            itemBuilder: (_, index) {
+              final channel = filtered[index];
+              final chosen = selected?.key == channel.key;
+              return _LiveChannelCard(
+                key: ValueKey(channel.key),
+                channel: channel,
+                onPlay: () => _playFromBrowser(channel),
+                onSelect: () => _selectChannel(channel),
+                selected: chosen,
+                previewing: previewKey == channel.key,
+                currentProgram: chosen ? current : null,
+                favorited: _isFavorited(channel),
+                onToggleFavorite: toggle == null ? null : () => toggle(channel),
+                onDetails: details(channel),
+              );
+            },
+          );
+    return KeyedSubtree(
+      key: const ValueKey('live-workspace-channels'),
+      child: KeyedSubtree(key: ValueKey(_sourceId), child: list),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final groups = _groups;
     final keyword = _keyword.toLowerCase();
-    final filtered = _channels
-        .where((channel) =>
-            _matchesGroup(channel) && _matchesKeyword(channel, keyword))
-        .toList();
-    final sources = widget.repository?.sources ?? const <LiveSource>[];
-    final columns = _layout == LiveChannelsLayout.columns;
-
-    return Dialog(
-      backgroundColor: palette.panel,
-      insetPadding: const EdgeInsets.all(24),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppRadii.lg),
-        side: BorderSide(color: palette.borderStrong),
-      ),
-      child: SizedBox(
-        width: 1060,
-        height: 680,
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child:
-              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: palette.accentWash,
-                  borderRadius: BorderRadius.circular(AppRadii.md),
-                ),
-                child: Icon(Icons.live_tv_rounded, color: palette.accentInk),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                  child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                    Text('电视直播',
-                        style: TextStyle(
-                            fontSize: AppType.h1,
-                            fontWeight: FontWeight.bold,
-                            color: palette.textTitle)),
-                    Text('${_channels.length} 个频道 · ${groups.length} 个分组',
-                        style: TextStyle(
-                            fontSize: AppType.body, color: palette.textSub)),
-                  ])),
-              _LayoutToggle(
-                layout: _layout,
-                onChanged: (layout) => setState(() => _layout = layout),
-              ),
-              const SizedBox(width: 8),
-              FocusOutline(
-                radius: AppRadii.pill,
-                child: IconButton(
-                  tooltip: '关闭直播',
-                  onPressed: () => Navigator.of(context).pop(),
-                  icon: Icon(Icons.close_rounded, color: palette.textBody),
-                ),
-              ),
-            ]),
-            const SizedBox(height: 14),
-            Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  FocusOutline(
-                    radius: AppRadii.pill,
-                    child: FilledButton.icon(
-                      onPressed:
-                          _busy || widget.repository == null ? null : _import,
-                      style: FilledButton.styleFrom(
-                          backgroundColor: palette.accent),
-                      icon: const Icon(Icons.playlist_add_rounded, size: 18),
-                      label: const Text('导入直播源'),
-                    ),
-                  ),
-                  FocusOutline(
-                    radius: AppRadii.pill,
-                    child: OutlinedButton.icon(
-                      onPressed: _direct,
-                      icon: const Icon(Icons.link_rounded, size: 18),
-                      label: const Text('播放直链'),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: '刷新直播源',
-                    onPressed: _busy || widget.repository == null
-                        ? null
-                        : () => _reload(refresh: true),
-                    icon: Icon(Icons.refresh_rounded, color: palette.textBody),
-                  ),
-                  if (sources.isNotEmpty)
-                    FocusOutline(
-                      radius: AppRadii.sm,
-                      child: PopupMenuButton<LiveSource>(
-                        tooltip: '管理自定义源',
-                        enabled: !_busy,
-                        onSelected: _removeSource,
-                        itemBuilder: (_) => [
-                          for (final source in sources)
-                            PopupMenuItem(
-                              value: source,
-                              child: Text(
-                                  '移除：${source.name}（${source.channels.length} 个频道）'),
-                            ),
-                        ],
-                        child: _HoverHighlight(
-                          borderRadius: BorderRadius.circular(AppRadii.sm),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 8, vertical: 10),
-                            child: Text('自定义源 ${sources.length} ▾',
-                                style: TextStyle(
-                                    color: palette.textBody,
-                                    fontSize: AppType.label)),
-                          ),
-                        ),
-                      ),
-                    ),
-                ]),
-            const SizedBox(height: 10),
-            SizedBox(
-                height: 2,
-                child: _busy ? const LinearProgressIndicator() : null),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _search,
-              style:
-                  TextStyle(color: palette.textMain, fontSize: AppType.label),
-              onChanged: (value) => setState(() => _keyword = value.trim()),
-              decoration: InputDecoration(
-                hintText: '搜索频道或分组...',
-                hintStyle: TextStyle(color: palette.textSub),
-                prefixIcon:
-                    Icon(Icons.search_rounded, color: palette.textSub, size: 20),
-                suffixIcon: _keyword.isEmpty
-                    ? null
-                    : IconButton(
-                        tooltip: '清除搜索',
-                        icon: Icon(Icons.clear_rounded, color: palette.textDim),
-                        onPressed: () {
-                          _search.clear();
-                          setState(() => _keyword = '');
-                        },
-                      ),
-                isDense: true,
-                filled: true,
-                fillColor: palette.raised,
-                border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(AppRadii.md)),
-              ),
-            ),
-            if (!columns && groups.isNotEmpty) ...[
-              const SizedBox(height: 10),
-              SizedBox(
-                key: const ValueKey('live-group-tabs'),
-                height: 40,
-                // 桌面鼠标默认拖不动横向列表：补上拖动与滚轮横滚。
-                // 拖动超过手势阈值即判为滚动，不会触发胶囊选中。
-                child: HorizontalScrollArea(
-                  controller: _groupTabs,
-                  child: ListView(
-                    controller: _groupTabs,
-                    scrollDirection: Axis.horizontal,
-                    children: [
-                      // §34：置顶「收藏频道」分类（一直显示，空时给空态引导）。
-                      if (widget.onToggleFavorite != null)
-                        Padding(
-                          padding: const EdgeInsets.only(right: 8),
-                          child: ChoiceChip(
-                            key: const ValueKey('live-group-favorites'),
-                            label: Text(_favoriteGroupLabel),
-                            labelStyle: TextStyle(
-                                color: palette.textBody,
-                                fontSize: AppType.body),
-                            backgroundColor: palette.raised,
-                            selectedColor:
-                                palette.accent.withValues(alpha: 0.22),
-                            selected: _group == _favoriteGroup,
-                            onSelected: (_) =>
-                                setState(() => _group = _favoriteGroup),
-                          ),
-                        ),
-                      for (final group in <String?>[null, ...groups])
-                        Padding(
-                          padding: const EdgeInsets.only(right: 8),
-                          child: ChoiceChip(
-                            key: ValueKey('live-group-${group ?? 'all'}'),
-                            label: Text(group ?? '全部'),
-                            labelStyle: TextStyle(
-                                color: palette.textBody,
-                                fontSize: AppType.body),
-                            backgroundColor: palette.raised,
-                            selectedColor:
-                                palette.accent.withValues(alpha: 0.22),
-                            selected: _group == group,
-                            onSelected: (_) => setState(() => _group = group),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-            if (_warnings.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Tooltip(
-                message: _warnings.join('\n'),
-                child: Text(_warnings.take(2).join('\n'),
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                        color: palette.warning, fontSize: AppType.body)),
-              ),
-            ],
-            const SizedBox(height: 12),
-            Expanded(
-              child: columns && _channels.isNotEmpty
-                  ? LiveChannelColumns(
-                      key: const ValueKey('live-channel-columns'),
-                      groups: _groupItems(groups, keyword),
-                      selectedGroup: _group,
-                      onSelectGroup: (group) => setState(() => _group = group),
-                      channels: filtered,
-                      emptyState: _emptyState(palette),
-                      onPlay: _play,
-                      isFavorited: (channel) =>
-                          _isFavorited(channel),
-                      onToggleFavorite: widget.onToggleFavorite == null
-                          ? null
-                          : (channel) => unawaited(_toggleFavorite(channel)),
-                      epgAction: _epgAction,
-                    )
-                  : filtered.isEmpty
-                  ? _emptyState(palette)
-                  : GridView.builder(
-                      gridDelegate:
-                          const SliverGridDelegateWithMaxCrossAxisExtent(
-                        maxCrossAxisExtent: 340,
-                        mainAxisExtent: 126,
-                        crossAxisSpacing: 10,
-                        mainAxisSpacing: 10,
-                      ),
-                      itemCount: filtered.length,
-                      itemBuilder: (_, index) {
-                        final channel = filtered[index];
-                        return _LiveChannelCard(
-                          key: ValueKey(channel.key),
-                          channel: channel,
-                          onPlay: () => _play(channel),
-                          favorited: _isFavorited(channel),
-                          onToggleFavorite: widget.onToggleFavorite == null
-                              ? null
-                              : () => _toggleFavorite(channel),
-                          onEpg: _epgAction(channel),
-                        );
-                      },
-                    ),
-            ),
-          ]),
-        ),
-      ),
-    );
+    final numbers = <Live, int>{
+      for (final (i, channel) in _channels.where(_matchesGroup).indexed)
+        if (_matchesKeyword(channel, keyword, i + 1)) channel: i + 1,
+    };
+    final groupItems = _groupItems(groups, keyword);
+    return _buildWorkspace(palette, groupItems, numbers);
   }
 }
 
 class _LiveChannelCard extends StatefulWidget {
   final Live channel;
   final VoidCallback onPlay;
-  final VoidCallback? onEpg;
+  final VoidCallback onDetails;
+  final VoidCallback onSelect;
+  final bool selected;
+  final bool previewing;
+  final String? currentProgram;
 
   /// 已收藏态（§33）。收藏键用 [Live.key]。
   final bool favorited;
@@ -652,9 +962,13 @@ class _LiveChannelCard extends StatefulWidget {
     super.key,
     required this.channel,
     required this.onPlay,
-    this.onEpg,
-    this.favorited = false,
+    required this.onDetails,
+    required this.onSelect,
+    required this.selected,
+    required this.previewing,
+    required this.favorited,
     this.onToggleFavorite,
+    this.currentProgram,
   });
 
   @override
@@ -671,9 +985,10 @@ class _LiveChannelCardState extends State<_LiveChannelCard> {
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final channel = widget.channel;
-    return FocusRing(
-        onTap: widget.onPlay,
-        semanticLabel: channel.name,
+    return Semantics(
+      selected: widget.selected,
+      child: FocusRing(
+        onTap: widget.onSelect,
         borderRadius: const BorderRadius.all(Radius.circular(AppRadii.md)),
         child: MouseRegion(
           onEnter: (_) => setState(() => _isHovered = true),
@@ -689,10 +1004,14 @@ class _LiveChannelCardState extends State<_LiveChannelCard> {
               duration: _hoverMotion,
               curve: AppMotion.ease,
               decoration: BoxDecoration(
-                color: palette.card,
+                color: widget.selected
+                    ? palette.wash
+                    : (_isHovered ? palette.s3 : palette.card),
                 borderRadius: BorderRadius.circular(AppRadii.md),
                 border: Border.all(
-                  color: _isHovered ? palette.accentInk : palette.border,
+                  color: _isHovered || widget.selected
+                      ? palette.ink
+                      : palette.line,
                   width: _isHovered ? 1.5 : 1.0,
                 ),
                 boxShadow: _isHovered
@@ -708,193 +1027,114 @@ class _LiveChannelCardState extends State<_LiveChannelCard> {
               clipBehavior: Clip.antiAlias,
               child: Material(
                 color: Colors.transparent,
-                child: InkWell(
-                  onTap: widget.onPlay,
-                  // hover 视觉由外层（缩放 / 描边 / 柔光）承担，避免叠加过重；
-                  // 保留按压 splash 反馈。
-                  hoverColor: Colors.transparent,
-                  child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(children: [
-                            SizedBox(
+                child: Padding(
+                  padding: const EdgeInsets.all(AppSpacing.md),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: InkWell(
+                          onTap: widget.onSelect,
+                          onDoubleTap: widget.onPlay,
+                          canRequestFocus: false,
+                          hoverColor: Colors.transparent,
+                          child: Row(
+                            children: [
+                              SizedBox(
                                 width: 42,
                                 height: 42,
-                                child: LiveChannelLogo(channel: channel)),
-                            const SizedBox(width: 12),
-                            Expanded(
+                                child: LiveChannelLogo(channel: channel),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
                                 child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                  Text(channel.name,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      channel.name,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
-                                          color: palette.textTitle,
-                                          fontSize: AppType.title,
-                                          fontWeight: FontWeight.w600)),
-                                  const SizedBox(height: 3),
-                                  Text(channel.groupName,
+                                        color: palette.textTitle,
+                                        fontSize: AppType.title,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      widget.currentProgram == null
+                                          ? channel.groupName
+                                          : '正在播出 · ${widget.currentProgram}',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
-                                          color: palette.textSub,
-                                          fontSize: AppType.body)),
-                                ])),
-                          ]),
-                          const Spacer(),
-                          Row(children: [
-                            // 热标与 EPG「正在播出」共用同一组件（B6）。
-                            const LiveIndicator(label: 'LIVE'),
-                            const Spacer(),
-                            if (widget.onToggleFavorite != null)
-                              Tooltip(
-                                message: widget.favorited ? '取消收藏' : '收藏频道',
-                                child: IconButton(
-                                  key: ValueKey('live-fav-${channel.key}'),
-                                  onPressed: widget.onToggleFavorite,
-                                  icon: Icon(
-                                    widget.favorited
-                                        ? Icons.star_rounded
-                                        : Icons.star_border_rounded,
-                                    size: 20,
-                                  ),
-                                  color: widget.favorited
-                                      ? palette.warning
-                                      : palette.textSub,
-                                  visualDensity: VisualDensity.compact,
-                                  constraints: const BoxConstraints(
-                                      minWidth: 32, minHeight: 32),
-                                  padding: EdgeInsets.zero,
+                                        color: widget.currentProgram == null
+                                            ? palette.t3
+                                            : palette.danger,
+                                        fontSize: AppType.body,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                            if (widget.onEpg != null)
-                              TextButton.icon(
-                                onPressed: widget.onEpg,
-                                icon: const Icon(Icons.event_note_rounded, size: 16),
-                                label: const Text('节目单',
-                                    style: TextStyle(fontSize: AppType.body)),
-                                style: TextButton.styleFrom(
-                                    foregroundColor: palette.textBody,
-                                    minimumSize: Size.zero,
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 6, vertical: 6)),
-                              )
-                            else
-                              Text('暂无 EPG',
-                                  style: TextStyle(
-                                      fontSize: AppType.caption,
-                                      color: palette.textSub)),
-                            const SizedBox(width: 8),
-                            Icon(Icons.play_circle_outline_rounded,
-                                size: 20, color: palette.accentInk),
-                          ]),
-                        ]),
+                            ],
+                          ),
+                        ),
+                      ),
+                      Row(
+                        children: [
+                          // 热标与 EPG「正在播出」共用同一组件（B6）。
+                          if (widget.previewing)
+                            const LiveIndicator(label: 'LIVE'),
+                          const Spacer(),
+                          if (widget.onToggleFavorite != null)
+                            FocusOutline(
+                              radius: AppRadii.pill,
+                              child: IconButton(
+                                tooltip: widget.favorited ? '取消收藏' : '收藏频道',
+                                key: ValueKey('live-fav-${channel.key}'),
+                                onPressed: widget.onToggleFavorite,
+                                icon: Icon(
+                                  widget.favorited
+                                      ? Icons.star_rounded
+                                      : Icons.star_border_rounded,
+                                  size: 20,
+                                ),
+                                color: widget.favorited
+                                    ? palette.warning
+                                    : palette.textSub,
+                                visualDensity: VisualDensity.compact,
+                                constraints: const BoxConstraints(
+                                  minWidth: 32,
+                                  minHeight: 32,
+                                ),
+                                padding: EdgeInsets.zero,
+                              ),
+                            ),
+                          FocusOutline(
+                            radius: AppRadii.pill,
+                            child: IconButton(
+                              tooltip: '查看 ${channel.name} 的预览与节目单',
+                              key: ValueKey(
+                                'live-channel-details-${channel.key}',
+                              ),
+                              onPressed: widget.onDetails,
+                              icon: Icon(
+                                Icons.event_note_rounded,
+                                size: 18,
+                                color: palette.t2,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
                 ),
               ),
             ),
           ),
-        ));
-  }
-}
-
-/// 头部布局切换：「两栏」（TVBox 样式）/「标签」（胶囊 + 卡片）。
-class _LayoutToggle extends StatelessWidget {
-  final LiveChannelsLayout layout;
-  final ValueChanged<LiveChannelsLayout> onChanged;
-
-  const _LayoutToggle({required this.layout, required this.onChanged});
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = AppPalette.of(context);
-    Widget segment(LiveChannelsLayout value, IconData icon, String label,
-        String tooltip) {
-      final selected = layout == value;
-      return Tooltip(
-        message: tooltip,
-        child: FocusOutline(
-          radius: AppRadii.sm,
-          child: Material(
-            color: selected
-                ? palette.accent.withValues(alpha: 0.22)
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(AppRadii.sm),
-            child: InkWell(
-              key: ValueKey('live-layout-${value.name}'),
-              borderRadius: BorderRadius.circular(AppRadii.sm),
-              onTap: selected ? null : () => onChanged(value),
-              child: Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                child: Row(mainAxisSize: MainAxisSize.min, children: [
-                  Icon(icon,
-                      size: 16,
-                      color: selected ? palette.accentInk : palette.textSub),
-                  const SizedBox(width: 4),
-                  Text(label,
-                      style: TextStyle(
-                          fontSize: AppType.body,
-                          color:
-                              selected ? palette.textTitle : palette.textSub)),
-                ]),
-              ),
-            ),
-          ),
         ),
-      );
-    }
-
-    return Container(
-      padding: const EdgeInsets.all(2),
-      decoration: BoxDecoration(
-        border: Border.all(color: palette.border),
-        borderRadius: BorderRadius.circular(AppRadii.md),
-      ),
-      child: Row(mainAxisSize: MainAxisSize.min, children: [
-        segment(LiveChannelsLayout.columns, Icons.view_sidebar_rounded, '两栏',
-            '两栏：左分组、右频道（TVBox 样式）'),
-        segment(LiveChannelsLayout.tabs, Icons.grid_view_rounded, '标签',
-            '标签：顶部分组 + 频道卡片'),
-      ]),
-    );
-  }
-}
-
-/// hover 高亮容器（B6）：`PopupMenuButton` 的 child 模式没有内置底色反馈，
-/// 补一层 `palette.hover` 底（skill `hover-states`；进 200 / 出 140）。
-class _HoverHighlight extends StatefulWidget {
-  const _HoverHighlight({required this.borderRadius, required this.child});
-
-  final BorderRadius borderRadius;
-  final Widget child;
-
-  @override
-  State<_HoverHighlight> createState() => _HoverHighlightState();
-}
-
-class _HoverHighlightState extends State<_HoverHighlight> {
-  bool _hovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = AppPalette.of(context);
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      cursor: SystemMouseCursors.click,
-      child: AnimatedContainer(
-        duration: _hovered ? AppMotion.enter : AppMotion.exit,
-        curve: AppMotion.ease,
-        decoration: BoxDecoration(
-          color: _hovered ? palette.hover : null,
-          borderRadius: widget.borderRadius,
-        ),
-        child: widget.child,
       ),
     );
   }

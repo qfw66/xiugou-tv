@@ -23,6 +23,10 @@ PlaybackFailure classifyPlaybackFailure(String? raw) {
     return const PlaybackFailure(
         '播放遇到错误，请稍后重试或换线', PlaybackFailureKind.unknown);
   }
+  if (text.contains('暂停后媒体连接未恢复')) {
+    return const PlaybackFailure(
+        '暂停后未能恢复播放，可刷新当前集或切换线路', PlaybackFailureKind.transient);
+  }
   if (text.contains('resolve hostname') ||
       text.contains('does not resolve') ||
       text.contains('could not resolve') ||

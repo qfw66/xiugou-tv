@@ -134,7 +134,7 @@ class DataDirectoryManager {
 
   /// 迁移范围：注册表里的数据文件 + 跟随根目录的子目录（不含 runtime）。
   ///
-  /// `danmaku` 是弹幕缓存、`catvod` 是导入的本地猫源包：它们都由根目录派生，
+  /// `danmaku` 是弹幕缓存、`catvod` 是导入的本地包：它们都由根目录派生，
   /// 换目录时必须一起搬，否则缓存与已注册的本地包会留在旧位置。
   static const List<String> migratedSubdirectories = [
     'wallpaper',
@@ -407,6 +407,7 @@ class DataDirectoryManager {
       return true;
     }
     for (final file in appDataFiles) {
+      if (file.category == AppDataCategory.guideState) continue;
       if (File(p.join(directory, file.name)).existsSync()) return true;
     }
     if (File(p.join(directory, pointerFileName)).existsSync() ||

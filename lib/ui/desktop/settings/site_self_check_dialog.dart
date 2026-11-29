@@ -9,8 +9,9 @@ import '../../../core/config/models/vod_config.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
 import '../widgets/app_message.dart';
-import '../widgets/focus_ring.dart';
+import '../components/curtain_button.dart';
 import '../dialogs/escape_closable.dart';
+import 'settings_dialog.dart';
 
 /// 站点体检弹窗：对当前配置里的 Spider 站点逐个探测，边跑边出结果。
 ///
@@ -79,23 +80,27 @@ class _SiteSelfCheckDialogState extends State<SiteSelfCheckDialog> {
       if (report.isEmpty) {
         // 整批未取得结果：按站点逐条标记，避免"跑过但没输出"被误读成站点正常
         for (final site in batch) {
-          _entries.add(SiteSelfCheckEntry(
-            key: site.key,
-            api: site.api,
-            verdict: 'FAILED',
-            error: '未取得结果（站点服务未就绪、开关已关闭或整批超时）',
-          ));
+          _entries.add(
+            SiteSelfCheckEntry(
+              key: site.key,
+              api: site.api,
+              verdict: 'FAILED',
+              error: '未取得结果（站点服务未就绪、开关已关闭或整批超时）',
+            ),
+          );
         }
       } else {
         final byKey = {for (final entry in report.sites) entry.key: entry};
         for (final site in batch) {
-          _entries.add(byKey[site.key] ??
-              SiteSelfCheckEntry(
-                key: site.key,
-                api: site.api,
-                verdict: 'FAILED',
-                error: '未返回该站结果',
-              ));
+          _entries.add(
+            byKey[site.key] ??
+                SiteSelfCheckEntry(
+                  key: site.key,
+                  api: site.api,
+                  verdict: 'FAILED',
+                  error: '未返回该站结果',
+                ),
+          );
         }
       }
       if (_closed) return;
@@ -107,8 +112,8 @@ class _SiteSelfCheckDialogState extends State<SiteSelfCheckDialog> {
 
   String _nameOf(SiteSelfCheckEntry entry) =>
       _nameByKey[entry.key]?.trim().isNotEmpty == true
-          ? _nameByKey[entry.key]!
-          : entry.key;
+      ? _nameByKey[entry.key]!
+      : entry.key;
 
   Color _badgeColor(SiteSelfCheckEntry entry) {
     if (entry.isOk) return context.palette.success;
@@ -134,7 +139,8 @@ class _SiteSelfCheckDialogState extends State<SiteSelfCheckDialog> {
     final buffer = StringBuffer()
       ..writeln('修狗TV 站点体检结果')
       ..writeln(
-          '共 ${_entries.length} 站：可用 $ok / 降级 $degraded / 失败 $failed / 超时 $timeout');
+        '共 ${_entries.length} 站：可用 $ok / 降级 $degraded / 失败 $failed / 超时 $timeout',
+      );
     for (final entry in _entries) {
       buffer.write('[${entry.verdictLabel}] ${_nameOf(entry)}（${entry.key}）');
       buffer.write(' ${_metricsText(entry)}');
@@ -157,54 +163,27 @@ class _SiteSelfCheckDialogState extends State<SiteSelfCheckDialog> {
     final timeout = _entries.where((e) => e.isTimeout).length;
     final failed = _entries.length - ok - degraded - timeout;
 
-    return EscapeClosable(child: Dialog(
-      backgroundColor: context.palette.panel,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppRadii.lg),
-        side: BorderSide(color: context.palette.borderStrong),
-      ),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 620, maxHeight: 560),
-        child: Padding(
-          padding: const EdgeInsets.all(18),
+    return EscapeClosable(
+      child: SettingsDialog(
+        title: '站点体检',
+        width: 620,
+        scrollable: false,
+        content: SizedBox(
+          height: (MediaQuery.sizeOf(context).height * .52).clamp(150.0, 410.0),
           child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: context.palette.accentWash,
-                      borderRadius: BorderRadius.circular(AppRadii.md),
-                    ),
-                    child: Icon(Icons.health_and_safety_rounded,
-                        size: 20, color: context.palette.accentInk),
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  _running
+                      ? '正在逐个探测 $_processed / $_total 个站点（每站最多 ${widget.perSiteTimeoutSeconds} 秒）…'
+                      : '完成：共 $_total 站 · 可用 $ok · 降级 $degraded · 失败 $failed · 超时 $timeout',
+                  style: TextStyle(
+                    fontSize: AppType.body,
+                    color: context.palette.textSub,
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text('站点体检',
-                        style: TextStyle(
-                            fontSize: AppType.heading,
-                            fontWeight: FontWeight.bold,
-                            color: context.palette.textTitle)),
-                  ),
-                  if (_running)
-                    const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              Text(
-                _running
-                    ? '正在逐个探测 $_processed / $_total 个站点（每站最多 ${widget.perSiteTimeoutSeconds} 秒）…'
-                    : '完成：共 $_total 站 · 可用 $ok · 降级 $degraded · 失败 $failed · 超时 $timeout',
-                style: TextStyle(
-                    fontSize: AppType.body, color: context.palette.textSub),
+                ),
               ),
               if (_running) ...[
                 const SizedBox(height: 10),
@@ -216,19 +195,22 @@ class _SiteSelfCheckDialogState extends State<SiteSelfCheckDialog> {
                 ),
               ],
               const SizedBox(height: 12),
-              Flexible(
+              Expanded(
                 child: _entries.isEmpty
                     ? Padding(
                         padding: const EdgeInsets.symmetric(vertical: 24),
                         child: Center(
-                          child: Text('正在准备探测…',
-                              style: TextStyle(
-                                  fontSize: AppType.label,
-                                  color: context.palette.textSub)),
+                          child: Text(
+                            '正在准备探测…',
+                            style: TextStyle(
+                              fontSize: AppType.label,
+                              color: context.palette.textSub,
+                            ),
+                          ),
                         ),
                       )
                     : ListView.separated(
-                        shrinkWrap: true,
+                        primary: false,
                         itemCount: _entries.length,
                         separatorBuilder: (_, __) => Divider(
                           height: 12,
@@ -244,20 +226,25 @@ class _SiteSelfCheckDialogState extends State<SiteSelfCheckDialog> {
                                 children: [
                                   Container(
                                     padding: const EdgeInsets.symmetric(
-                                        horizontal: 6, vertical: 2),
+                                      horizontal: 6,
+                                      vertical: 2,
+                                    ),
                                     decoration: BoxDecoration(
-                                      color: _badgeColor(entry)
-                                          .withValues(alpha: 0.16),
-                                      borderRadius:
-                                          BorderRadius.circular(AppRadii.xs),
+                                      color: _badgeColor(
+                                        entry,
+                                      ).withValues(alpha: 0.16),
+                                      borderRadius: BorderRadius.circular(
+                                        AppRadii.xs,
+                                      ),
                                     ),
                                     child: Text(
                                       entry.verdictLabel,
                                       style: TextStyle(
-                                          fontSize: AppType.caption,
-                                          // 高对比文字（深浅主题均 ≥13:1）；
-                                          // 语义色保留在 16% 底上（B6 对比度修正）
-                                          color: context.palette.textTitle),
+                                        fontSize: AppType.caption,
+                                        // 高对比文字（深浅主题均 ≥13:1）；
+                                        // 语义色保留在 16% 底上（B6 对比度修正）
+                                        color: context.palette.textTitle,
+                                      ),
                                     ),
                                   ),
                                   const SizedBox(width: 8),
@@ -266,29 +253,37 @@ class _SiteSelfCheckDialogState extends State<SiteSelfCheckDialog> {
                                       _nameOf(entry),
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
-                                          fontSize: AppType.label,
-                                          color: context.palette.textMain),
+                                        fontSize: AppType.label,
+                                        color: context.palette.textMain,
+                                      ),
                                     ),
                                   ),
-                                  Text(
-                                    _metricsText(entry),
-                                    style: TextStyle(
+                                  Flexible(
+                                    child: Text(
+                                      _metricsText(entry),
+                                      textAlign: TextAlign.right,
+                                      style: TextStyle(
                                         fontSize: AppType.body,
-                                        color: context.palette.textSub),
+                                        color: context.palette.textSub,
+                                      ),
+                                    ),
                                   ),
                                 ],
                               ),
                               if (entry.error.isNotEmpty)
                                 Padding(
-                                  padding:
-                                      const EdgeInsets.only(top: 4, left: 2),
+                                  padding: const EdgeInsets.only(
+                                    top: 4,
+                                    left: 2,
+                                  ),
                                   child: Text(
                                     entry.error,
                                     maxLines: 3,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
-                                        fontSize: AppType.body,
-                                        color: context.palette.danger),
+                                      fontSize: AppType.body,
+                                      color: context.palette.danger,
+                                    ),
                                   ),
                                 ),
                             ],
@@ -296,33 +291,23 @@ class _SiteSelfCheckDialogState extends State<SiteSelfCheckDialog> {
                         },
                       ),
               ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  FocusOutline(
-                    radius: AppRadii.pill,
-                    child: TextButton.icon(
-                      onPressed:
-                          _entries.isEmpty ? null : () => unawaited(_copy()),
-                      icon: const Icon(Icons.copy_all_rounded, size: 16),
-                      label: const Text('复制结果'),
-                    ),
-                  ),
-                  const Spacer(),
-                  FocusOutline(
-                    radius: AppRadii.pill,
-                    child: TextButton(
-                      onPressed: () => Navigator.of(context).pop(),
-                      child: Text('关闭',
-                          style: TextStyle(color: context.palette.textSub)),
-                    ),
-                  ),
-                ],
-              ),
             ],
           ),
         ),
+        actions: [
+          CurtainButton(
+            label: '复制结果',
+            icon: Icons.copy_all_rounded,
+            variant: CurtainButtonVariant.text,
+            onPressed: _entries.isEmpty ? null : () => unawaited(_copy()),
+          ),
+          CurtainButton(
+            label: '关闭',
+            variant: CurtainButtonVariant.secondary,
+            onPressed: () => Navigator.of(context).pop(),
+          ),
+        ],
       ),
-    ));
+    );
   }
 }

@@ -6,96 +6,117 @@ import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
 import '../widgets/app_message.dart';
 import '../dialogs/app_dialog.dart';
+import '../components/curtain_button.dart';
+import 'settings_dialog.dart';
 
 /// 关于页「错误日志」查看器（应用内弹窗；只含本次打开期间的记录，关闭软件即清空）。
-Future<void> showErrorLogDialog(BuildContext context, ErrorLog log) => showAppDialog<void>(
+Future<void> showErrorLogDialog(BuildContext context, ErrorLog log) =>
+    showAppDialog<void>(
       context: context,
       builder: (ctx) => _ErrorLogDialog(log: log),
     );
+
+Future<void> confirmClearErrorLog(BuildContext context, ErrorLog log) async {
+  if (!await confirmSettingsAction(
+    context,
+    title: '清除错误日志？',
+    message: '将清除本次运行的所有错误记录，无法恢复。',
+    confirmLabel: '确认清除',
+  )) {
+    return;
+  }
+  if (!context.mounted) return;
+  log.clear();
+  showAppMessage('错误日志已清除', type: AppMessageType.success);
+}
 
 class _ErrorLogDialog extends StatelessWidget {
   const _ErrorLogDialog({required this.log});
   final ErrorLog log;
 
   @override
-  Widget build(BuildContext context) {
-    final palette = context.palette;
-    return Dialog(
-      backgroundColor: palette.card,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadii.md)),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 760, maxHeight: 560),
-        child: ListenableBuilder(
-          listenable: log,
-          builder: (context, _) {
-            final entries = log.entries.reversed.toList(); // 新的在上
-            return Column(
-              key: const ValueKey('error-log-dialog'),
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 16, 12, 8),
-                  child: Row(
-                    children: [
-                      Text('错误日志',
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: log,
+    builder: (context, _) {
+      final entries = log.entries.reversed.toList();
+      final palette = context.palette;
+      return SettingsDialog(
+        key: const ValueKey('error-log-dialog'),
+        title: '错误日志',
+        width: 720,
+        scrollable: false,
+        content: SizedBox(
+          height: entries.isEmpty
+              ? 128
+              : (MediaQuery.sizeOf(context).height * .5).clamp(150.0, 360.0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                entries.isEmpty
+                    ? '本次运行暂无错误'
+                    : '本次运行 ${entries.length} 条（关闭软件后清空）',
+                style: TextStyle(fontSize: AppType.body, color: palette.t2),
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              Expanded(
+                child: entries.isEmpty
+                    ? Center(
+                        child: Text(
+                          '没有错误，一切正常',
                           style: TextStyle(
-                              fontSize: AppType.heading, fontWeight: FontWeight.bold, color: palette.textTitle)),
-                      const SizedBox(width: 10),
-                      Text(entries.isEmpty ? '本次运行暂无错误' : '本次运行 ${entries.length} 条（关闭软件后清空）',
-                          style: TextStyle(fontSize: AppType.body, color: palette.textSub)),
-                      const Spacer(),
-                      TextButton.icon(
-                        key: const ValueKey('error-log-copy'),
-                        onPressed: entries.isEmpty
-                            ? null
-                            : () async {
-                                await Clipboard.setData(ClipboardData(text: log.text));
-                                showAppMessage('已复制错误日志', type: AppMessageType.success);
-                              },
-                        icon: const Icon(Icons.copy_rounded, size: 16),
-                        label: const Text('复制全部'),
-                      ),
-                      TextButton.icon(
-                        key: const ValueKey('error-log-clear'),
-                        onPressed: entries.isEmpty ? null : log.clear,
-                        icon: const Icon(Icons.delete_outline_rounded, size: 16),
-                        label: const Text('清除'),
-                      ),
-                      IconButton(
-                        tooltip: '关闭',
-                        icon: Icon(Icons.close_rounded, color: palette.textSub),
-                        onPressed: () => Navigator.of(context).pop(),
-                      ),
-                    ],
-                  ),
-                ),
-                Divider(height: 1, color: palette.divider),
-                Flexible(
-                  child: entries.isEmpty
-                      ? Padding(
-                          padding: const EdgeInsets.all(40),
-                          child: Center(
-                            child: Text('没有错误，一切正常',
-                                style: TextStyle(fontSize: AppType.label, color: palette.textSub)),
+                            fontSize: AppType.label,
+                            color: palette.t2,
                           ),
-                        )
-                      : ListView.separated(
-                          padding: const EdgeInsets.symmetric(vertical: 8),
-                          shrinkWrap: true,
-                          itemCount: entries.length,
-                          separatorBuilder: (_, __) =>
-                              Divider(height: 1, indent: 20, endIndent: 20, color: palette.divider),
-                          itemBuilder: (context, i) => _EntryTile(entry: entries[i]),
                         ),
-                ),
-              ],
-            );
-          },
+                      )
+                    : ListView.separated(
+                        primary: false,
+                        itemCount: entries.length,
+                        separatorBuilder: (_, _) =>
+                            Divider(height: 1, color: palette.line),
+                        itemBuilder: (context, i) =>
+                            _EntryTile(entry: entries[i]),
+                      ),
+              ),
+            ],
+          ),
         ),
-      ),
-    );
-  }
+        actions: [
+          CurtainButton(
+            key: const ValueKey('error-log-copy'),
+            label: '复制全部',
+            icon: Icons.copy_rounded,
+            variant: CurtainButtonVariant.text,
+            onPressed: entries.isEmpty
+                ? null
+                : () async {
+                    await Clipboard.setData(ClipboardData(text: log.text));
+                    showAppMessage('已复制错误日志', type: AppMessageType.success);
+                  },
+          ),
+          CurtainButton(
+            key: const ValueKey('error-log-clear'),
+            label: '清除',
+            icon: Icons.delete_outline_rounded,
+            variant: CurtainButtonVariant.text,
+            onPressed: entries.isEmpty
+                ? null
+                : () => confirmClearErrorLog(context, log),
+          ),
+          Tooltip(
+            message: '关闭',
+            excludeFromSemantics: true,
+            child: CurtainButton(
+              label: '关闭',
+              variant: CurtainButtonVariant.secondary,
+              onPressed: () => Navigator.of(context).pop(),
+            ),
+          ),
+        ],
+      );
+    },
+  );
 }
 
 class _EntryTile extends StatelessWidget {
@@ -108,8 +129,8 @@ class _EntryTile extends StatelessWidget {
     final mono = TextStyle(
       fontSize: AppType.caption,
       color: palette.textSub,
-      fontFamily: 'Consolas',
-      fontFamilyFallback: const ['Courier New', 'monospace'],
+      fontFamily: AppType.monoFamily,
+      fontFamilyFallback: AppType.monoFallback,
       height: 1.45,
     );
     return Padding(
@@ -117,34 +138,60 @@ class _EntryTile extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(children: [
-            Text(entry.timeText,
+          Wrap(
+            spacing: AppSpacing.sm,
+            runSpacing: AppSpacing.xs,
+            children: [
+              Text(
+                entry.timeText,
                 style: TextStyle(
-                    fontSize: AppType.body,
-                    color: palette.textSub,
-                    fontFeatures: const [FontFeature.tabularFigures()])),
-            const SizedBox(width: 10),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-              decoration: BoxDecoration(
-                color: palette.danger.withValues(alpha: 0.14),
-                borderRadius: BorderRadius.circular(AppRadii.xs),
+                  fontSize: AppType.body,
+                  color: palette.textSub,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
               ),
-              child: Text(entry.source, style: TextStyle(fontSize: AppType.caption, color: palette.danger)),
-            ),
-          ]),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                decoration: BoxDecoration(
+                  color: palette.danger.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(AppRadii.xs),
+                ),
+                child: Text(
+                  entry.source,
+                  style: TextStyle(
+                    fontSize: AppType.caption,
+                    color: palette.danger,
+                  ),
+                ),
+              ),
+            ],
+          ),
           const SizedBox(height: 4),
-          SelectableText(entry.message, style: TextStyle(fontSize: AppType.body, color: palette.textMain)),
+          SelectableText(
+            entry.message,
+            style: TextStyle(fontSize: AppType.body, color: palette.textMain),
+          ),
           if (entry.stack != null)
             Theme(
-              data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+              data: Theme.of(
+                context,
+              ).copyWith(dividerColor: Colors.transparent),
               child: ExpansionTile(
                 tilePadding: EdgeInsets.zero,
                 dense: true,
                 visualDensity: VisualDensity.compact,
-                title: Text('堆栈', style: TextStyle(fontSize: AppType.caption, color: palette.textSub)),
+                title: Text(
+                  '堆栈',
+                  style: TextStyle(
+                    fontSize: AppType.caption,
+                    color: palette.textSub,
+                  ),
+                ),
                 children: [
-                  Align(alignment: Alignment.centerLeft, child: SelectableText(entry.stack!, style: mono)),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: SelectableText(entry.stack!, style: mono),
+                  ),
                 ],
               ),
             ),

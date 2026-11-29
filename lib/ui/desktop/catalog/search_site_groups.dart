@@ -10,11 +10,13 @@ class SearchSiteGroup {
 
   /// 该站点在去重后结果中的条目数
   final int count;
+  final String? unavailable;
 
   const SearchSiteGroup({
     required this.key,
     required this.name,
     required this.count,
+    this.unavailable,
   });
 }
 
@@ -42,9 +44,10 @@ String searchSiteGroupName(VodItem item) {
 
 /// 将搜索结果按站点归组：数量降序，数量相同按首次出现顺序。
 ///
-/// 只依据实际条目归组，因此 0 命中 / 失败 / 超时的站点不会出现在结果中。
-/// Dart 的 `List.sort` 不保证稳定排序，这里显式记录首次出现下标参与比较。
-List<SearchSiteGroup> groupSearchResultsBySite(List<VodItem> items) {
+/// 卡片按相关度重排时，用 [firstHitOrder] 保留同数量站点首次命中的顺序。
+List<SearchSiteGroup> groupSearchResultsBySite(List<VodItem> items, {
+  Map<String, int> firstHitOrder = const {},
+}) {
   final builders = <String, _GroupBuilder>{};
   for (var index = 0; index < items.length; index++) {
     final item = items[index];
@@ -54,7 +57,7 @@ List<SearchSiteGroup> groupSearchResultsBySite(List<VodItem> items) {
       builders[key] = _GroupBuilder(
         key: key,
         name: searchSiteGroupName(item),
-        firstIndex: index,
+        firstIndex: firstHitOrder[key] ?? (firstHitOrder.length + index),
       );
     } else {
       existing.count++;

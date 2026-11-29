@@ -9,6 +9,7 @@ import 'live_source.dart';
 ///
 /// 匹配顺序：脚本稳定身份 → 频道 key → 同分组同名的备用地址 → 名称 + 地址 → 名称（优先同分组）。
 /// 返回 `index` 为 0 且 `found` 为 false 时，调用方应起播新配置的第一个频道。
+/// 独立直播源切换可启用 [restartOnStreamChange]，不继续播放旧来源地址。
 typedef LiveReconcileResult = ({
   List<Live> channels,
   int index,
@@ -21,6 +22,7 @@ LiveReconcileResult reconcileLiveAfterConfigSwitch({
   required LiveCatalog catalog,
   required Live? current,
   required String? previousScopeId,
+  bool restartOnStreamChange = false,
 }) {
   final channels = List<Live>.unmodifiable(catalog.channels);
   if (current == null || channels.isEmpty) {
@@ -47,7 +49,7 @@ LiveReconcileResult reconcileLiveAfterConfigSwitch({
     scopeId: null,
     found: index >= 0,
     requiresRestart: next != null &&
-        (current.scriptKey != null || next.scriptKey != null) &&
+        (restartOnStreamChange || current.scriptKey != null || next.scriptKey != null) &&
         (current.url != next.url || !mapEquals(current.headers, next.headers) ||
             current.lines.length != next.lines.length ||
             current.lines.asMap().entries.any((entry) =>

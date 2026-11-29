@@ -1,4 +1,4 @@
-import '../episode_natural_order.dart';
+import '../netdisk_public_share.dart';
 
 /// 影视点播摘要项（用于列表卡片展示与跨站聚合搜索）
 class VodItem {
@@ -24,7 +24,13 @@ class VodItem {
 
   final Map<String, dynamic>? cate;
 
+  /// Public share URLs supplied by this site's original catalog row.
+  final List<String> siteShareUrls;
+
   bool get isFolder => tag == 'folder' || cate != null;
+
+  ({String id, String? siteKey}) get favoriteIdentity =>
+      (id: id, siteKey: siteKey == '' ? null : siteKey);
 
   const VodItem({
     required this.id,
@@ -44,6 +50,7 @@ class VodItem {
     this.siteName,
     this.action,
     this.cate,
+    this.siteShareUrls = const [],
   });
 
   VodItem copyWith({
@@ -64,6 +71,7 @@ class VodItem {
     String? siteName,
     String? action,
     Map<String, dynamic>? cate,
+    List<String>? siteShareUrls,
   }) {
     return VodItem(
       id: id ?? this.id,
@@ -83,6 +91,7 @@ class VodItem {
       siteName: siteName ?? this.siteName,
       action: action ?? this.action,
       cate: cate ?? this.cate,
+      siteShareUrls: siteShareUrls ?? this.siteShareUrls,
     );
   }
 
@@ -118,6 +127,7 @@ class VodItem {
       cate: json['cate'] is Map
           ? Map<String, dynamic>.unmodifiable(json['cate'] as Map)
           : null,
+      siteShareUrls: netdiskShareUrlsFromSiteFields(json),
     );
   }
 
@@ -144,6 +154,7 @@ class VodItem {
     if (siteName != null) 'site_name': siteName,
     if (action != null) 'action': action,
     if (cate != null) 'cate': cate,
+    if (siteShareUrls.isNotEmpty) 'vod_share_urls': siteShareUrls,
   };
 }
 
@@ -161,11 +172,16 @@ class VodEpisode {
 /// 播放来源专线（如：腾讯视频、爱奇艺）
 class PlayFrom {
   final String name;
+  /// 站源返回顺序；选集和播放都以此列表的下标为准。
   final List<VodEpisode> episodes;
+
+  /// The share extractor already examined the playlist before it was split.
+  final bool originalPlaylistScanned;
 
   const PlayFrom({
     required this.name,
     required this.episodes,
+    this.originalPlaylistScanned = false,
   });
 }
 
@@ -174,15 +190,24 @@ class VodDetail {
   final VodItem item;
   final List<PlayFrom> sources;
 
+  /// 原站片卡回落；不能改写详情接口实际返回的 [item] 海报。
+  final String? siteCardPic;
+
+  /// Additional public share evidence from the detail or the original card.
+  final List<String> siteShareTexts;
+
   const VodDetail({
     required this.item,
     required this.sources,
+    this.siteCardPic,
+    this.siteShareTexts = const [],
   });
 
   /// 部分站源的详情只返回选集；同站同片的列表资料才能补入详情。
   VodDetail withCardFallbacks(VodItem card) {
     if (item.id.isEmpty || item.id != card.id ||
-        (item.siteKey != null && card.siteKey != null && item.siteKey != card.siteKey)) {
+        (!((item.siteKey?.isEmpty ?? true) || (card.siteKey?.isEmpty ?? true)) &&
+            item.siteKey != card.siteKey)) {
       return this;
     }
     String? missing(String? detail, String? fallback) =>
@@ -192,11 +217,23 @@ class VodDetail {
         name: missing(item.name, card.name),
         year: missing(item.year, card.year),
         typeName: missing(item.typeName, card.typeName),
+        actor: missing(item.actor, card.actor),
+        director: missing(item.director, card.director),
         doubanId: VodItem.validDoubanId(item.doubanId) ??
             VodItem.validDoubanId(card.doubanId),
         remarks: missing(item.remarks, card.remarks),
+        // CMS JSON can omit the origin present on the clicked card.
+        siteKey: missing(item.siteKey, card.siteKey),
+        siteName: missing(item.siteName, card.siteName),
       ),
       sources: sources,
+      siteCardPic: card.pic.trim().isEmpty ? siteCardPic : card.pic,
+      siteShareTexts: List.unmodifiable([
+        ...siteShareTexts,
+        ...card.siteShareUrls,
+        for (final link in extractNetdiskShareLinksFromValue([card.content, card.remarks]))
+          link.url,
+      ]),
     );
   }
 
@@ -234,12 +271,10 @@ class VodDetail {
         }
 
         if (episodes.isNotEmpty) {
-          final lineName = sourceName.isNotEmpty ? sourceName : '默认线路';
-          // 源顺序确实乱（网盘按文件名 / 体积列出）时按集号整理，见 episode_natural_order.dart
           sources.add(PlayFrom(
-            name: lineName,
-            episodes: naturalEpisodeList(episodes,
-                nameOf: (e) => e.name, title: item.name, siteKey: item.siteKey, lineName: lineName),
+            name: sourceName.isNotEmpty ? sourceName : '默认线路',
+            originalPlaylistScanned: true,
+            episodes: episodes,
           ));
         }
       }
@@ -293,6 +328,11 @@ class VodDetail {
     final sources = <PlayFrom>[];
     // 提取 <dd flag="线路名"><![CDATA[第01集$url#第02集$url]]></dd>
     final ddMatches = RegExp(r'<dd\s+flag="([^"]*)">(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/dd>', caseSensitive: false).allMatches(vContent);
+    final shareTexts = netdiskShareUrlsFromSiteFields({
+      'vod_id': id,
+      for (final field in netdiskShareFields) field: extractTag(vContent, field),
+      'play_urls': [for (final dm in ddMatches) dm.group(2)],
+    });
     for (final dm in ddMatches) {
       final flag = dm.group(1)?.trim() ?? '默认线路';
       final urlsStr = dm.group(2)?.trim() ?? '';
@@ -313,11 +353,10 @@ class VodDetail {
         }
       }
       if (episodes.isNotEmpty) {
-        final lineName = flag.isNotEmpty ? flag : '默认线路';
         sources.add(PlayFrom(
-          name: lineName,
-          episodes: naturalEpisodeList(episodes,
-              nameOf: (e) => e.name, title: name, siteKey: siteKey, lineName: lineName),
+          name: flag.isNotEmpty ? flag : '默认线路',
+          originalPlaylistScanned: true,
+          episodes: episodes,
         ));
       }
     }
@@ -325,6 +364,7 @@ class VodDetail {
     return VodDetail(
       item: item,
       sources: sources,
+      siteShareTexts: shareTexts,
     );
   }
 }

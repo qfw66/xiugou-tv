@@ -13,6 +13,7 @@ import '../widgets/focus_ring.dart';
 /// - 底部内嵌设置中心入口；
 /// - 全量支持键盘/无障碍焦点环（FocusRing）。
 class DesktopSidebar extends StatelessWidget {
+  final VoidCallback onHomeTap;
   final VoidCallback onHistoryTap;
   final VoidCallback onLiveTap;
   final VoidCallback onPushTap;
@@ -22,6 +23,7 @@ class DesktopSidebar extends StatelessWidget {
 
   const DesktopSidebar({
     super.key,
+    required this.onHomeTap,
     required this.onHistoryTap,
     required this.onLiveTap,
     required this.onPushTap,
@@ -63,10 +65,7 @@ class DesktopSidebar extends StatelessWidget {
                     ],
                   ),
                   clipBehavior: Clip.antiAlias,
-                  child: Image.asset(
-                    appIconAsset,
-                    fit: BoxFit.cover,
-                  ),
+                  child: Image.asset(appIconAsset, fit: BoxFit.cover),
                 ),
                 const SizedBox(height: 6),
                 Text(
@@ -92,39 +91,52 @@ class DesktopSidebar extends StatelessWidget {
           ),
           const SizedBox(height: 12),
 
-          // 核心导航项列表
-          _SidebarNavItem(
-            icon: Icons.history_rounded,
-            label: '历史',
-            tooltip: '播放历史 (断点续播)',
-            onTap: onHistoryTap,
+          Expanded(
+            child: SingleChildScrollView(
+              child: Column(
+                children: [
+                  _SidebarNavItem(
+                    icon: Icons.home_rounded,
+                    label: '首页',
+                    tooltip: '返回首页',
+                    onTap: onHomeTap,
+                  ),
+                  const SizedBox(height: 8),
+                  _SidebarNavItem(
+                    icon: Icons.history_rounded,
+                    label: '历史',
+                    tooltip: '播放历史 (断点续播)',
+                    onTap: onHistoryTap,
+                  ),
+                  const SizedBox(height: 8),
+
+                  _SidebarNavItem(
+                    icon: Icons.live_tv_rounded,
+                    label: '直播',
+                    tooltip: '电视直播 (频道选台)',
+                    onTap: onLiveTap,
+                  ),
+                  const SizedBox(height: 8),
+
+                  _SidebarNavItem(
+                    icon: Icons.send_rounded,
+                    label: '推送',
+                    tooltip: '直链推送与 WebDAV',
+                    onTap: onPushTap,
+                  ),
+                  const SizedBox(height: 8),
+
+                  _SidebarNavItem(
+                    icon: Icons.star_rounded,
+                    label: '收藏',
+                    tooltip: '我的收藏',
+                    onTap: onFavoritesTap,
+                  ),
+                ],
+              ),
+            ),
           ),
           const SizedBox(height: 8),
-
-          _SidebarNavItem(
-            icon: Icons.live_tv_rounded,
-            label: '直播',
-            tooltip: '电视直播 (频道选台)',
-            onTap: onLiveTap,
-          ),
-          const SizedBox(height: 8),
-
-          _SidebarNavItem(
-            icon: Icons.send_rounded,
-            label: '推送',
-            tooltip: '直链推送与 WebDAV',
-            onTap: onPushTap,
-          ),
-          const SizedBox(height: 8),
-
-          _SidebarNavItem(
-            icon: Icons.star_rounded,
-            label: '收藏',
-            tooltip: '我的收藏',
-            onTap: onFavoritesTap,
-          ),
-
-          const Spacer(),
 
           // 底部：设置中心紧凑入口
           FocusRing(
@@ -132,8 +144,9 @@ class DesktopSidebar extends StatelessWidget {
             semanticLabel: '设置中心',
             borderRadius: const BorderRadius.all(Radius.circular(AppRadii.sm)),
             child: Tooltip(
-                message: '设置中心',
-                child: _SidebarSettingsButton(onTap: onSettingsTap)),
+              message: '设置中心',
+              child: _SidebarSettingsButton(onTap: onSettingsTap),
+            ),
           ),
         ],
       ),

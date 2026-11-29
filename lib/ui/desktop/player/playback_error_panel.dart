@@ -5,23 +5,12 @@ import '../../../core/player/playback_diagnostics.dart';
 import '../../../core/player/playback_error_text.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
+import '../../theme/app_theme.dart';
 import '../widgets/app_message.dart';
 import '../widgets/focus_ring.dart';
 import 'playback_source_nav.dart';
-import 'player_source_switch_actions.dart';
 
-/// 播放失败面板（④ 直播播放报错诊断闭环）。
-///
-/// 默认只显示友好文案与两个动作；「详情」渐进披露原始错误 / 脱敏地址 /
-/// 请求头概览 / 引擎日志（最近 40 条），「复制诊断」把脱敏后的诊断文本
-/// 写入剪贴板并给出反馈。
-///
-/// skill 命中（ui-ux-pro-max，`--domain ux`）：
-/// - Error Messages：错误需被宣告（本面板挂 `liveRegion`）；
-/// - Error Recovery：错误必须给恢复路径（文案 + 复制诊断提供可行动的下一步）；
-/// - progressive disclosure：复杂信息渐进披露，不一次压给用户。
-/// Flutter 栈检索无对口条目（仅命中通用布局规则），实现沿用本仓令牌与
-/// FocusOutline 约定。
+/// 播放失败时的恢复动作与可展开的脱敏诊断。
 class PlaybackErrorPanel extends StatefulWidget {
   final String? rawError;
   final MediaPlaySpec? spec;
@@ -30,6 +19,10 @@ class PlaybackErrorPanel extends StatefulWidget {
   final PlayerExternalNav? externalNav;
   final VoidCallback? onOpenChannelList;
   final VoidCallback? onOpenEpisodeList;
+  final VoidCallback? onOpenLineList;
+  final VoidCallback? onRetry;
+  final VoidCallback? onCancel;
+  final bool retryBusy;
 
   const PlaybackErrorPanel({
     super.key,
@@ -40,6 +33,10 @@ class PlaybackErrorPanel extends StatefulWidget {
     this.externalNav,
     this.onOpenChannelList,
     this.onOpenEpisodeList,
+    this.onOpenLineList,
+    this.onRetry,
+    this.onCancel,
+    this.retryBusy = false,
   });
 
   @override
@@ -73,105 +70,191 @@ class _PlaybackErrorPanelState extends State<PlaybackErrorPanel> {
 
   @override
   Widget build(BuildContext context) {
+    return Theme(
+      data: _errorTheme,
+      child: Builder(builder: _buildPanel),
+    );
+  }
+
+  static final _errorTheme = buildAppTheme(
+    brightness: Brightness.dark,
+    palette: AppPalette.dark,
+  );
+
+  Widget _buildPanel(BuildContext context) {
     final palette = context.palette;
     final externalNav = _hasExternalPlayer ? widget.externalNav : null;
     final externalStatus = externalNav?.statusText?.trim();
+    final sourceNav = widget.sourceSwitchNav;
     return Semantics(
       container: true,
       liveRegion: true,
       child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
         child: Container(
-        width: 480,
-        padding: const EdgeInsets.symmetric(
-            horizontal: AppSpacing.lg, vertical: AppSpacing.md),
-        decoration: BoxDecoration(
-          color: palette.playerChrome,
-          borderRadius: BorderRadius.circular(AppRadii.sm),
-          border: Border.all(color: palette.danger.withValues(alpha: 0.5)),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Icon(Icons.error_outline_rounded,
-                    size: 20, color: palette.danger),
-                const SizedBox(width: AppSpacing.sm),
-                Expanded(
-                  child: Text(
-                    friendlyPlaybackError(widget.rawError),
-                    style: TextStyle(
-                        color: palette.playerText, fontSize: AppType.label),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: AppSpacing.sm),
-            Wrap(
-              spacing: AppSpacing.sm,
-              runSpacing: AppSpacing.xs,
-              children: [
-                if (widget.onOpenEpisodeList != null)
-                  _PanelTextButton(
-                    icon: Icons.video_library_rounded,
-                    label: '选线路与选集',
-                    onPressed: widget.onOpenEpisodeList!,
-                  ),
-                if (externalNav != null)
-                  _PanelTextButton(
-                    key: const ValueKey('playback-error-external'),
-                    icon: Icons.open_in_new_rounded,
-                    label: externalNav.busy ? '正在打开外部播放器…' : '外部播放器',
-                    busy: externalNav.busy,
-                    onPressed: externalNav.enabled && !externalNav.busy
-                        ? _launchExternalPlayer
-                        : null,
-                  ),
-                if (widget.onOpenChannelList != null)
-                  _PanelTextButton(
-                    key: const ValueKey('playback-error-channels'),
-                    icon: Icons.playlist_play_rounded,
-                    label: '选台',
-                    onPressed: widget.onOpenChannelList!,
-                  ),
-                _PanelTextButton(
-                  icon: _expanded
-                      ? Icons.expand_less_rounded
-                      : Icons.expand_more_rounded,
-                  label: '详情',
-                  onPressed: _toggleExpanded,
-                ),
-                _PanelTextButton(
-                  icon: Icons.copy_rounded,
-                  label: '复制诊断',
-                  onPressed: _copyDiagnostics,
-                ),
-              ],
-            ),
-            if (externalStatus != null && externalStatus.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: AppSpacing.xs),
-                child: Text(
-                  externalStatus,
-                  style: TextStyle(
-                    color: palette.playerText.withValues(alpha: 0.7),
-                    fontSize: AppType.caption,
-                  ),
+          key: const ValueKey('playback-error-surface'),
+          width: 496,
+          padding: const EdgeInsets.all(AppSpacing.xl),
+          decoration: BoxDecoration(
+            color: AppOverlay.panel,
+            borderRadius: BorderRadius.circular(AppRadii.lg),
+            border: Border.all(color: palette.lineStrong),
+            boxShadow: AppShadows.level3(Brightness.dark),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              SizedBox.square(
+                dimension: 30,
+                child: Icon(Icons.error_outline_rounded, size: 24, color: palette.danger),
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              Text(
+                friendlyPlaybackError(widget.rawError),
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: palette.t1,
+                  fontSize: AppType.heading,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
-            if (widget.sourceSwitchNav != null)
-              PlayerSourceSwitchActions(nav: widget.sourceSwitchNav!, onPlayerChrome: true),
-            AnimatedSize(
-              duration: AppMotion.enter,
-              curve: AppMotion.ease,
-              alignment: Alignment.topCenter,
-              child:
-                  _expanded ? _buildDetails(context) : const SizedBox.shrink(),
-            ),
-          ],
-        ),
+              if (widget.rawError?.trim().isNotEmpty == true)
+                Padding(
+                  padding: const EdgeInsets.only(top: AppSpacing.sm),
+                  child: Text(
+                    _rawErrorText(),
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: palette.t2,
+                      fontSize: AppType.label,
+                    ),
+                  ),
+                ),
+              const SizedBox(height: 20),
+              Wrap(
+                alignment: WrapAlignment.center,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: AppSpacing.sm,
+                runSpacing: AppSpacing.sm,
+                children: [
+                  if (widget.onRetry != null)
+                    FilledButton.icon(
+                      key: const ValueKey('playback-error-retry'),
+                      onPressed: widget.retryBusy ? null : widget.onRetry,
+                      icon: widget.retryBusy
+                          ? const SizedBox.square(
+                              dimension: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.refresh_rounded, size: 14),
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                        minimumSize: const Size(0, 36),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        visualDensity: VisualDensity.standard,
+                        textStyle: const TextStyle(fontSize: AppType.label, fontWeight: FontWeight.w600),
+                      ),
+                      label: const Text('重试'),
+                    ),
+                  if (widget.onOpenLineList != null)
+                    _PanelTextButton(
+                      label: '换线路',
+                      onPressed: widget.onOpenLineList,
+                    ),
+                  if (widget.onOpenEpisodeList != null)
+                    _PanelTextButton(
+                      label: '选线路与选集',
+                      onPressed: widget.onOpenEpisodeList!,
+                    ),
+                  if (sourceNav != null) ...[
+                    _PanelTextButton(
+                      key: const ValueKey('player-source-search'),
+                      label: sourceNav.busy ? '正在查找…' : '换源继续播放',
+                      busy: sourceNav.busy,
+                      onPressed: sourceNav.enabled && !sourceNav.busy ? sourceNav.onSearch : null,
+                    ),
+                    if (sourceNav.busy && sourceNav.onCancel != null)
+                      _PanelTextButton(
+                        key: const ValueKey('player-source-cancel'),
+                        icon: Icons.close_rounded,
+                        label: '取消查找',
+                        onPressed: sourceNav.onCancel,
+                      ),
+                  ],
+                  if (externalNav != null)
+                    _PanelTextButton(
+                      key: const ValueKey('playback-error-external'),
+                      label: externalNav.busy ? '正在打开外部播放器…' : '外部播放器',
+                      busy: externalNav.busy,
+                      onPressed: externalNav.enabled && !externalNav.busy
+                          ? _launchExternalPlayer
+                          : null,
+                    ),
+                  if (widget.onOpenChannelList != null)
+                    _PanelTextButton(
+                      key: const ValueKey('playback-error-channels'),
+                      icon: Icons.playlist_play_rounded,
+                      label: '选台',
+                      onPressed: widget.onOpenChannelList!,
+                    ),
+                ],
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: AppSpacing.sm,
+                children: [
+                  _PanelTextButton(
+                    secondary: false,
+                    icon: _expanded
+                        ? Icons.expand_less_rounded
+                        : Icons.expand_more_rounded,
+                    label: '详情',
+                    onPressed: _toggleExpanded,
+                  ),
+                  _PanelTextButton(
+                    secondary: false,
+                    icon: Icons.copy_rounded,
+                    label: '复制诊断信息',
+                    onPressed: _copyDiagnostics,
+                  ),
+                  if (widget.onCancel != null)
+                    TextButton(
+                      onPressed: widget.onCancel,
+                      child: const Text('返回'),
+                    ),
+                ],
+              ),
+              if (externalStatus != null && externalStatus.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: AppSpacing.xs),
+                  child: Text(
+                    externalStatus,
+                    style: TextStyle(
+                      color: palette.playerText.withValues(alpha: 0.7),
+                      fontSize: AppType.caption,
+                    ),
+                  ),
+                ),
+              if (sourceNav?.statusText?.trim().isNotEmpty == true)
+                Padding(
+                  padding: const EdgeInsets.only(top: AppSpacing.sm),
+                  child: Text(sourceNav!.statusText!, textAlign: TextAlign.center,
+                    style: TextStyle(color: palette.t2, fontSize: AppType.caption)),
+                ),
+              AnimatedSize(
+                duration: AppMotion.durationOf(context, AppMotion.enter),
+                curve: AppMotion.ease,
+                alignment: Alignment.topCenter,
+                child: _expanded
+                    ? _buildDetails(context)
+                    : const SizedBox.shrink(),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -207,14 +290,21 @@ class _PlaybackErrorPanelState extends State<PlaybackErrorPanel> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               _DetailRow(
-                  label: '原始错误', value: _rawErrorText(), palette: palette),
+                label: '原始错误',
+                value: _rawErrorText(),
+                palette: palette,
+              ),
               _DetailRow(
-                  label: '地址', value: maskedUrl ?? '(无)', palette: palette),
+                label: '地址',
+                value: maskedUrl ?? '(无)',
+                palette: palette,
+              ),
               _DetailRow(label: '请求头', value: headerText, palette: palette),
               _DetailRow(
-                  label: '引擎日志（最近 ${logs.length} 条）',
-                  value: logText,
-                  palette: palette),
+                label: '引擎日志（最近 ${logs.length} 条）',
+                value: logText,
+                palette: palette,
+              ),
             ],
           ),
         ),
@@ -241,8 +331,11 @@ class _DetailRow extends StatelessWidget {
   final String value;
   final AppPalette palette;
 
-  const _DetailRow(
-      {required this.label, required this.value, required this.palette});
+  const _DetailRow({
+    required this.label,
+    required this.value,
+    required this.palette,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -283,17 +376,19 @@ class _DetailRow extends StatelessWidget {
 
 /// 面板内小按钮：与播放器设置面板同款紧凑样式 + 叠画焦点描边（focus-states）。
 class _PanelTextButton extends StatelessWidget {
-  final IconData icon;
+  final IconData? icon;
   final String label;
   final VoidCallback? onPressed;
   final bool busy;
+  final bool secondary;
 
   const _PanelTextButton({
     super.key,
-    required this.icon,
+    this.icon,
     required this.label,
     required this.onPressed,
     this.busy = false,
+    this.secondary = true,
   });
 
   @override
@@ -304,13 +399,15 @@ class _PanelTextButton extends StatelessWidget {
       child: TextButton(
         onPressed: onPressed,
         style: TextButton.styleFrom(
-          foregroundColor: palette.playerText.withValues(alpha: 0.85),
-          disabledForegroundColor: palette.playerText.withValues(alpha: 0.45),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-          minimumSize: Size.zero,
+          foregroundColor: secondary ? palette.t1 : palette.ink,
+          disabledForegroundColor: palette.t3,
+          backgroundColor: secondary ? AppOverlay.fill : Colors.transparent,
+          side: secondary ? const BorderSide(color: AppOverlay.line) : BorderSide.none,
+          padding: EdgeInsets.symmetric(horizontal: secondary ? 16 : 12, vertical: 4),
+          minimumSize: Size(0, secondary ? 36 : 28),
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          visualDensity: VisualDensity.compact,
-          overlayColor: palette.playerText.withValues(alpha: 0.12),
+          visualDensity: VisualDensity.standard,
+          overlayColor: AppOverlay.fillHover,
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -323,10 +420,10 @@ class _PanelTextButton extends StatelessWidget {
                   color: palette.playerText.withValues(alpha: 0.7),
                 ),
               )
-            else
-              Icon(icon, size: 16),
-            const SizedBox(width: AppSpacing.xs),
-            Text(label, style: const TextStyle(fontSize: AppType.body)),
+            else if (icon case final symbol?)
+              Icon(symbol, size: secondary ? 16 : 12),
+            if (busy || icon != null) const SizedBox(width: AppSpacing.xs),
+            Flexible(child: Text(label, style: TextStyle(fontSize: secondary ? AppType.label : AppType.caption))),
           ],
         ),
       ),

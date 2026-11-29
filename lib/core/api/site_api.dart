@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 
 import '../player/models/player_state.dart';
 import 'parse_engine.dart';
+import 'playback_parser_failure.dart';
+import 'playback_resolution.dart';
 import 'search_cancel_token.dart';
 import '../companion/companion_process_manager.dart';
 import '../diagnostics/error_log.dart';
@@ -143,10 +145,15 @@ class SiteApi {
       }
     }
     if (run != _prewarmRun) return;
-    // 只有「伴随服务起不来」才提示失败；加载超时/慢一律保持静默，交给按需加载。
-    prewarm.value = (startFailed && !anyOk)
+    // 只有当前仍未就绪的启动失败才提示；插件加载失败仍交给按需加载。
+    prewarm.value = (startFailed && !anyOk && !companionManager.isRunning)
         ? const PrewarmStatus.failed('站点服务启动失败，可稍后重试')
         : PrewarmStatus.idle;
+  }
+
+  void _clearPrewarmFailure() {
+    // 服务就绪只撤销启动失败，不结束仍在进行的插件预热。
+    if (prewarm.value.failed) prewarm.value = PrewarmStatus.idle;
   }
 
   /// 确保在访问 Type 3 (Spider) 站源时，伴随服务自动按需拉起就绪
@@ -154,12 +161,16 @@ class SiteApi {
     if (!site.usesCompanion) return false;
     // reset 会取消 Java 中所有在途请求，新配置的预热和首页都要等旧资源释放。
     await _waitForSpiderReset();
-    if (companionManager.isRunning) return true;
+    if (companionManager.isRunning) {
+      _clearPrewarmFailure();
+      return true;
+    }
 
     // 尝试按需自动启动 Java 伴随微服务
     try {
       final started = await companionManager.start();
       if (started && companionManager.isRunning) {
+        _clearPrewarmFailure();
         // 新进程默认关闭自检：按当前设置补一次下发，失败不影响主流程。
         unawaited(companionSpiderApi.configureSelfCheck(selfCheckEnabled?.call() ?? false));
         return true;
@@ -334,28 +345,38 @@ class SiteApi {
     required ParseEngine parseEngine,
     List<Parse> parses = const [],
     String? preferredQualityName,
+    PlaybackResolveRequest? request,
   }) async {
+    request?.check();
     if (site == null || (site.type != 4 && !site.usesCompanion)) {
       final prefix = site?.playUrl?.trim() ?? '';
       if (prefix.startsWith('json:')) {
-        final resolved = await parseEngine.parseSiteJson(prefix, id, requestHeaders: site?.header);
+        final resolved = await parseEngine.parseSiteJson(prefix, id,
+            requestHeaders: site?.header, cancelToken: request?.dioCancelToken);
         return MediaPlaySpec(
           url: resolved.url,
           headers: _mergePlaybackHeaders([site?.header, resolved.headers]),
         );
       }
-      final resolved = await parseEngine.parse(id, flag: flag, parses: parses);
+      final resolved = await parseEngine.parse(id,
+          flag: flag, parses: parses, cancelToken: request?.dioCancelToken);
       return MediaPlaySpec(url: resolved.url, headers: resolved.headers ?? site?.header);
     }
     final SpiderPlayResult result;
     if (site.type == 4) {
-      result = await cmsApi.fetchPlayResult(site, flag: flag, id: id);
+      result = await cmsApi.fetchPlayResult(site,
+          flag: flag, id: id, cancelToken: request?.dioCancelToken);
     } else {
-      if (!await _ensureCompanionReady(site)) {
-        throw const FormatException('Companion 服务不可用');
-      }
-      result = await companionSpiderApi.fetchPlayResult(site, flag: flag, id: id);
+      if (request?.background == true) await _waitForSpiderReset();
+      final ready = request?.background == true
+          ? companionManager.isRunning
+          : await _ensureCompanionReady(site);
+      request?.check();
+      if (!ready) throw const FormatException('Companion 服务不可用');
+      result = await companionSpiderApi.fetchPlayResult(site,
+          flag: flag, id: id, request: request);
     }
+    request?.check();
     final hasQualities = result.qualities.length > 1;
     final sourceQualities = hasQualities
         ? result.qualities
@@ -381,6 +402,7 @@ class SiteApi {
       parseEngine: parseEngine,
       parses: parses,
       siteKey: site.key,
+      request: request,
     );
     qualities[index] = selected;
     return MediaPlaySpec(
@@ -404,6 +426,7 @@ class SiteApi {
     required String flag,
     required ParseEngine parseEngine,
     List<Parse> parses = const [],
+    PlaybackResolveRequest? request,
   }) async {
     RangeError.checkValidIndex(index, spec.qualities, 'index');
     final selected = await _resolveSpiderQuality(
@@ -411,6 +434,7 @@ class SiteApi {
       flag: flag,
       parseEngine: parseEngine,
       parses: parses,
+      request: request,
     );
     final qualities = List<PlaybackQuality>.of(spec.qualities);
     qualities[index] = selected;
@@ -427,10 +451,16 @@ class SiteApi {
     required ParseEngine parseEngine,
     required List<Parse> parses,
     String? siteKey,
+    PlaybackResolveRequest? request,
   }) async {
+    request?.check();
     final resolved = quality.needsParse && !isDirectMediaPath(quality.url)
-        ? await parseEngine.parse(quality.url, flag: flag, parses: parses, requireResolved: true)
+        ? await parseEngine.parse(quality.url,
+            flag: flag, parses: parses, requireResolved: true,
+            requestHeaders: quality.headers, cancelToken: request?.dioCancelToken)
         : MediaPlaySpec(url: quality.url);
+    request?.check();
+    PlaybackParserFailure.checkAddress(resolved.url);
     final uri = Uri.tryParse(resolved.url);
     if (uri == null || !['http', 'https', 'rtmp', 'rtsp', 'file'].contains(uri.scheme) ||
         (uri.scheme != 'file' && uri.host.isEmpty)) {

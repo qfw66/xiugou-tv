@@ -18,7 +18,7 @@ final class FishArrayCloneRepair {
     private static final String SOURCE_SHA256 = "c2b98f1bcd472bc7ff1de50523afae8732c00323fc45e450ec0329037a8dd557";
     private static final String OWNER = "np/protect/\u06df\u06e4\u06e3\u06df\u06e2";
     private static final String DESC = "(ILjava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;";
-    private static final String STAMP = "-fish-arrayclone-v1";
+    private static final String STAMP = "-fish-arrayclone-v3";
 
     private FishArrayCloneRepair() {}
 
@@ -47,7 +47,7 @@ final class FishArrayCloneRepair {
             }
             if (!patched) throw new IllegalStateException("Fish 已验证载荷缺少数组克隆分派器");
             Files.move(pending, converted.toPath(), StandardCopyOption.REPLACE_EXISTING);
-            System.out.println("[Fish/repair] 已补齐真实 byte[].clone 调用");
+            System.out.println("[Fish/repair] 已补齐 byte[] 和 int[] 的数组克隆");
             return true;
         } catch (IOException failure) {
             throw new IllegalStateException("Fish 数组克隆兼容修补失败", failure);
@@ -63,30 +63,128 @@ final class FishArrayCloneRepair {
                 .findFirst().orElseThrow(() -> new IllegalStateException("Fish 数组克隆分派方法缺失"));
         if (!type.name.equals(OWNER) || (method.access & Opcodes.ACC_STATIC) == 0
                 || method.instructions.size() < 100) throw new IllegalStateException("Fish 数组克隆分派结构不符");
-        int switches = 0;
+        LookupSwitchInsnNode dispatch = null;
         for (AbstractInsnNode instruction : method.instructions) {
-            if (instruction instanceof LookupSwitchInsnNode) switches++;
-            if (instruction instanceof MethodInsnNode call && call.owner.equals("[B") && call.name.equals("clone")) {
+            if (instruction instanceof LookupSwitchInsnNode table) {
+                if (dispatch != null) throw new IllegalStateException("Fish 数组克隆分派表不符");
+                dispatch = table;
+            }
+            if (instruction instanceof MethodInsnNode call && call.name.equals("clone")
+                    && (call.owner.equals("[B") || call.owner.equals("[I"))) {
                 throw new IllegalStateException("Fish 数组克隆兼容修补不能重复应用");
             }
         }
-        if (switches != 1) throw new IllegalStateException("Fish 数组克隆分派表不符");
-        // 13599 对应原分派表 [B.clone()Object，其余编号保留原路径。
+        if (dispatch == null) throw new IllegalStateException("Fish 数组克隆分派表不符");
+        verifyCloneBranches(dispatch);
+        // 只分派原表中已核对的两个数组克隆；其余调用保留载荷的处理逻辑。
         InsnList prefix = new InsnList();
-        LabelNode original = new LabelNode();
-        prefix.add(new VarInsnNode(Opcodes.ILOAD, 0));
-        prefix.add(new IntInsnNode(Opcodes.SIPUSH, 13599));
-        prefix.add(new JumpInsnNode(Opcodes.IF_ICMPNE, original));
-        prefix.add(new VarInsnNode(Opcodes.ALOAD, 1));
-        prefix.add(new TypeInsnNode(Opcodes.CHECKCAST, "[B"));
-        prefix.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, "[B", "clone", "()Ljava/lang/Object;", false));
-        prefix.add(new InsnNode(Opcodes.ARETURN));
-        prefix.add(original);
-        prefix.add(new FrameNode(Opcodes.F_SAME, 0, null, 0, null));
+        appendArrayClone(prefix, 13599, "[B");
+        appendArrayClone(prefix, 3076, "[I");
         method.instructions.insert(prefix);
         ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
         type.accept(writer);
         return writer.toByteArray();
+    }
+
+    /** 转换器可重排临时槽位，固定源指纹后仍逐条核对两个反射调用，避免依赖不稳定的整类字节。 */
+    private static void verifyCloneBranches(LookupSwitchInsnNode dispatch) {
+        AbstractInsnNode xor = previous(dispatch);
+        AbstractInsnNode parameter = previous(xor);
+        AbstractInsnNode mask = previous(parameter);
+        if (xor == null || xor.getOpcode() != Opcodes.IXOR
+                || !(parameter instanceof VarInsnNode local) || local.getOpcode() != Opcodes.ILOAD || local.var != 0
+                || integer(mask) != 81041) throw invalidBranch();
+        CloneBranch bytes = cloneBranch(dispatch, 13599, "[B");
+        CloneBranch ints = cloneBranch(dispatch, 3076, "[I");
+        if (!bytes.owner.equals(ints.owner) || !bytes.name.equals(ints.name)
+                || bytes.local != ints.local || bytes.join != ints.join) throw invalidBranch();
+    }
+
+    private record CloneBranch(String owner, String name, int local, LabelNode join) {}
+
+    private static CloneBranch cloneBranch(LookupSwitchInsnNode dispatch, int operation, String arrayType) {
+        int index = dispatch.keys.indexOf(operation ^ 81041);
+        if (index < 0) throw invalidBranch();
+        Cursor cursor = new Cursor(dispatch.labels.get(index));
+        cursor.string(arrayType);
+        cursor.string("clone");
+        cursor.string("java.lang.Object");
+        cursor.number(0);
+        cursor.type(Opcodes.ANEWARRAY, "java/lang/String");
+        AbstractInsnNode invoke = cursor.next();
+        if (!(invoke instanceof MethodInsnNode call) || call.getOpcode() != Opcodes.INVOKESTATIC
+                || !call.owner.startsWith("np/protect/") || call.itf
+                || !call.desc.equals("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;)Ljava/lang/Object;")) {
+            throw invalidBranch();
+        }
+        AbstractInsnNode stored = cursor.next();
+        AbstractInsnNode jump = cursor.next();
+        if (!(stored instanceof VarInsnNode local) || local.getOpcode() != Opcodes.ASTORE
+                || !(jump instanceof JumpInsnNode go) || go.getOpcode() != Opcodes.GOTO) throw invalidBranch();
+        return new CloneBranch(call.owner, call.name, local.var, go.label);
+    }
+
+    private static final class Cursor {
+        private AbstractInsnNode instruction;
+        Cursor(AbstractInsnNode instruction) { this.instruction = instruction; }
+        AbstractInsnNode next() {
+            do {
+                instruction = instruction == null ? null : instruction.getNext();
+            } while (instruction != null && instruction.getOpcode() < 0);
+            if (instruction == null) throw invalidBranch();
+            return instruction;
+        }
+        void opcode(int opcode) { if (next().getOpcode() != opcode) throw invalidBranch(); }
+        void number(int value) { if (integer(next()) != value) throw invalidBranch(); }
+        void type(int opcode, String name) {
+            if (!(next() instanceof TypeInsnNode type) || type.getOpcode() != opcode || !name.equals(type.desc)) throw invalidBranch();
+        }
+        void string(String expected) {
+            type(Opcodes.NEW, "java/lang/String");
+            opcode(Opcodes.DUP);
+            number(expected.length());
+            if (!(next() instanceof IntInsnNode array) || array.getOpcode() != Opcodes.NEWARRAY || array.operand != Opcodes.T_BYTE) throw invalidBranch();
+            for (int i = 0; i < expected.length(); i++) {
+                opcode(Opcodes.DUP);
+                number(i);
+                number(expected.charAt(i));
+                AbstractInsnNode store = next();
+                if (store.getOpcode() == Opcodes.I2B) store = next();
+                if (store.getOpcode() != Opcodes.BASTORE) throw invalidBranch();
+            }
+            if (!(next() instanceof MethodInsnNode ctor) || ctor.getOpcode() != Opcodes.INVOKESPECIAL
+                    || !ctor.owner.equals("java/lang/String") || !ctor.name.equals("<init>") || !ctor.desc.equals("([B)V")) throw invalidBranch();
+        }
+    }
+
+    private static AbstractInsnNode previous(AbstractInsnNode instruction) {
+        if (instruction == null) return null;
+        do { instruction = instruction.getPrevious(); } while (instruction != null && instruction.getOpcode() < 0);
+        return instruction;
+    }
+
+    private static int integer(AbstractInsnNode instruction) {
+        if (instruction instanceof IntInsnNode number && (number.getOpcode() == Opcodes.BIPUSH || number.getOpcode() == Opcodes.SIPUSH)) return number.operand;
+        if (instruction instanceof LdcInsnNode constant && constant.cst instanceof Integer number) return number;
+        if (instruction != null && instruction.getOpcode() >= Opcodes.ICONST_M1 && instruction.getOpcode() <= Opcodes.ICONST_5) return instruction.getOpcode() - Opcodes.ICONST_0;
+        throw invalidBranch();
+    }
+
+    private static IllegalStateException invalidBranch() {
+        return new IllegalStateException("Fish 数组克隆分支与已验证契约不符");
+    }
+
+    private static void appendArrayClone(InsnList prefix, int operation, String arrayType) {
+        LabelNode next = new LabelNode();
+        prefix.add(new VarInsnNode(Opcodes.ILOAD, 0));
+        prefix.add(new IntInsnNode(Opcodes.SIPUSH, operation));
+        prefix.add(new JumpInsnNode(Opcodes.IF_ICMPNE, next));
+        prefix.add(new VarInsnNode(Opcodes.ALOAD, 1));
+        prefix.add(new TypeInsnNode(Opcodes.CHECKCAST, arrayType));
+        prefix.add(new MethodInsnNode(Opcodes.INVOKEVIRTUAL, arrayType, "clone", "()Ljava/lang/Object;", false));
+        prefix.add(new InsnNode(Opcodes.ARETURN));
+        prefix.add(next);
+        prefix.add(new FrameNode(Opcodes.F_SAME, 0, null, 0, null));
     }
 
     private static boolean matches(File original) {

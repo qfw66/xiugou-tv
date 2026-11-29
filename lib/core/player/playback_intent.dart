@@ -7,13 +7,16 @@ enum PlaybackPrepareStatus {
 
   /// 解析或启动失败（留在页内，可重试）。
   failed,
+
+  /// 所有可尝试的同集线路均未返回播放地址。
+  missingAddress,
 }
 
 /// 「播放意图」：用户点了某一集**之后立刻**就有了这个对象。
 ///
 /// <p>存在意义：解析播放地址（弱网 3–5s）发生在页面跳转之前时，用户只会看到
 /// 列表被点了一下然后没反应。先立意图 → 播放页立刻出现并渲染骨架 → 解析完成后
-/// 用真实 `MediaPlaySpec` 接管；失败则停在页内给重试，而不是把用户丢回列表。
+/// 用真实 `MediaPlaySpec` 接管；失败时提供可恢复的状态。
 ///
 /// <p>只承载**展示信息**，不持有解析逻辑（避免把闭包塞进 provider 状态）。
 @immutable
@@ -37,10 +40,10 @@ class PlaybackIntent {
 
   final PlaybackPrepareStatus status;
 
-  /// [PlaybackPrepareStatus.failed] 时的错误文案。
+  /// 起播失败时的错误文案。
   final String? error;
 
-  bool get isFailed => status == PlaybackPrepareStatus.failed;
+  bool get isFailed => status != PlaybackPrepareStatus.preparing;
 
   PlaybackIntent copyWith({
     String? title,

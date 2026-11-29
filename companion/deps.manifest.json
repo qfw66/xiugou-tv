@@ -1,6 +1,6 @@
 {
   "note": "构建期依赖（javac classpath / 打包输入 / 运行时子进程）；各自保留上游许可。",
-  "count": 43,
+  "count": 44,
   "files": [
     {
       "path": "companion/lib/android-json-0.0.20131108.vaadin1.jar",
@@ -131,6 +131,11 @@
       "path": "companion/lib/smbj-0.13.0.jar",
       "bytes": 604980,
       "sha256": "d9a2fb2585ec2f62d2689b894e0b98f30ac694d3da18509dbd99ed60959ab093"
+    },
+    {
+      "path": "companion/lib/sqlite-jdbc-3.51.3.0.jar",
+      "bytes": 14433926,
+      "sha256": "3684ac5e9bd893cbe68eb0ac1708343f66be829b1d2b5ab317e783d05acd5aef"
     },
     {
       "path": "companion/lib/truffle-api-24.1.2.jar",

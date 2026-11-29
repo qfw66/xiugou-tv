@@ -40,6 +40,40 @@ void appendUniqueSearchItems(
   }
 }
 
+/// 按 [searchItemKey] 合并去重，再按片名分为完全同名、包含关键词、其余三层。
+/// [seen] 跨批持有，记录 [existing] 的键；没有新增条目时原样返回 [existing]。
+List<VodItem> mergeRankedSearchItems(
+  List<VodItem> existing,
+  Set<String> seen,
+  Iterable<VodItem> incoming,
+  String query,
+) {
+  final added = <VodItem>[];
+  appendUniqueSearchItems(added, seen, incoming);
+  if (added.isEmpty) return existing;
+
+  final items = existing.followedBy(added);
+  final keyword = query.trim().toLowerCase();
+  if (keyword.isEmpty) return items.toList();
+
+  final exact = <VodItem>[];
+  final partial = <VodItem>[];
+  final other = <VodItem>[];
+  for (final item in items) {
+    final name = item.name.trim().toLowerCase();
+    if (name == keyword) {
+      exact.add(item);
+    } else if (name.contains(keyword)) {
+      partial.add(item);
+    } else {
+      other.add(item);
+    }
+  }
+  return exact
+    ..addAll(partial)
+    ..addAll(other);
+}
+
 /// 跨站点并发聚合搜索调度引擎
 ///
 /// 站源请求统一经过 [SiteApi]，使 Spider / JS 站源与 CMS 站源走同一条分派
@@ -189,14 +223,15 @@ class SearchEngine {
 
   /// 对所有已开启搜索的站点并发检索关键词（一次性返回，供非 UI 调用方使用）
   ///
-  /// 实现复用 [searchAllIncremental]，保证与增量路径同一套打标 / 去重 / 超时语义。
+  /// 批次复用 [searchAllIncremental] 的打标与超时逻辑，结果按片名相关度合并去重。
   Future<List<VodItem>> searchAll(List<Site> sites, String keyword,
       {SearchCancelToken? cancelToken}) async {
-    final aggregated = <VodItem>[];
+    var aggregated = <VodItem>[];
     final seenKeys = <String>{};
     await for (final batch in searchAllIncremental(sites, keyword,
         cancelToken: cancelToken)) {
-      appendUniqueSearchItems(aggregated, seenKeys, batch.items);
+      aggregated =
+          mergeRankedSearchItems(aggregated, seenKeys, batch.items, keyword);
     }
     final query = keyword.trim();
     if (query.isNotEmpty) {

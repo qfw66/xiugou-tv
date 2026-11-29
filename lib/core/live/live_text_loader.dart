@@ -37,6 +37,8 @@ Future<LiveTextDocument> loadLiveText(
         responseType: ResponseType.stream,
         headers: headers,
         receiveTimeout: const Duration(seconds: 20),
+        validateStatus: (status) => status != null && status >= 200 && status < 300,
+        receiveDataWhenStatusError: false,
       ),
     );
     // Dio 的 realUri 可能仍是相对 Location，需按每一跳的基址依次解析。

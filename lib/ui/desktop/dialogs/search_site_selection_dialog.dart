@@ -1,8 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/config/models/vod_config.dart';
-import '../../theme/app_palette.dart';
-import '../../theme/app_tokens.dart';
+import 'app_dialog.dart';
 
 class SearchSiteSelectionDialog extends StatefulWidget {
   const SearchSiteSelectionDialog({
@@ -39,7 +38,6 @@ class _SearchSiteSelectionDialogState extends State<SearchSiteSelectionDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final palette = AppPalette.of(context);
     final sites = widget.sites
         .where((site) {
           final query = _query.toLowerCase();
@@ -52,10 +50,11 @@ class _SearchSiteSelectionDialogState extends State<SearchSiteSelectionDialog> {
         widget.sites.isNotEmpty &&
         widget.sites.every((site) => _selected.contains(site.key));
 
-    return AlertDialog(
-      title: const Text('聚合搜索站点'),
-      content: SizedBox(
-        width: 520,
+    return CurtainDialog(
+      title: '聚合搜索站点',
+      width: 568,
+      scroll: false,
+      body: SizedBox(
         height: 440,
         child: Column(
           children: [
@@ -136,10 +135,6 @@ class _SearchSiteSelectionDialogState extends State<SearchSiteSelectionDialog> {
           child: const Text('确定'),
         ),
       ],
-      backgroundColor: palette.panel,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppRadii.md),
-      ),
     );
   }
 }

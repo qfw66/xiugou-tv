@@ -13,6 +13,8 @@
 #include "win32_window.h"
 #include "window_fullscreen.h"
 
+class SiteDetailWebViewChannel;
+
 // A window that does nothing but host a Flutter view.
 class FlutterWindow : public Win32Window {
  public:
@@ -35,6 +37,7 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
 
   std::unique_ptr<native_playback::PlaybackChannel> native_playback_;
+  std::unique_ptr<SiteDetailWebViewChannel> site_detail_webview_;
 
   // Keeps the process-job channel alive for the lifetime of the engine.
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>

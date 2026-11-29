@@ -4,7 +4,9 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 
+import '../settings/models/network_preferences.dart';
 import 'doh_resolver.dart';
+import 'outbound_proxy_routing.dart';
 
 /// 应用内 HTTP 客户端统一出口（§14）。
 ///
@@ -20,6 +22,33 @@ class HttpClientFactory {
   HttpClientFactory._();
 
   static DohResolver? _resolver;
+  static OutboundProxyRouting _proxyRouting =
+      const OutboundProxyRouting(NetworkPreferences());
+
+  static bool get hasExplicitOutboundProxy => _proxyRouting.isExplicit;
+
+  static void configureOutboundProxy(
+    NetworkPreferences preferences, {
+    String? Function()? systemProxy,
+  }) {
+    _proxyRouting = OutboundProxyRouting(preferences, systemProxy: systemProxy);
+  }
+
+  static String _findProxy(Uri uri, [String? Function()? legacyProxy]) =>
+      _proxyRouting.forRequest(uri, legacyRoute: () => legacyProxy == null
+          ? HttpClient.findProxyFromEnvironment(uri)
+          : pacFor(legacyProxy()));
+
+  /// The verification WebView opens the same site through the same HTTP route.
+  static String siteWebViewProxyFor(Uri uri) {
+    final route = _findProxy(uri).split(';').first.trim();
+    if (route == 'DIRECT') return route;
+    if (route.startsWith('PROXY ')) {
+      final endpoint = NetworkPreferences.parseCustomProxyAddress(route.substring(6));
+      if (endpoint != null) return endpoint.authority;
+    }
+    throw StateError('内置网页不支持当前代理地址');
+  }
 
   /// 当前生效的 DoH 解析器；null 表示使用系统 DNS（默认）。
   static DohResolver? get resolver => _resolver;
@@ -34,9 +63,7 @@ class HttpClientFactory {
     _resolver = DohResolver(endpoint: endpoint);
   }
 
-  /// 让代码里没经过本工厂的 `HttpClient()`（如 Flutter `NetworkImage` 普通海报）也走 DoH。
-  ///
-  /// 只在应用启动时调用一次（main.dart）；不改代理与证书行为，仅接管建连。
+  /// 把应用网络设置应用于框架创建的客户端（如普通海报）。
   static void installGlobalOverrides() {
     HttpOverrides.global = _DohHttpOverrides();
   }
@@ -58,13 +85,14 @@ class HttpClientFactory {
     Duration? idleTimeout,
     String? userAgent,
     String? Function()? proxy,
+    bool directOnly = false,
     SecurityContext? context,
   }) {
     final client = HttpClient(context: context);
     if (connectionTimeout != null) client.connectionTimeout = connectionTimeout;
     if (idleTimeout != null) client.idleTimeout = idleTimeout;
     if (userAgent != null) client.userAgent = userAgent;
-    if (proxy != null) client.findProxy = (_) => pacFor(proxy());
+    client.findProxy = directOnly ? (_) => 'DIRECT' : (uri) => _findProxy(uri, proxy);
     client.connectionFactory = (uri, proxyHost, proxyPort) =>
         _connect(uri, proxyHost, proxyPort, context);
     return client;
@@ -79,14 +107,23 @@ class HttpClientFactory {
 
   /// 创建 [Dio]：保留调用方的 [BaseOptions]，底层 HttpClient 由 [createHttpClient] 提供，
   /// 其余 HttpClient 参数与 dio 默认适配器一致（见 [dioDefaultIdleTimeout]）。
-  static Dio createDio(BaseOptions options, {String? Function()? proxy}) {
+  static Dio createDio(BaseOptions options, {String? Function()? proxy}) =>
+      _createDio(options, proxy: proxy);
+
+  static Dio _createDio(BaseOptions options, {
+    String? Function()? proxy,
+    bool directOnly = false,
+  }) {
     final dio = Dio(options);
-    dio.httpClientAdapter = IOHttpClientAdapter(
-      createHttpClient: () =>
-          createHttpClient(idleTimeout: dioDefaultIdleTimeout, proxy: proxy),
-    );
+    dio.httpClientAdapter = IOHttpClientAdapter(createHttpClient: () =>
+        createHttpClient(idleTimeout: dioDefaultIdleTimeout,
+            proxy: proxy, directOnly: directOnly));
     return dio;
   }
+
+  /// 为本机 RPC、独立选线的 TMDB 创建客户端，不继承全局或环境代理。
+  static Dio createDirectDio(BaseOptions options) =>
+      _createDio(options, directOnly: true);
 
   static Future<ConnectionTask<Socket>> _connect(
       Uri uri, String? proxyHost, int? proxyPort, SecurityContext? context) async {
@@ -156,6 +193,7 @@ class _DohHttpOverrides extends HttpOverrides {
   @override
   HttpClient createHttpClient(SecurityContext? context) {
     final client = super.createHttpClient(context);
+    client.findProxy = HttpClientFactory._findProxy;
     client.connectionFactory = (uri, proxyHost, proxyPort) =>
         HttpClientFactory._connect(uri, proxyHost, proxyPort, context);
     return client;

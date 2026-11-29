@@ -4,6 +4,7 @@ import '../../../core/update/update_controller.dart';
 import '../../../core/update/update_service.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
+import 'app_dialog.dart';
 import 'escape_closable.dart';
 
 /// 更新对话框（纯展示：状态与回调由 [UpdateDialogHost] 注入，便于测试）。
@@ -46,17 +47,11 @@ class UpdateDialog extends StatelessWidget {
     final busy = state.busy;
     return EscapeClosable(child: PopScope<void>(
       canPop: !busy,
-      child: Dialog(
-        backgroundColor: palette.panel,
-        insetPadding: const EdgeInsets.all(24),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppRadii.lg),
-          side: BorderSide(color: palette.borderStrong),
-        ),
+      child: CurtainDialogSurface(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 620),
           child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
+            padding: const EdgeInsets.all(AppSpacing.xl),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,

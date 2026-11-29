@@ -50,7 +50,8 @@ public final class GmSpider extends Spider {
     private final Map<String, String> storage = new LinkedHashMap<>();
     private final Map<String, GmPlayback.Reference> playback = new LinkedHashMap<>();
     private final Map<String, BrowserChallenge> browserChallenges = new LinkedHashMap<>();
-    private final Map<String, BrowserVerificationSession> browserSessions = new java.util.concurrent.ConcurrentHashMap<>();
+    private record OwnedBrowser(String challengeId, BrowserVerificationSession session) {}
+    private final Map<String, OwnedBrowser> browserSessions = new java.util.concurrent.ConcurrentHashMap<>();
     private final AtomicReference<Context> active = new AtomicReference<>();
     private Map<String, Object> templates;
     private List<Source> scripts;
@@ -133,7 +134,8 @@ public final class GmSpider extends Spider {
             String mediaUrl = text(value.get("url"));
             if (!mediaUrl.isBlank()) {
                 URI media = GmPlayback.httpUrl(mediaUrl, "");
-                BrowserVerificationSession session = browserSessions.get(BrowserChallenge.origin(media));
+                OwnedBrowser browser = browserSessions.get(BrowserChallenge.origin(media));
+                BrowserVerificationSession session = browser == null ? null : browser.session();
                 if (session != null && session.verified()) {
                     Map<String, String> mediaHeaders = GmPlayback.headers(value.get("header"), session.playbackHeaders(media, remainingMs()));
                     value.put("header", mediaHeaders);
@@ -331,27 +333,29 @@ public final class GmSpider extends Spider {
         BrowserChallenge challenge = browserChallenges.get(id);
         if (challenge == null) throw new IllegalArgumentException("Unknown or stale verification request");
         String origin = BrowserChallenge.origin(challenge.url);
-        BrowserVerificationSession session = browserSessions.get(origin);
+        OwnedBrowser browser = browserSessions.get(origin);
+        boolean ownsBrowser = browser != null && id.equals(browser.challengeId());
         if ("cancel".equals(operation)) {
-            if (session != null) { browserSessions.remove(origin); session.close(); }
+            if (ownsBrowser && browserSessions.remove(origin, browser)) browser.session().close();
             browserChallenges.remove(id);
             return Map.of("state", "cancelled");
         }
         if ("open".equals(operation)) {
-            if (session != null) { browserSessions.remove(origin); session.close(); }
+            if (browser != null && browserSessions.remove(origin, browser)) browser.session().close();
             if (browserSessions.size() >= 4) {
                 String oldest = browserSessions.keySet().iterator().next();
-                browserSessions.remove(oldest).close();
+                OwnedBrowser evicted = browserSessions.remove(oldest);
+                if (evicted != null) evicted.session().close();
             }
-            session = BrowserVerificationSession.open(challenge.url, proxy);
+            BrowserVerificationSession session = BrowserVerificationSession.open(challenge.url, proxy);
             if (closed || Thread.currentThread().isInterrupted()) { session.close(); throw new InterruptedIOException("Verification canceled"); }
-            browserSessions.put(origin, session);
+            browserSessions.put(origin, new OwnedBrowser(id, session));
             return Map.of("state", "waiting", "origin", origin);
         }
         if ("complete".equals(operation)) {
-            if (session == null) return Map.of("state", "required");
-            if (!session.complete(challenge.url, timeoutMs)) return Map.of("state", "waiting");
-            userAgent = session.userAgent();
+            if (!ownsBrowser) return Map.of("state", "required");
+            if (!browser.session().complete(challenge.url, timeoutMs)) return Map.of("state", "waiting");
+            userAgent = browser.session().userAgent();
             return Map.of("state", "verified", "origin", origin);
         }
         throw new IllegalArgumentException("Unknown verification operation");
@@ -385,8 +389,8 @@ public final class GmSpider extends Spider {
         if (BrowserChallenge.detected(response)) {
             URI target = GmPlayback.httpUrl(text(response.getOrDefault("url", uri.toASCIIString())), "");
             String origin = BrowserChallenge.origin(target);
-            BrowserVerificationSession session = browserSessions.get(origin);
-            if (session != null) session.invalidate();
+            OwnedBrowser browser = browserSessions.get(origin);
+            if (browser != null) browser.session().invalidate();
             BrowserChallenge challenge = browserChallenges.values().stream()
                     .filter(value -> value.url.equals(target)).findFirst().orElse(null);
             if (challenge == null) {
@@ -408,12 +412,13 @@ public final class GmSpider extends Spider {
 
     private Map<String, Object> requestText(URI uri, Map<String, Object> options) throws IOException {
         String origin = BrowserChallenge.origin(uri);
-        BrowserVerificationSession session = browserSessions.get(origin);
+        OwnedBrowser browser = browserSessions.get(origin);
+        BrowserVerificationSession session = browser == null ? null : browser.session();
         if (session != null && session.verified()) {
             try { return session.request(uri, options, remainingMs()); }
             catch (IOException error) {
                 remainingMs();
-                browserSessions.remove(origin, session);
+                browserSessions.remove(origin, browser);
                 session.close();
                 if (!"GET".equalsIgnoreCase(text(options.getOrDefault("method", "GET")))) throw error;
             }
@@ -516,7 +521,7 @@ public final class GmSpider extends Spider {
         Context js = active.getAndSet(null);
         if (js != null) try { js.close(true); } catch (RuntimeException ignored) {}
         closeHostResources();
-        for (BrowserVerificationSession session : browserSessions.values()) session.close();
+        for (OwnedBrowser browser : browserSessions.values()) browser.session().close();
         synchronized (this) { storage.clear(); playback.clear(); scripts = null; browserSessions.clear(); browserChallenges.clear(); }
     }
 }

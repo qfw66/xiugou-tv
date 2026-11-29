@@ -50,7 +50,7 @@ public class DexSpiderLoader {
             new java.util.concurrent.Semaphore(2);
     /** dex→JVM 转换最近一次失败的时间（按 jarKey）：冷却期内不重试转换，直接退回宿主。 */
     private final ConcurrentHashMap<String, Long> jvmJarFailures = new ConcurrentHashMap<>();
-    /** 按目标文件加锁：不同 jarKey 可能落到同一个缓存文件（同 URL 带 / 不带 md5）。 */
+    /** 按远端索引、载荷产物或转换目标加锁。 */
     private static final ConcurrentHashMap<String, Object> FILE_LOCKS = new ConcurrentHashMap<>();
     /** dex→JVM 转换失败后的重试冷却。 */
     private static final long JVM_JAR_RETRY_MS = 30_000L;
@@ -65,6 +65,10 @@ public class DexSpiderLoader {
     private final Map<String, PySpider> scriptProxies = new HashMap<>();
     private final Set<Spider> initializingScripts = new HashSet<>();
     private long scriptGeneration;
+    private static final long FISH_RECOVERY_COOLDOWN_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
+    private final Map<String, Long> fishRecoveryAt = new HashMap<>(); // guarded by scriptLifecycle
+    private final Map<ClassLoader, FishNativeService.Failure> retiredFish =
+            Collections.synchronizedMap(new WeakHashMap<>());
     private volatile String scriptProxyBase = "";
     private volatile String scriptDanmakuBase = "";
 
@@ -205,6 +209,9 @@ public class DexSpiderLoader {
         factories.register("drpy", 205, r -> DrpySpider.create(r.api(), r.ext(), cacheDir));
         // XPTV / NowShowTime：ext 是脚本 .js 地址（api 为 csp_xxx 占位），脚本内容符合契约才接管
         factories.register("xptv", 210, r -> XptvSpider.create(r.api(), r.ext(), cacheDir));
+        factories.register("bili-standalone-catalog", 240,
+                r -> "csp_Bili".equals(r.api()) && com.github.catvod.spider.Bili.hasStandaloneCatalog(r.ext())
+                        ? new com.github.catvod.spider.Bili() : null);
         // py/js may inherit a global jar without using it; prepare only after those factories.
         factories.register("jar-prepare", 250, r -> {
             if (r.hasJar()) loadJar(r.jar());
@@ -240,6 +247,7 @@ public class DexSpiderLoader {
      */
     public int clear() {
         List<Spider> oldSpiders;
+        Set<ClassLoader> oldLoaders;
         Runnable releaseJavaProxies;
         synchronized (scriptLifecycle) {
             scriptGeneration++;
@@ -250,10 +258,11 @@ public class DexSpiderLoader {
             scriptProxies.clear();
             spiders.clear();
             spiderLocks.clear();
+            oldLoaders = new HashSet<>(loaders.values());
+            loaders.clear();
+            fishRecoveryAt.clear();
         }
         releaseJavaProxies.run();
-        List<ClassLoader> oldLoaders = new ArrayList<>(loaders.values());
-        loaders.clear();
         for (Spider spider : oldSpiders) {
             spider.closeHostResources();
             try {
@@ -282,7 +291,112 @@ public class DexSpiderLoader {
         return oldSpiders.size();
     }
 
+    private static ClassLoader spiderOwner(Spider spider) {
+        return (spider instanceof GenericSpiderWrapper wrapper ? wrapper.target : spider).getClass().getClassLoader();
+    }
+
+    private FishNativeService.Failure fishFailure(ClassLoader owner) {
+        if (owner == null) return null;
+        FishNativeService.Failure failure = FishNativeService.failureOf(owner);
+        return failure != null ? failure : retiredFish.get(owner);
+    }
+
+    private boolean rejectFishLoader(ClassLoader owner) {
+        FishNativeService.Failure failure = fishFailure(owner);
+        if (failure == null) return false;
+        ParseStage.fail(ParseStage.FISH_SESSION, failure.reason());
+        blockAttempt(ParseStage.current());
+        return true;
+    }
+
+    boolean recordFishFailure(Spider spider) {
+        return rejectFishLoader(spiderOwner(spider));
+    }
+
+    private Spider cachedSpider(String key) {
+        Spider spider = spiders.get(key);
+        if (spider == null) return null;
+        ClassLoader owner = spiderOwner(spider);
+        FishNativeService.Failure failure = fishFailure(owner);
+        if (failure == null) return spider;
+        if (retireFishPayload(owner, failure)) return null;
+        ParseStage.fail(ParseStage.FISH_SESSION, failure.reason());
+        return new SpiderNull();
+    }
+
+    private ClassLoader cachedPayload(String key) {
+        ClassLoader owner = loaders.get(key);
+        FishNativeService.Failure failure = fishFailure(owner);
+        return failure != null && retireFishPayload(owner, failure) ? loaders.get(key) : owner;
+    }
+
+    private boolean retireFishPayload(ClassLoader owner, FishNativeService.Failure failure) {
+        if (Thread.currentThread().isInterrupted()) return false;
+        List<Spider> retired = new ArrayList<>();
+        synchronized (owner) {
+            synchronized (scriptLifecycle) {
+                if (Thread.currentThread().isInterrupted()) return false;
+                if (retiredFish.containsKey(owner) || !loaders.containsValue(owner)) return true;
+                long now = System.nanoTime();
+                fishRecoveryAt.values().removeIf(at -> now - at >= FISH_RECOVERY_COOLDOWN_NANOS);
+                if (fishRecoveryAt.containsKey(failure.identity())) return false;
+                fishRecoveryAt.put(failure.identity(), now);
+                // invariant: old aliases and instances are detached together; in-flight initializers cannot publish them again.
+                retiredFish.put(owner, failure);
+                loaders.values().removeIf(loader -> loader == owner);
+                spiders.values().removeIf(spider -> {
+                    if (spiderOwner(spider) != owner) return false;
+                    retired.add(spider);
+                    return true;
+                });
+            }
+            android.os.Handler.cancelAll(owner);
+            GuardProxyServer.release(owner);
+        }
+        for (Spider spider : retired) {
+            javaProxies.remove(spider);
+            spider.closeHostResources();
+            try { spider.destroy(); } catch (Throwable ignored) {}
+        }
+        closePayloadLoader(owner);
+        System.err.println("[FishNative] 已释放失效载荷，请求按正常入口重建; payload="
+                + failure.identity().substring(0, 16));
+        return true;
+    }
+
+    private static void closePayloadLoader(ClassLoader loader) {
+        FishNativeService.release(loader);
+        PREPARED.remove(loader);
+        PAYLOAD_INIT.remove(loader);
+        SPIDER_CLASSES.remove(loader);
+        if (loader instanceof URLClassLoader payload) {
+            try { payload.close(); } catch (IOException ignored) {}
+        }
+    }
+
+    /** 识别原红果配置的本地入口，只用于拒绝诊断，不读取脚本、不授予执行权限。 */
+    private static boolean isHongguoModule(String siteKey, String api) {
+        if (!"紅果".equals(siteKey) || api == null) return false;
+        String entry = api.trim();
+        if ("./vod/hongguo.js".equals(entry)) return true;
+        try {
+            URI uri = URI.create(entry);
+            if (!"file".equalsIgnoreCase(uri.getScheme()) || uri.getAuthority() != null
+                    || uri.getQuery() != null || uri.getFragment() != null) return false;
+            String path = uri.getPath();
+            return path != null && path.startsWith("/") && !path.startsWith("//")
+                    && path.endsWith("/vod/hongguo.js");
+        } catch (IllegalArgumentException ignored) {
+            return false;
+        }
+    }
+
     public Spider getSpider(String siteKey, String api, String ext, String jar) {
+        // 不落入其它 JS 或继承的全局 jar 工厂；失败不缓存。
+        if (isHongguoModule(siteKey, api)) {
+            ParseStage.fail(ParseStage.RESOLVE, "红果包需要 TVBox ES 模块宿主（catvod SDK、assets://js/vendor/crypto-js.js 和包内 gzip）；桌面端没有兼容宿主，未执行脚本");
+            return new SpiderNull();
+        }
         final long generation;
         synchronized (scriptLifecycle) { generation = scriptGeneration; }
         boolean python = PySpider.isPythonApi(api);
@@ -305,12 +419,12 @@ public class DexSpiderLoader {
                 ? (python ? "py:" : php ? "php:" : "cat:") + JsonCodec.stringify(Arrays.asList(siteKey, api, ext, jar))
                 : jarKey + "_" + siteKey + "_" + cleanApi;
 
-        Spider cached = spiders.get(spKey);
+        Spider cached = cachedSpider(spKey);
         if (cached != null) return cached;
 
         synchronized (spiderLocks.computeIfAbsent(spKey, k -> new Object())) {
             // 锁内复查：并发的另一请求可能已经建好
-            cached = spiders.get(spKey);
+            cached = cachedSpider(spKey);
             if (cached != null) return cached;
             Spider spider = null;
             SpiderAttempt previousAttempt = spiderAttempt.get();
@@ -318,21 +432,27 @@ public class DexSpiderLoader {
             try {
                 spider = factories.create(new SpiderRequest(siteKey, api, cleanApi, ext, jar));
                 if (spider != null) {
+                    ClassLoader owner = spiderOwner(spider);
                     synchronized (scriptLifecycle) {
                         if (generation != scriptGeneration || Thread.currentThread().isInterrupted()) {
                             throw new IllegalStateException("source load cancelled");
                         }
+                        if (rejectFishLoader(owner)) throw new IllegalStateException("Fish payload unavailable");
                         initializingScripts.add(spider);
                         javaProxies.bind(spider);
                     }
                     spider.siteKey = siteKey;
-                    String resolvedExt = FishNativeService.decrypt(jar == null ? null : loaders.get(loaderKey(jar)), ext);
+                    ClassLoader extOwner = FishNativeService.hasFishConfig(owner) || retiredFish.containsKey(owner)
+                            ? owner : jar == null ? null : loaders.get(loaderKey(jar));
+                    if (rejectFishLoader(extOwner)) throw new IllegalStateException("Fish payload unavailable");
+                    String resolvedExt = FishNativeService.decrypt(extOwner, ext);
                     spider.init(Context.get(), resolvedExt != null ? resolvedExt : "");
                     SpiderApiBinder.bind(spider);
                     synchronized (scriptLifecycle) {
                         if (generation != scriptGeneration || Thread.currentThread().isInterrupted()) {
                             throw new IllegalStateException("source load cancelled");
                         }
+                        if (rejectFishLoader(owner)) throw new IllegalStateException("Fish payload unavailable");
                         javaProxies.activate(spider);
                         if (spider instanceof PySpider) {
                             if (generation != scriptGeneration || Thread.currentThread().isInterrupted()) {
@@ -348,7 +468,14 @@ public class DexSpiderLoader {
                     return spider;
                 }
             } catch (Throwable t) {
-                ParseStage.fail(spider != null ? ParseStage.INIT : ParseStage.INSTANTIATE, PhpSpider.diagnosticApi(cleanApi) + ": " + t);
+                FishNativeService.Failure fish = FishNativeService.SessionUnavailable.find(t);
+                ParseStage.Failure previous = ParseStage.current();
+                if (fish != null) ParseStage.fail(ParseStage.FISH_SESSION, fish.reason());
+                else if (t instanceof FishNativeService.UnsupportedVersion) {
+                    ParseStage.fail(ParseStage.RUNTIME_UNSUPPORTED, t.getMessage());
+                } else if (previous == null || !ParseStage.FISH_SESSION.equals(previous.stage)) {
+                    ParseStage.fail(spider != null ? ParseStage.INIT : ParseStage.INSTANTIATE, PhpSpider.diagnosticApi(cleanApi) + ": " + t);
+                }
                 ParseStage.Failure stage = ParseStage.current();
                 System.err.println("[DexSpiderLoader] Error instantiating spider " + PhpSpider.diagnosticApi(cleanApi) + ": " + t.getMessage()
                         + (stage != null ? "（阶段=" + stage.stage + "）" : ""));
@@ -467,6 +594,8 @@ public class DexSpiderLoader {
         if (outcome.failure != null) {
             ParseStage.fail(outcome.failure.stage, outcome.failure.detail);
             blockAttempt(outcome.failure);
+        } else if (rejectFishLoader(outcome.loader)) {
+            return getClass().getClassLoader();
         } else {
             ParseStage.clearFailure();
         }
@@ -532,7 +661,7 @@ public class DexSpiderLoader {
             }
             return new GenericSpiderWrapper(instance, siteKey, ext);
         } catch (Throwable t) {
-            ParseStage.fail(ParseStage.INSTANTIATE, spiderClass.getName() + ": " + t);
+            if (!rejectFishLoader(loader)) ParseStage.fail(ParseStage.INSTANTIATE, spiderClass.getName() + ": " + t);
             System.err.println("[DexSpiderLoader] Failed to instantiate dynamic class " + spiderClass.getName() + ": " + t.getMessage());
             return null;
         }
@@ -573,7 +702,7 @@ public class DexSpiderLoader {
             }
             return new GenericSpiderWrapper(instance, siteKey, ext);
         } catch (Throwable t) {
-            ParseStage.fail(ParseStage.INSTANTIATE, picked + ": " + t);
+            if (!rejectFishLoader(loader)) ParseStage.fail(ParseStage.INSTANTIATE, picked + ": " + t);
             System.err.println("[DexSpiderLoader] 类发现后实例化失败 " + picked + ": " + t);
             return null;
         }
@@ -687,11 +816,14 @@ public class DexSpiderLoader {
      */
     private boolean prepareLoader(ClassLoader loader) {
         synchronized (loader) {
+            if (rejectFishLoader(loader)) return false;
             if (PREPARED.contains(loader)) return true;
             GuardProxyServer.ensureStarted(loader);
             // Proxy port injection is advisory: payloads can discover the running proxy themselves.
             ParseStage.clearFailure();
-            if (!invokeSpiderJarInit(loader)) {
+            boolean prepared = invokeSpiderJarInit(loader);
+            if (rejectFishLoader(loader)) return false;
+            if (!prepared) {
                 blockAttempt(ParseStage.current());
                 return false;
             }
@@ -994,8 +1126,10 @@ public class DexSpiderLoader {
         }
 
         String jarKey = loaderKey(jarSpec);
-        ClassLoader cached = loaders.get(jarKey);
-        if (cached != null) return cached;
+        ClassLoader cached = cachedPayload(jarKey);
+        if (cached != null) return rejectFishLoader(cached) ? getClass().getClassLoader() : cached;
+        final long generation;
+        synchronized (scriptLifecycle) { generation = scriptGeneration; }
 
         java.util.concurrent.CompletableFuture<JarOutcome> mine = new java.util.concurrent.CompletableFuture<>();
         java.util.concurrent.CompletableFuture<JarOutcome> running = JAR_LOADING.putIfAbsent(jarKey, mine);
@@ -1014,14 +1148,14 @@ public class DexSpiderLoader {
 
         JarOutcome outcome = null;
         try {
-            cached = loaders.get(jarKey);
+            cached = cachedPayload(jarKey);
             if (cached != null) {
                 outcome = new JarOutcome(cached, null);
             } else {
                 JAR_PREP_SLOTS.acquire();
                 try {
                     ParseStage.clearFailure();
-                    ClassLoader result = createLoader(jarSpec, jarKey);
+                    ClassLoader result = createLoader(jarSpec, jarKey, generation);
                     ParseStage.Failure failure = null;
                     if (result == null || result == getClass().getClassLoader()) {
                         failure = ParseStage.current();
@@ -1046,7 +1180,7 @@ public class DexSpiderLoader {
         }
     }
 
-    private ClassLoader createLoader(String jarSpec, String jarKey) {
+    private ClassLoader createLoader(String jarSpec, String jarKey, long generation) {
         // 刚失败过的转换不重试：一次转换是 CPU/IO 重活，失败常在（磁盘、杀软、并发）。
         // 冷却期内直接退回宿主 ClassLoader，具体原因由 ParseStage 记录给体检/日志。
         Long failedAt = jvmJarFailures.get(jarKey);
@@ -1088,18 +1222,48 @@ public class DexSpiderLoader {
                 }
                 return getClass().getClassLoader();
             }
-            // 父优先；载荷里有类依赖自带的 Push / Douban 等时，这几个类改用载荷版本（见 PayloadClassLoader）
-            created = PayloadClassLoader.create(usableJar, getClass().getClassLoader());
-            FishNativeService.remember(created, localJar);
-            String payloadInit = HardshellPipeline.payloadInit(localJar);
-            if (payloadInit != null) PAYLOAD_INIT.put(created, payloadInit);
+            if (RemoteJarCache.isHttp(jarSpec.trim())) {
+                // 同一份已识别的载荷仍共享代理和静态状态；不能按配置声称的摘要跨源共享。
+                String artifactKey = "remote-artifact:" + usableJar.getAbsolutePath();
+                synchronized (fileLock(usableJar)) {
+                    synchronized (scriptLifecycle) {
+                        ClassLoader shared = loaders.get(artifactKey);
+                        if (shared != null && generation == scriptGeneration && !Thread.currentThread().isInterrupted()) {
+                            loaders.put(jarKey, shared);
+                            return shared;
+                        }
+                    }
+                    return publishPayload(openPayloadJar(usableJar, localJar), jarKey, artifactKey, generation);
+                }
+            }
+            created = openPayloadJar(usableJar, localJar);
         } catch (Throwable t) {
             if (ParseStage.current() == null) ParseStage.fail(ParseStage.RESOLVE, jarSpec + ": " + t);
             System.err.println("[DexSpiderLoader] Failed to load jar: " + jarSpec + ", err: " + t.getMessage());
             return getClass().getClassLoader();
         }
-        loaders.put(jarKey, created);
-        return created;
+        return publishPayload(created, jarKey, null, generation);
+    }
+
+    private ClassLoader publishPayload(URLClassLoader created, String jarKey, String artifactKey, long generation) {
+        synchronized (scriptLifecycle) {
+            if (generation == scriptGeneration && !Thread.currentThread().isInterrupted()) {
+                if (artifactKey != null) loaders.put(artifactKey, created);
+                loaders.put(jarKey, created);
+                return created;
+            }
+        }
+        closePayloadLoader(created);
+        ParseStage.fail(ParseStage.RESOLVE, "载荷准备已取消");
+        return getClass().getClassLoader();
+    }
+
+    private URLClassLoader openPayloadJar(File usableJar, File localJar) throws IOException {
+        URLClassLoader loader = PayloadClassLoader.create(usableJar, getClass().getClassLoader());
+        FishNativeService.remember(loader, localJar);
+        String payloadInit = HardshellPipeline.payloadInit(localJar);
+        if (payloadInit != null) PAYLOAD_INIT.put(loader, payloadInit);
+        return loader;
     }
 
     /**
@@ -1127,9 +1291,10 @@ public class DexSpiderLoader {
         // -jvm10：指向接口的方法引用改成 InterfaceMethodref（旧产物里 JDK 接口静态方法整站抛 ICCE）。
         // -jvm11：按实际宿主/载荷类型层次重建 StackMapTable（严格 JVM 拒绝无帧的 tableswitch）。
         // -if52-jvm13：接口静态/默认调用要求 class 52；不复用 RC1 或已有候选的转换缓存。
+        // -if52-jvm15：已核对的 PG 转换使用明确失败的译码边界，不能复用旧转换产物。
         // 加固载荷再带上修补链版本戳：修补器升级后旧产物自动作废（普通 jar 戳为空，缓存名不变）。
         String stamp = HardshellPipeline.repairStamp(jarFile);
-        return new File(cacheDir, base + "-if52-jvm13" + stamp + ".jar");
+        return new File(cacheDir, base + "-if52-jvm15" + stamp + ".jar");
     }
 
     /**
@@ -1303,44 +1468,8 @@ public class DexSpiderLoader {
                 return file;
             }
 
-            if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) {
-                String urlKey = md5(rawUrl);
-                File cachedFile = new File(cacheDir, urlKey + ".jar");
-                // 加固(ftyguard/wexguard)载荷缓存：优先按「壳内容 md5」命中，
-                // 再按「URL md5」命中。同一份壳会被多个域名分发（例如
-                // qist.wyfc.qzz.io/jar/fan.txt 与 xiuxiu-pro-new…/posters/xxx.jpg
-                // 是同一个 1,281,099 B / md5 aa8d… 的加密壳），按 URL 缓存会在
-                // 换域名时全部失效，按内容 md5 则跨域名复用同一份解密载荷。
-                if (expectedMd5.matches("[0-9a-fA-F]{32}")) {
-                    File payloadJar = new File(cacheDir,
-                            "payload-" + expectedMd5.toLowerCase(Locale.ROOT) + ".jar");
-                    if (isReadableArchive(payloadJar)) {
-                        System.out.println("[DexSpiderLoader] 命中按壳 md5 缓存的载荷: " + payloadJar.getName());
-                        // 载荷命中时壳 jar 不会走到下面分支，这里按确定性文件名补记一次，
-                        // 让「表里没有的密文」仍能问壳。
-                        if (cachedFile.isFile() && expectedMd5.equalsIgnoreCase(md5File(cachedFile))) {
-                            GuardCryptoService.rememberShellJar(cachedFile);
-                        }
-                        return payloadJar;
-                    }
-                }
-
-                // 按 URL 预置的旧载荷没有版本信息，不能掩盖新配置声明的摘要。
-                if (expectedMd5.isEmpty()) {
-                    File guardJar = new File(cacheDir, "guard-" + urlKey + ".jar");
-                    if (isReadableArchive(guardJar)) return guardJar;
-                    File shellCached = HardshellPipeline.cached(cacheDir, urlKey);
-                    if (shellCached != null) return shellCached;
-                }
-
-                String contentMd5 = downloadTo(rawUrl, cachedFile, expectedMd5);
-                GuardCryptoService.rememberShellJar(cachedFile);
-                File shellPayload = HardshellPipeline.resolve(cacheDir, cachedFile,
-                        expectedMd5.isEmpty() ? urlKey : contentMd5);
-                if (shellPayload != null) return shellPayload;
-                File provisioned = GuardPayloadProvisioner.ensure(cacheDir, cachedFile, contentMd5, rawUrl);
-                if (provisioned != null) return provisioned;
-                return cachedFile;
+            if (RemoteJarCache.isHttp(rawUrl)) {
+                return resolveRemoteJar(rawUrl, expectedMd5.toLowerCase(Locale.ROOT));
             }
         } catch (Throwable t) {
             // 下载/网络最常在这一层炸（含 404 / DNS / 超时）
@@ -1353,43 +1482,63 @@ public class DexSpiderLoader {
         return null;
     }
 
-    /**
-     * 下载到独占工作目录，完成后原子发布为 {@code target}。按目标文件加锁：等锁的线程
-     * 进来时先按缓存命中规则复查，前一个线程刚下好的就不再重下。声明了摘要时返回实际 MD5。
-     */
-    private String downloadTo(String rawUrl, File target, String expectedMd5) throws IOException {
-        synchronized (fileLock(target)) {
-            if (isReadableArchive(target)) {
-                if (expectedMd5.isEmpty()) return "";
-                String actual = md5File(target);
-                if (expectedMd5.equalsIgnoreCase(actual)) return actual;
-            }
-            System.out.println("[DexSpiderLoader] Downloading jar from: " + rawUrl);
-            File work = newWorkDir(target.getName());
-            try {
-                File part = new File(work, target.getName());
-                URL url = URI.create(rawUrl).toURL();
-                java.net.URLConnection conn = url.openConnection();
-                conn.setConnectTimeout(15000);
-                conn.setReadTimeout(60000);
-                try (InputStream in = conn.getInputStream()) {
-                    long length = conn.getContentLengthLong();
-                    long copied = Files.copy(in, part.toPath());
-                    if (length >= 0 && copied != length) throw new EOFException("JAR 下载不完整: " + copied + "/" + length);
+    private File resolveRemoteJar(String rawUrl, String expectedMd5) throws IOException {
+        RemoteJarCache.Source source = RemoteJarCache.source(rawUrl);
+        String urlKey = md5(source.uri().toString());
+        String rawKey = md5(rawUrl);
+        File legacy = new File(cacheDir, urlKey + ".jar");
+        File rawLegacy = new File(cacheDir, rawKey + ".jar");
+        File index = RemoteJarCache.indexFile(cacheDir, source);
+        synchronized (fileLock(index)) {
+            // 按实际壳摘要落盘的载荷可跨镜像复用；按旧 URL 预置的载荷不能覆盖显式版本。
+            if (expectedMd5.matches("[0-9a-f]{32}")) {
+                File payload = GuardPayloadProvisioner.payloadFile(cacheDir, expectedMd5);
+                if (isReadableArchive(payload)) {
+                    File original = RemoteJarCache.indexedOriginal(source, index, expectedMd5);
+                    if (original == null && expectedMd5.equals(md5File(legacy))) original = legacy;
+                    if (original == null && !legacy.equals(rawLegacy) && expectedMd5.equals(md5File(rawLegacy))) {
+                        original = rawLegacy;
+                    }
+                    GuardCryptoService.rememberShellJar(original);
+                    return payload;
                 }
-                if (!isReadableArchive(part)) throw new IOException("下载内容不是完整的 JAR/ZIP");
-                String actual = expectedMd5.isEmpty() ? "" : md5File(part);
-                if (!expectedMd5.isEmpty() && !expectedMd5.equalsIgnoreCase(actual)) {
-                    // 部分订阅更新了原包却没有更新清单；沿用既有兼容，但不把声明值当作内容身份。
-                    System.err.println("[DexSpiderLoader] 下载内容 md5 不符（期望 " + expectedMd5
-                            + "，实际 " + actual + "），完整 JAR 继续加载: " + target.getName());
-                }
-                publish(part, target);
-                return actual;
-            } finally {
-                deleteWork(work);
             }
+            if (expectedMd5.isEmpty() && !index.exists() && !legacy.isFile() && !rawLegacy.isFile()) {
+                File payload = legacyPayload(urlKey);
+                if (payload == null && !urlKey.equals(rawKey)) payload = legacyPayload(rawKey);
+                if (payload != null) return payload;
+            }
+
+            RemoteJarCache.Archive archive = RemoteJarCache.fetch(source, index, expectedMd5, legacy, rawLegacy, this::newWorkDir);
+            if ("1bece36bfbf1f9b99730c69b6ed0265e4ce259ee21a7af271c04d74ef09bbdc0".equals(archive.sha256())
+                    && System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows")) {
+                ParseStage.fail(ParseStage.RUNTIME_UNSUPPORTED, "此站点插件依赖 Android ARM 原生库（Wuyi），Windows 尚不支持");
+                return null;
+            }
+            File jar = archive.file();
+            String contentMd5 = archive.md5();
+            if (!expectedMd5.isEmpty() && !expectedMd5.equals(contentMd5)) {
+                System.err.println("[DexSpiderLoader] 远端验证的 JAR md5 不符（期望 " + expectedMd5
+                        + "，实际 " + contentMd5 + "），沿用完整 JAR 兼容规则: " + jar.getName());
+            }
+            GuardCryptoService.rememberShellJar(jar);
+            if (expectedMd5.isEmpty() && (jar.equals(legacy) || jar.equals(rawLegacy))) {
+                File payload = legacyPayload(jar.equals(legacy) ? urlKey : rawKey);
+                if (payload != null && payload.lastModified() >= jar.lastModified()) return payload;
+            }
+            File shellPayload = HardshellPipeline.resolve(cacheDir, jar, contentMd5);
+            if (shellPayload != null) return shellPayload;
+            if (!expectedMd5.isEmpty()) {
+                File provisioned = GuardPayloadProvisioner.ensure(cacheDir, jar, contentMd5, rawUrl);
+                if (provisioned != null) return provisioned;
+            }
+            return jar;
         }
+    }
+
+    private File legacyPayload(String urlKey) {
+        File guard = new File(cacheDir, "guard-" + urlKey + ".jar");
+        return isReadableArchive(guard) ? guard : HardshellPipeline.cached(cacheDir, urlKey);
     }
 
     private static Object fileLock(File target) {
@@ -1468,23 +1617,16 @@ public class DexSpiderLoader {
         }
     }
 
-    /**
-     * ClassLoader 缓存键。
-     *
-     * 同一份加固壳会被多个域名分发（`…/jar/fan.txt` 与 `…/posters/xxx.jpg` 是同一份
-     * md5 aa8d… 的容器）；若按整串 URL 建键，每个域名都会新建一个 ClassLoader，
-     * 也就是每个域名一份 `ProxyOrigin.yq` 静态状态 + 一个本地代理端口，播放地址
-     * 里的端口号会随调用顺序漂移。带 `;md5;` 时按内容 md5 建键即可全局唯一。
-     */
     private String loaderKey(String jarSpec) {
         String[] parts = jarSpec.split(";md5;");
-        String location = parts[0].trim();
-        if (!location.startsWith("http://") && !location.startsWith("https://")) return "local:" + md5(jarSpec);
-        if (parts.length > 1) {
-            String contentMd5 = parts[1].trim().toLowerCase(Locale.ROOT);
-            if (!contentMd5.isEmpty()) return "md5:" + contentMd5;
+        String location = parts.length == 0 ? "" : parts[0].trim();
+        if (!RemoteJarCache.isHttp(location)) return "local:" + md5(jarSpec);
+        try {
+            String digest = parts.length > 1 ? parts[1].trim().toLowerCase(Locale.ROOT) : "";
+            return "remote:" + RemoteJarCache.source(location).key() + ":" + digest;
+        } catch (IllegalArgumentException e) {
+            return "remote-invalid:" + md5(jarSpec);
         }
-        return md5(jarSpec);
     }
 
     private static String md5(String input) {

@@ -3,10 +3,12 @@ part of 'mpv_player_engine.dart';
 // A route owns the open, reads and commands for exactly one backend selection.
 // A null backend is also a route: mpv must not be resumed while close is pending.
 class _EmbeddedRoute {
-  _EmbeddedRoute(this.backend);
+  _EmbeddedRoute(this.backend, this.frameTimeout);
 
   final NativePlaybackBackend? backend;
+  final Duration frameTimeout;
   final selected = Completer<bool>();
+  final cancelOpen = Completer<void>();
   EmbeddedPlaybackSession? session;
   Timer? poll, deadline;
   bool ready = false, reading = false, ended = false;
@@ -18,6 +20,7 @@ class _EmbeddedRoute {
 
 const _pollInterval = Duration(milliseconds: 200);
 const _frameTimeout = Duration(seconds: 10);
+const _httpMdkFrameTimeout = Duration(seconds: 20);
 
 extension _EmbeddedRouting on MpvPlayerEngine {
   bool _owns(_EmbeddedRoute route) => !_disposed && identical(_route, route);
@@ -35,15 +38,21 @@ extension _EmbeddedRouting on MpvPlayerEngine {
     if (old?.backend == backend) {
       return old?.selected.future ?? Future.value(_mpvOwnsPlayback);
     }
+    var frameTimeout = _frameTimeout;
     if (backend != null) {
       final started =
           _status == PlaybackStatus.playing || _status == PlaybackStatus.paused;
       if (old == null && !started) return Future.value(false);
-      final input = EmbeddedPlaybackChannel.input(
-        spec,
-        browserHeaders: playbackSettings.browserHeaders,
-      );
-      if (input.source == null) return Future.value(false);
+      final source = channel
+          .input(spec, browserHeaders: playbackSettings.browserHeaders)
+          .source;
+      if (source == null) return Future.value(false);
+      if (backend == NativePlaybackBackend.mdk) {
+        final scheme = Uri.tryParse(source)?.scheme;
+        if (scheme == 'http' || scheme == 'https') {
+          frameTimeout = _httpMdkFrameTimeout;
+        }
+      }
     }
     if (old == null) {
       _parkedPosition = _position;
@@ -52,9 +61,11 @@ extension _EmbeddedRouting on MpvPlayerEngine {
       // A superseded mpv restore may have already issued a seek or play.
       _parkedPosition = null;
     }
-    final route = _EmbeddedRoute(backend)
+    final route = _EmbeddedRoute(backend, frameTimeout)
       ..pendingSeek = old?.pendingSeek
       ..ended = old?.ended ?? _status == PlaybackStatus.completed;
+    cancelNextEpisodePreload();
+    _clearPausedResume();
     _sessionEpoch++;
     _cancelLiveReconnect();
     _cancelErrorConfirm();
@@ -89,6 +100,7 @@ extension _EmbeddedRouting on MpvPlayerEngine {
     old.deadline?.cancel();
     if (completeOld && !old.selected.isCompleted) old.selected.complete(false);
     final session = old.session;
+    if (session == null) old.cancelOpen.complete();
     if (session != null) {
       final closing = _releaseSession(
         session,
@@ -155,12 +167,18 @@ extension _EmbeddedRouting on MpvPlayerEngine {
         position: start,
         volume: route.sentVolume,
         paused: true,
+        cancelled: route.cancelOpen.future,
       );
       if (!_owns(route)) {
         await _releaseSession(session, false);
         return;
       }
       route.session = session;
+      // MDK may need several HTTP range reads after the open has returned.
+      if (route.frameTimeout != _frameTimeout) {
+        route.deadline?.cancel();
+        route.deadline = null;
+      }
       await _pollEmbedded(route);
     } catch (_) {
       if (!_owns(route)) return;
@@ -242,7 +260,10 @@ extension _EmbeddedRouting on MpvPlayerEngine {
     route.reading = true;
     final revision = route.revision;
     var delay = _pollInterval;
-    route.deadline ??= Timer(_frameTimeout, () => unawaited(_fallback(route)));
+    route.deadline ??= Timer(
+      route.frameTimeout,
+      () => unawaited(_fallback(route)),
+    );
     try {
       final session = route.session!;
       final state = await session.read();

@@ -12,10 +12,12 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.IdentityHashMap;
+import java.util.Set;
 import java.util.zip.ZipFile;
 import org.json.JSONTokener;
 import org.json.JSONObject;
@@ -27,9 +29,12 @@ public final class FishNativeService {
     private static final String LEGACY_LIBRARY_SHA256 = "c5eb72e0cd59c1e61c40bee6ba8b323b57784b9b533dc4861bef00f86d9cbd20";
     private static final String YOUHUN_PAYLOAD_SHA256 = "efb1ac16b48230b0fa6174764765e65158130433e4fe6f6a71e2131ac1365207";
     private static final String YOUHUN_LIBRARY_SHA256 = "0663cedc07d46457e1e09741548083b5245aeb4429e594cc122a0a8b46e43e91";
+    private static final String MOYU_PAYLOAD_SHA256 = "b23bfe8d134289315b6e70b380bf2a91d8f75d1ca4ff1b8a9e3b5814155b97e9";
+    private static final String MOYU_LIBRARY_SHA256 = "2e255ead92db16eecc524fe1807a65296a12d63917d7fe2475ae65cdd83f9a5f";
     static final String FRAME = "\u0001FC\u0002";
     private static final int MAX_TEXT = 1024 * 1024;
     private static final Map<ClassLoader, Session> SESSIONS = new IdentityHashMap<>();
+    private static final Set<ClassLoader> UNSUPPORTED = Collections.newSetFromMap(new IdentityHashMap<>());
 
     private FishNativeService() {}
 
@@ -41,13 +46,26 @@ public final class FishNativeService {
         String identity = sha256(payload);
         VerifiedLibrary library;
         try { library = verifiedLibrary(payload, identity); }
+        catch (UnsupportedVersion unsupported) {
+            Session previous;
+            synchronized (SESSIONS) {
+                UNSUPPORTED.add(loader);
+                previous = SESSIONS.remove(loader);
+            }
+            if (previous != null) previous.close();
+            System.err.println("[FishNative] " + unsupported.getMessage());
+            return;
+        }
         catch (IOException unsupported) {
             System.err.println("[FishNative] 保留载荷原生实现: " + unsupported.getMessage());
             return;
         }
         Session next = new Session(payload.getAbsoluteFile(), identity, library.digest());
         Session previous;
-        synchronized (SESSIONS) { previous = SESSIONS.put(loader, next); }
+        synchronized (SESSIONS) {
+            UNSUPPORTED.remove(loader);
+            previous = SESSIONS.put(loader, next);
+        }
         if (previous != null) previous.close();
     }
 
@@ -66,10 +84,48 @@ public final class FishNativeService {
         synchronized (SESSIONS) { return SESSIONS.containsKey(loader); }
     }
 
+    public static boolean hasFishConfig(ClassLoader loader) {
+        synchronized (SESSIONS) { return SESSIONS.containsKey(loader) || UNSUPPORTED.contains(loader); }
+    }
+
+    public static final class UnsupportedVersion extends IOException {
+        private UnsupportedVersion() {
+            super("Fish 原生库版本尚未验证，无法解密配置");
+        }
+    }
+
+    public record Failure(String identity, String reason) {}
+
+    public static Failure failureOf(ClassLoader loader) {
+        synchronized (SESSIONS) {
+            Session session = SESSIONS.get(loader);
+            return session == null ? null : session.failure;
+        }
+    }
+
+    public static final class SessionUnavailable extends IOException {
+        private final Failure failure;
+
+        private SessionUnavailable(Failure failure, Throwable cause) {
+            super("Fish 原生会话失效: " + failure.reason(), cause);
+            this.failure = failure;
+        }
+
+        public static Failure find(Throwable error) {
+            for (int depth = 0; error != null && depth < 16; depth++, error = error.getCause()) {
+                if (error instanceof SessionUnavailable unavailable) return unavailable.failure;
+            }
+            return null;
+        }
+    }
+
     public static String decrypt(ClassLoader loader, String ext) throws IOException {
         if (!encrypted(ext)) return ext;
         Session session;
-        synchronized (SESSIONS) { session = SESSIONS.get(loader); }
+        synchronized (SESSIONS) {
+            if (UNSUPPORTED.contains(loader)) throw new UnsupportedVersion();
+            session = SESSIONS.get(loader);
+        }
         return session == null ? ext : session.decrypt(ext.trim());
     }
 
@@ -88,7 +144,10 @@ public final class FishNativeService {
 
     public static void release(ClassLoader loader) {
         Session session;
-        synchronized (SESSIONS) { session = SESSIONS.remove(loader); }
+        synchronized (SESSIONS) {
+            UNSUPPORTED.remove(loader);
+            session = SESSIONS.remove(loader);
+        }
         if (session != null) session.close();
     }
 
@@ -114,9 +173,10 @@ public final class FishNativeService {
             try (InputStream input = zip.getInputStream(entry)) { bytes = input.readNBytes(2 * MAX_TEXT + 1); }
             String digest = hash(bytes, "SHA-256");
             boolean supported = LEGACY_LIBRARY_SHA256.equals(digest)
-                    || (YOUHUN_PAYLOAD_SHA256.equals(identity) && YOUHUN_LIBRARY_SHA256.equals(digest));
+                    || (YOUHUN_PAYLOAD_SHA256.equals(identity) && YOUHUN_LIBRARY_SHA256.equals(digest))
+                    || (MOYU_PAYLOAD_SHA256.equals(identity) && MOYU_LIBRARY_SHA256.equals(digest));
             if (bytes.length > 2 * MAX_TEXT || !supported) {
-                throw new IOException("Fish 原生库版本尚未验证，无法解密配置");
+                throw new UnsupportedVersion();
             }
             java.util.Properties properties = new java.util.Properties();
             try (InputStream input = zip.getInputStream(manifest)) { properties.load(input); }
@@ -178,7 +238,7 @@ public final class FishNativeService {
         final Map<String, String> cache = new LinkedHashMap<>();
         volatile LineProcess channel;
         volatile boolean closed;
-        volatile boolean failed;
+        volatile Failure failure;
         boolean ready;
 
         Session(File payload, String identity, String libraryDigest) {
@@ -201,81 +261,120 @@ public final class FishNativeService {
 
         synchronized Object call(String signature, Object... args) throws IOException {
             checkAvailable();
-            boolean sent = false;
+            String request = encodeRequest(signature, args);
+            String transportFault = "管道读写失败";
             try {
                 start();
                 LineProcess active = channel;
                 if (closed || active == null) throw new IOException("Fish 原生服务已取消");
-                StringBuilder request = new StringBuilder(signature);
-                for (Object arg : args) {
-                    request.append('\t');
-                    if (arg == null) request.append('N');
-                    else if (arg instanceof String) request.append('S').append(b64(((String) arg).getBytes(StandardCharsets.UTF_8)));
-                    else if (arg instanceof byte[]) request.append('B').append(b64((byte[]) arg));
-                    else if (arg instanceof Integer) request.append('I').append(arg);
-                    else if (arg instanceof Long) request.append('J').append(arg);
-                    else if (arg instanceof Boolean) request.append('Z').append(arg);
-                    else if (arg instanceof android.content.Context) request.append('C');
-                    else throw new IOException("Fish 原生参数类型不支持");
-                }
-                if (request.length() > 2 * MAX_TEXT) throw new IOException("Fish 原生参数过长");
                 checkAvailable();
-                sent = true;
-                active.send(request.toString());
-                String reply = readFrame(active, 15_000);
-                if (reply == null) throw new IOException("Fish 原生调用超时或服务退出");
-                if ("ERR".equals(reply)) throw new NativeFailure("Fish 原生方法执行失败: " + signature);
-                if (!reply.startsWith("OK\t") || reply.length() < 4) throw new IOException("Fish 原生响应无效");
+                active.send(request);
+                // invariant: a sent request owns the next frame even if its RPC was cancelled.
+                String reply = readFrame(active, 15_000, true);
                 if (closed) throw new IOException("Fish 原生服务已取消");
-                String value = reply.substring(4);
-                switch (reply.charAt(3)) {
-                    case 'V': case 'N': return null;
-                    case 'I': return Integer.parseInt(value);
-                    case 'J': return Long.parseLong(value);
-                    case 'Z': return Boolean.parseBoolean(value);
-                    case 'B': return Base64.getDecoder().decode(value);
-                    case 'S': return new String(Base64.getDecoder().decode(value), StandardCharsets.UTF_8);
-                    case 'A':
-                        if (value.isEmpty()) return new String[0];
-                        String[] parts = value.split(",", -1);
-                        for (int i = 0; i < parts.length; i++) parts[i] = parts[i].equals("~") ? null :
-                                new String(Base64.getDecoder().decode(parts[i]), StandardCharsets.UTF_8);
-                        return parts;
-                    default: throw new IOException("Fish 原生响应类型不支持");
+                if (reply == null) {
+                    transportFault = active.isAlive() ? "原生调用超时" : "子进程退出或管道断开";
+                    throw new IOException("Fish " + transportFault);
                 }
-            } catch (NativeFailure failure) {
+                if ("ERR".equals(reply)) {
+                    checkInterrupted();
+                    throw new NativeFailure("Fish 原生方法执行失败: " + signature);
+                }
+                transportFault = "原生响应协议无效";
+                Object value = decodeReply(reply);
+                checkInterrupted();
+                return value;
+            } catch (NativeFailure | CallInterrupted | SessionUnavailable failure) {
                 throw failure;
             } catch (InterruptedException cancelled) {
-                if (sent || ready) failed = true;
+                // Only the pre-READY handshake is interruptible.
                 stop();
                 Thread.currentThread().interrupt();
-                throw new IOException("Fish 原生调用被中断");
+                throw new CallInterrupted();
             } catch (IllegalArgumentException invalid) {
-                if (ready) failed = true;
-                stop();
-                throw new IOException("Fish 原生响应编码无效");
-            } catch (IOException failure) {
-                if (failure instanceof PreInterrupted) throw failure;
-                if (ready) failed = true;
-                stop();
-                throw failure;
+                stopAfterFailure("原生响应编码无效");
+                if (failure != null) throw new SessionUnavailable(failure, invalid);
+                throw new IOException("Fish 原生响应编码无效", invalid);
+            } catch (IOException error) {
+                stopAfterFailure(transportFault);
+                if (failure != null) throw new SessionUnavailable(failure, error);
+                throw error;
             }
+        }
+
+        private static String encodeRequest(String signature, Object[] args) throws IOException {
+            StringBuilder request = new StringBuilder(signature);
+            for (Object arg : args) {
+                request.append('\t');
+                if (arg == null) request.append('N');
+                else if (arg instanceof String) request.append('S').append(b64(((String) arg).getBytes(StandardCharsets.UTF_8)));
+                else if (arg instanceof byte[]) request.append('B').append(b64((byte[]) arg));
+                else if (arg instanceof Integer) request.append('I').append(arg);
+                else if (arg instanceof Long) request.append('J').append(arg);
+                else if (arg instanceof Boolean) request.append('Z').append(arg);
+                else if (arg instanceof android.content.Context) request.append('C');
+                else throw new IOException("Fish 原生参数类型不支持");
+            }
+            if (request.length() > 2 * MAX_TEXT) throw new IOException("Fish 原生参数过长");
+            return request.toString();
+        }
+
+        private static Object decodeReply(String reply) throws IOException {
+            if (!reply.startsWith("OK\t") || reply.length() < 4) throw new IOException("Fish 原生响应无效");
+            String value = reply.substring(4);
+            return switch (reply.charAt(3)) {
+                case 'V', 'N' -> null;
+                case 'I' -> Integer.parseInt(value);
+                case 'J' -> Long.parseLong(value);
+                case 'Z' -> Boolean.parseBoolean(value);
+                case 'B' -> Base64.getDecoder().decode(value);
+                case 'S' -> new String(Base64.getDecoder().decode(value), StandardCharsets.UTF_8);
+                case 'A' -> {
+                    if (value.isEmpty()) yield new String[0];
+                    String[] parts = value.split(",", -1);
+                    for (int i = 0; i < parts.length; i++) parts[i] = parts[i].equals("~") ? null :
+                            new String(Base64.getDecoder().decode(parts[i]), StandardCharsets.UTF_8);
+                    yield parts;
+                }
+                default -> throw new IOException("Fish 原生响应类型不支持");
+            };
         }
 
         private void checkAvailable() throws IOException {
             if (closed) throw new IOException("Fish 原生服务已取消");
-            if (ready && (channel == null || !channel.isAlive())) { failed = true; stop(); }
-            if (failed) throw new IOException("Fish 原生服务已失效，请重新加载配置");
-            if (Thread.currentThread().isInterrupted()) throw new PreInterrupted();
+            checkInterrupted();
+            if (failure != null) throw new SessionUnavailable(failure, null);
+            LineProcess active = channel;
+            if (ready && (active == null || !active.isAlive())) {
+                stopAfterFailure("子进程退出或管道断开");
+                if (failure != null) throw new SessionUnavailable(failure, null);
+                throw new IOException("Fish 原生服务已取消");
+            }
+        }
+
+        private static void checkInterrupted() throws CallInterrupted {
+            if (Thread.currentThread().isInterrupted()) throw new CallInterrupted();
+        }
+
+        private void stopAfterFailure(String reason) {
+            if (ready && !closed && failure == null) {
+                failure = new Failure(identity, reason);
+                LineProcess active = channel;
+                System.err.println("[FishNative] 会话失效: " + reason + "; payload=" + identity.substring(0, 16)
+                        + (active == null ? "" : "; pid=" + active.pid()));
+            }
+            stop();
         }
 
         private static String b64(byte[] value) { return Base64.getEncoder().encodeToString(value); }
 
         private void start() throws IOException, InterruptedException {
-            if (channel != null && channel.isAlive()) return;
+            LineProcess active = channel;
+            if (active != null && active.isAlive()) return;
             if (ready) {
-                failed = true;
-                throw new IOException("Fish 原生服务已失效，请重新加载配置");
+                stopAfterFailure("子进程退出或管道断开");
+                if (failure != null) throw new SessionUnavailable(failure, null);
+                throw new IOException("Fish 原生服务已取消");
             }
             stop();
             verifiedLibrary(payload, identity);
@@ -299,7 +398,7 @@ public final class FishNativeService {
             LineProcess started = LineProcess.start(builder, "fish-native");
             channel = started;
             if (closed) { stop(); throw new IOException("Fish 配置解密已取消"); }
-            if (!"READY".equals(readFrame(started, 60_000))) throw new IOException("Fish 原生解密服务启动失败");
+            if (!"READY".equals(readFrame(started, 60_000, false))) throw new IOException("Fish 原生解密服务启动失败");
             ready = true;
             System.out.println("[FishNative] 原生调用就绪 " + identity.substring(0, 16));
         }
@@ -317,16 +416,16 @@ public final class FishNativeService {
         NativeFailure(String message) { super(message); }
     }
 
-    private static final class PreInterrupted extends IOException {
-        PreInterrupted() { super("Fish 原生调用被中断"); }
+    private static final class CallInterrupted extends IOException {
+        CallInterrupted() { super("Fish 原生调用被中断"); }
     }
 
-    private static String readFrame(LineProcess channel, long timeout) throws InterruptedException {
+    private static String readFrame(LineProcess channel, long timeout, boolean finishExchange) throws InterruptedException {
         long deadline = System.nanoTime() + timeout * 1_000_000L;
         while (true) {
             long remaining = (deadline - System.nanoTime()) / 1_000_000L;
             if (remaining <= 0) return null;
-            String line = channel.readLine(remaining);
+            String line = finishExchange ? channel.readLineIgnoringInterrupt(remaining) : channel.readLine(remaining);
             if (line == null) return null;
             int marker = line.lastIndexOf(FRAME);
             if (marker >= 0) return line.substring(marker + FRAME.length());

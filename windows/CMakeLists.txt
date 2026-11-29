@@ -87,6 +87,13 @@ install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}
 install(FILES "${FLUTTER_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
   COMPONENT Runtime)
 
+# Optional developer runtime from companion/build.ps1 -StagingDirectory.
+# Keep it outside Flutter's build tree so a clean Debug build can restore it.
+set(DEBUG_COMPANION_DIST "${CMAKE_CURRENT_SOURCE_DIR}/../.build/windows-debug-companion/dist")
+install(DIRECTORY "${DEBUG_COMPANION_DIST}/"
+  DESTINATION "${CMAKE_INSTALL_PREFIX}/companion/dist"
+  CONFIGURATIONS Debug COMPONENT Runtime OPTIONAL)
+
 if(PLUGIN_BUNDLED_LIBRARIES)
   install(FILES "${PLUGIN_BUNDLED_LIBRARIES}"
     DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"

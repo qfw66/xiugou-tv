@@ -1,0 +1,259 @@
+import 'package:flutter/material.dart';
+
+import '../../theme/app_palette.dart';
+import '../../theme/app_tokens.dart';
+import '../widgets/focus_ring.dart';
+import 'settings_controls.dart';
+
+class SettingsGroup extends StatelessWidget {
+  const SettingsGroup({
+    super.key,
+    required this.title,
+    required this.children,
+    this.action,
+    this.note,
+  });
+
+  final String title;
+  final List<Widget> children;
+  final Widget? action;
+  final Widget? note;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(AppSpacing.xs, 0, 0, AppSpacing.sm),
+        child: Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: AppSpacing.md,
+          runSpacing: AppSpacing.xs,
+          children: [
+            Semantics(
+              header: true,
+              child: Text(
+                title,
+                style: TextStyle(
+                  fontSize: AppType.label,
+                  fontWeight: FontWeight.w600,
+                  color: context.palette.t3,
+                ),
+              ),
+            ),
+            if (action != null) action!,
+          ],
+        ),
+      ),
+      DecoratedBox(
+        decoration: BoxDecoration(
+          color: context.palette.s1,
+          border: Border.all(color: context.palette.line),
+          borderRadius: BorderRadius.circular(AppRadii.md),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(1),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (var i = 0; i < children.length; i++) ...[
+                if (i > 0)
+                  Divider(height: 1, thickness: 1, color: context.palette.line),
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.lg,
+                    vertical: 10,
+                  ),
+                  child: children[i],
+                ),
+              ],
+              if (note case final note?) ...[
+                if (children.isNotEmpty)
+                  Divider(height: 1, thickness: 1, color: context.palette.line),
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: context.palette.s2,
+                    borderRadius: const BorderRadius.vertical(
+                      bottom: Radius.circular(AppRadii.md - 1),
+                    ),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 10,
+                    ),
+                    child: DefaultTextStyle.merge(
+                      style: TextStyle(
+                        fontSize: AppType.caption,
+                        height: 1.5,
+                        color: context.palette.t3,
+                      ),
+                      child: note,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      const SizedBox(height: AppSpacing.xl),
+    ],
+  );
+}
+
+/// The control moves below the description when there isn't room for both.
+class SettingsRow extends StatelessWidget {
+  const SettingsRow({
+    super.key,
+    required this.title,
+    this.description = '',
+    this.titleColor,
+    this.descriptionColor,
+    this.trailing,
+    this.footer,
+    this.controlWidth = 300,
+  });
+
+  final String title, description;
+  final Color? titleColor, descriptionColor;
+  final Widget? trailing, footer;
+  final double controlWidth;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final label = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          title,
+          style: TextStyle(
+            fontSize: AppType.body,
+            fontWeight: FontWeight.w600,
+            color: titleColor ?? p.t1,
+          ),
+        ),
+        if (description.isNotEmpty)
+          Text(
+            description,
+            style: TextStyle(
+              fontSize: AppType.caption,
+              height: 1.5,
+              color: descriptionColor ?? p.t3,
+            ),
+          ),
+      ],
+    );
+    final control = trailing;
+    return ConstrainedBox(
+      // Group rows add 10px above and below this 36px minimum content.
+      constraints: const BoxConstraints(minHeight: 36),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (control == null)
+            label
+          else
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final scale =
+                    MediaQuery.textScalerOf(context).scale(AppType.label) /
+                    AppType.label;
+                final preferredWidth = control is Switch ? 56.0 : controlWidth;
+                final inline =
+                    constraints.maxWidth >=
+                    preferredWidth + AppSpacing.lg + 155 * scale;
+                final field = ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: preferredWidth),
+                  child: control is SettingsSelect
+                      ? control
+                      : FocusOutline(color: p.focus, child: control),
+                );
+                return Flex(
+                  direction: inline ? Axis.horizontal : Axis.vertical,
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: inline
+                      ? CrossAxisAlignment.center
+                      : CrossAxisAlignment.start,
+                  children: [
+                    if (inline) Expanded(child: label) else label,
+                    SizedBox(
+                      width: inline ? AppSpacing.lg : 0,
+                      height: inline ? 0 : AppSpacing.sm,
+                    ),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      widthFactor: inline ? 1 : null,
+                      child: field,
+                    ),
+                  ],
+                );
+              },
+            ),
+          if (footer != null) ...[
+            const SizedBox(height: AppSpacing.sm),
+            footer!,
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Non-modal feedback for context such as playback confirmation or key capture.
+class SettingsInfo extends StatelessWidget {
+  const SettingsInfo({
+    super.key,
+    required this.icon,
+    required this.child,
+    this.color,
+  });
+
+  final IconData icon;
+  final Widget child;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.lg),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: p.s1,
+          borderRadius: BorderRadius.circular(AppRadii.md),
+          border: Border.all(color: p.line),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.lg,
+            vertical: AppSpacing.md,
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ExcludeSemantics(
+                child: Icon(icon, size: 16, color: color ?? p.t3),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              Expanded(
+                child: DefaultTextStyle.merge(
+                  style: TextStyle(
+                    fontSize: AppType.caption,
+                    height: 1.5,
+                    color: p.t2,
+                  ),
+                  child: child,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

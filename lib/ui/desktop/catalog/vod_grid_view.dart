@@ -1,438 +1,634 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+
 import '../../../core/api/models/vod_models.dart';
 import '../../theme/app_palette.dart';
-import '../widgets/app_motion.dart';
-import '../widgets/focus_ring.dart';
 import '../../theme/app_tokens.dart';
+import '../components/curtain_panels.dart';
+import '../widgets/focus_ring.dart';
 import 'poster_image.dart';
+import 'search_site_groups.dart';
 
-/// 网格布局参数（真实网格与骨架屏共用：同列数、同间距、同宽高比，
-/// 保证加载完成时布局不跳变——skill 规则 `content-jumping`）。
 abstract final class VodGridMetrics {
-  /// 卡片最小宽度，用于计算自适应列数（约 160~200px 的中间值）
-  static const double cardMinWidth = 175;
-
-  /// 标准影视海报比例（宽 / 高）
-  static const double cardAspectRatio = 0.65;
-
-  /// 网格间距（横向 / 纵向）
-  static const double spacing = 14;
-
-  /// 网格内边距
-  static const EdgeInsets padding =
-      EdgeInsets.all(8);
-
-  /// 按可用宽度计算列数（3–8 列）
-  static int crossAxisCount(double maxWidth) =>
-      (maxWidth / cardMinWidth).floor().clamp(3, 8);
-
-  /// 海报解码目标宽度（与卡片实际显示宽度同量级，避免整张 4000px 原图进内存）
+  static const double spacing = AppSpacing.lg;
   static const int posterCacheWidth = 512;
+  static const _rowPosterSize = Size(60, 90);
+  static const _posterHoverScale = 1.03;
+
+  static double gutter(double width) =>
+      width >= 1160 ? AppSpacing.page : AppSpacing.xl;
+
+  static ({
+    EdgeInsets padding,
+    SliverGridDelegate delegate,
+    double caption,
+    int titleLines,
+    Size posterSize,
+  })
+  layout(
+    BuildContext context,
+    double width, {
+    bool search = false,
+    bool inPage = false,
+  }) {
+    final inset = gutter(width);
+    final available = math.max(1.0, width - 2 * inset);
+    final cols = search
+        ? (width >= 740 ? 2 : 1)
+        : ((available + spacing) / (150 + spacing)).floor().clamp(2, 8);
+    final w = (available - (cols - 1) * spacing) / cols;
+    final posterSize = search ? _rowPosterSize : Size(w, w * 1.5);
+    final scaler = MediaQuery.textScalerOf(context);
+    final titleLines =
+        width < 960 || scaler.scale(AppType.label) > AppType.label ? 2 : 1;
+    final caption = math.max(
+      44.0,
+      AppSpacing.sm +
+          (scaler.scale(AppType.label) * 1.4).ceil() * titleLines +
+          (scaler.scale(AppType.caption) * 1.5).ceil(),
+    );
+    return (
+      padding: inPage
+          ? EdgeInsets.symmetric(horizontal: inset)
+          : EdgeInsets.fromLTRB(inset, AppSpacing.sm, inset, AppSpacing.xl),
+      delegate: SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: cols,
+        crossAxisSpacing: spacing,
+        mainAxisSpacing: search ? AppSpacing.sm : AppSpacing.xl,
+        mainAxisExtent: search
+            ? math.max(
+                108.0,
+                scaler.scale(AppType.title) * 1.4 +
+                    scaler.scale(AppType.caption) * 3 +
+                    26,
+              )
+            : posterSize.height + caption,
+      ),
+      caption: caption,
+      titleLines: titleLines,
+      posterSize: posterSize,
+    );
+  }
 }
 
-/// 桌面端影视海报流瀑布网格组件（精准复现线框图视觉规范）
 class VodGridView extends StatelessWidget {
-  final List<VodItem> items;
-  final ValueChanged<VodItem> onItemTap;
-
-  /// 逐条决定海报解码器（可选）。
-  ///
-  /// 返回 null 时用默认的 `ResizeImage(NetworkImage(...))`。豆瓣图床必须走
-  /// [DoubanPosterImage]：`NetworkImage` 加头用 `headers.add`，会和 `dart:io`
-  /// 默认 UA 叠成两条，豆瓣直接 403（§17 实测）。
-  final ImageProvider? Function(VodItem item)? imageProviderFor;
-
-  /// 外部滚动控制器（首页无限滚动要读 `maxScrollExtent` 判断是否需要续页）
-  final ScrollController? controller;
-
   const VodGridView({
     super.key,
     required this.items,
     required this.onItemTap,
     this.imageProviderFor,
     this.controller,
+    this.searchResults = false,
+    this.horizontalRows = false,
+    this.searchQuery,
+    this.asSliver = false,
   });
+  final List<VodItem> items;
+  final ValueChanged<VodItem> onItemTap;
+  final ImageProvider? Function(VodItem)? imageProviderFor;
+  final ScrollController? controller;
+  final bool searchResults, horizontalRows, asSliver;
+  final String? searchQuery;
 
   @override
   Widget build(BuildContext context) {
     if (items.isEmpty) {
-      return const AppEmptyState(
+      const empty = CurtainStatusPanel(
         icon: Icons.movie_outlined,
         title: '当前分类暂无影视内容',
         message: '试试其他分类，或切换片源后重新查看。',
       );
+      return asSliver ? const SliverToBoxAdapter(child: empty) : empty;
+    }
+    final horizontal = horizontalRows || searchResults;
+    final itemIndexes = searchResults
+        ? {for (final (index, item) in items.indexed) ObjectKey(item): index}
+        : null;
+    final ChildIndexGetter? findItemIndex = itemIndexes == null
+        ? null
+        : (key) => itemIndexes[key];
+    Widget grid(BuildContext context, double width) {
+      final layout = VodGridMetrics.layout(
+        context,
+        width,
+        search: horizontal,
+        inPage: asSliver,
+      );
+      final dpr = MediaQuery.devicePixelRatioOf(context);
+      final scale = horizontal ? dpr : dpr * VodGridMetrics._posterHoverScale;
+      // Bucket physical sizes so tiny window resizes keep the same cache key.
+      int pixelTier(double length) =>
+          math.max(1, (length * scale / 32).ceil()) * 32;
+      final pixelWidth = pixelTier(layout.posterSize.width);
+      final pixelHeight = pixelTier(layout.posterSize.height);
+      Widget itemBuilder(BuildContext context, int index) {
+        final item = items[index];
+        final image =
+            imageProviderFor?.call(item) ??
+            coverPosterImageProvider(
+              item.pic,
+              pixelWidth: pixelWidth,
+              pixelHeight: pixelHeight,
+              maxWidth: horizontal ? 240 : VodGridMetrics.posterCacheWidth,
+            );
+        return _CatalogCard(
+          key: searchResults ? ObjectKey(item) : null,
+          item: item,
+          image: image,
+          onOpen: () => onItemTap(item),
+          horizontal: horizontal,
+          searchResult: searchResults,
+          query: searchQuery,
+          caption: layout.caption,
+          titleLines: layout.titleLines,
+        );
+      }
+
+      if (asSliver) {
+        return SliverPadding(
+          padding: layout.padding,
+          sliver: SliverGrid.builder(
+            gridDelegate: layout.delegate,
+            itemCount: items.length,
+            itemBuilder: itemBuilder,
+            findChildIndexCallback: findItemIndex,
+          ),
+        );
+      }
+      return GridView.builder(
+        controller: controller,
+        padding: layout.padding,
+        gridDelegate: layout.delegate,
+        itemCount: items.length,
+        itemBuilder: itemBuilder,
+        findChildIndexCallback: findItemIndex,
+      );
     }
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        return GridView.builder(
-          controller: controller,
-          padding: VodGridMetrics.padding,
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: VodGridMetrics.crossAxisCount(constraints.maxWidth),
-            childAspectRatio: VodGridMetrics.cardAspectRatio,
-            crossAxisSpacing: VodGridMetrics.spacing,
-            mainAxisSpacing: VodGridMetrics.spacing,
-          ),
-          itemCount: items.length,
-          itemBuilder: (context, index) {
-            final item = items[index];
-            return _VodCard(
-              item: item,
-              index: index,
-              poster: imageProviderFor?.call(item) ??
-                  posterImageProvider(item.pic,
-                      targetWidth: VodGridMetrics.posterCacheWidth),
-              onTap: () => onItemTap(item),
-            );
-          },
-        );
-      },
-    );
+    return asSliver
+        ? SliverLayoutBuilder(
+            builder: (context, c) => grid(context, c.crossAxisExtent),
+          )
+        : LayoutBuilder(builder: (context, c) => grid(context, c.maxWidth));
   }
 }
 
-class _VodCard extends StatefulWidget {
-  final VodItem item;
-  final int index;
-  final VoidCallback onTap;
-
-  /// 海报解码器（默认 `ResizeImage(NetworkImage(...))`；豆瓣图床由外部注入）
-  final ImageProvider? poster;
-
-  const _VodCard({
+class _CatalogCard extends StatefulWidget {
+  const _CatalogCard({
+    super.key,
     required this.item,
-    required this.index,
-    required this.onTap,
-    required this.poster,
+    required this.image,
+    required this.onOpen,
+    required this.horizontal,
+    required this.searchResult,
+    required this.query,
+    required this.caption,
+    required this.titleLines,
   });
+  final VodItem item;
+  final ImageProvider? image;
+  final VoidCallback onOpen;
+  final bool horizontal, searchResult;
+  final String? query;
+  final double caption;
+  final int titleLines;
 
   @override
-  State<_VodCard> createState() => _VodCardState();
+  State<_CatalogCard> createState() => _CatalogCardState();
 }
 
-class _VodCardState extends State<_VodCard> {
-  bool _isHovered = false;
+class _CatalogCardState extends State<_CatalogCard> {
+  bool _hover = false;
+  bool _focus = false;
 
-  /// 悬停动效节奏（D2）：进入 200ms / 离开 140ms——离开更快才「跟手」。
-  Duration get _hoverMotion => AppMotion.durationOf(
-      context, _isHovered ? AppMotion.enter : AppMotion.exit);
-
-  /// 计算顶部左侧标签（如：「豆瓣热播」「4K」「1080P」「更新至xx集」）。
-  ///
-  /// B2 角标真实性：只在有真实信息时渲染——已移除「豆瓣热播」等假数据兜底，
-  /// 无信息返回 null（角标不渲染）。
-  String? _resolveTopBadge() {
+  String? get _badge {
     if (widget.item.isFolder) return '目录';
-    if (widget.item.tag != null && widget.item.tag!.isNotEmpty) {
-      return widget.item.tag!;
-    }
-    if (widget.item.remarks != null && widget.item.remarks!.isNotEmpty) {
-      final r = widget.item.remarks!;
-      if (r.contains('4K') ||
-          r.contains('1080P') ||
-          r.contains('HD') ||
-          r.contains('更新至') ||
-          r.contains('完结') ||
-          r.contains('超清')) {
-        return r;
-      }
-    }
-    return null;
-  }
-
-  /// 评分文本；只在有真实评分时返回（B2：不再用备注/年份/「评分 8.5」兜底）。
-  String? _resolveScoreText() {
-    final score = widget.item.score;
-    if (score == null || score.isEmpty) return null;
-    return score;
+    final tag = widget.item.tag?.trim() ?? '';
+    if (tag.isNotEmpty) return tag;
+    final remarks = widget.item.remarks ?? '';
+    return const ['4K', '1080P', 'HD', '更新至', '完结', '超清'].any(remarks.contains)
+        ? remarks
+        : null;
   }
 
   @override
   Widget build(BuildContext context) {
-    final palette = AppPalette.of(context);
-    final topBadge = _resolveTopBadge();
-    final scoreText = _resolveScoreText();
-
-    return MouseRegion(
-        onEnter: (_) => setState(() => _isHovered = true),
-        onExit: (_) => setState(() => _isHovered = false),
-        cursor: SystemMouseCursors.click,
-        // invariant: 缩放包住焦点环，描边与卡片始终使用同一尺寸。
-        child: AnimatedScale(
-          scale: _isHovered && !AppMotion.reduced(context) ? 1.02 : 1.0,
-          duration: _hoverMotion,
-          curve: AppMotion.ease,
+    final item = widget.item;
+    final active = _hover || _focus;
+    final radius = BorderRadius.circular(
+      widget.horizontal ? AppRadii.md : AppRadii.sm,
+    );
+    return Tooltip(
+      message: item.name,
+      excludeFromSemantics: true,
+      child: Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        includeSemantics: false,
+        onFocusChange: (value) {
+          if (_focus != value) setState(() => _focus = value);
+        },
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          onEnter: (_) => setState(() => _hover = true),
+          onExit: (_) => setState(() => _hover = false),
           child: FocusRing(
-            onTap: widget.onTap,
-            semanticLabel: widget.item.name,
-            borderRadius: const BorderRadius.all(Radius.circular(AppRadii.lg)),
+            onTap: widget.onOpen,
+            borderRadius: radius,
+            semanticLabel: item.name,
             child: GestureDetector(
-              onTap: widget.onTap,
-              child: AnimatedContainer(
-                duration: _hoverMotion,
-                curve: AppMotion.ease,
+              behavior: HitTestBehavior.opaque,
+              onTap: widget.onOpen,
+              excludeFromSemantics: true,
+              child: widget.horizontal
+                  ? _row(context, active)
+                  : _poster(context, active),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _row(BuildContext context, bool active) {
+    final p = context.palette;
+    final item = widget.item;
+    final details = _metadata([item.year, item.typeName, item.area]);
+    final remark = _metadata([item.remarks]);
+    final source = searchSiteGroupName(item);
+    final score = item.score?.trim() ?? '';
+    final cap = TextStyle(fontSize: AppType.caption, height: 1.5, color: p.t3);
+    final caption = widget.searchResult ? source : score;
+    final style = TextStyle(
+      fontSize: AppType.title,
+      height: 1.4,
+      fontWeight: FontWeight.w600,
+      color: p.t1,
+    );
+    final query = widget.query;
+    final Iterable<Match> hits = query == null || query.isEmpty
+        ? const <Match>[]
+        : RegExp(
+            RegExp.escape(query),
+            caseSensitive: false,
+          ).allMatches(item.name);
+    final decoratedName = <InlineSpan>[];
+    var offset = 0;
+    for (final hit in hits) {
+      if (hit.start > offset)
+        decoratedName.add(
+          TextSpan(text: item.name.substring(offset, hit.start)),
+        );
+      decoratedName.add(
+        TextSpan(
+          text: hit.group(0),
+          style: TextStyle(color: p.ink),
+        ),
+      );
+      offset = hit.end;
+    }
+    if (offset < item.name.length)
+      decoratedName.add(TextSpan(text: item.name.substring(offset)));
+    return DecoratedBox(
+      key: ValueKey('catalog-result-${item.id}'),
+      decoration: BoxDecoration(
+        color: active ? p.s2 : p.s1,
+        border: Border.all(color: active ? p.lineStrong : p.line),
+        borderRadius: BorderRadius.circular(AppRadii.md),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(9, 9, 13, 9),
+        child: Row(
+          spacing: AppSpacing.lg,
+          children: [
+            SizedBox(
+              key: ValueKey('catalog-poster-${item.id}'),
+              width: VodGridMetrics._rowPosterSize.width,
+              height: VodGridMetrics._rowPosterSize.height,
+              child: DecoratedBox(
                 decoration: BoxDecoration(
-                  color: Colors.transparent,
-                  borderRadius: BorderRadius.circular(AppRadii.lg),
+                  borderRadius: BorderRadius.circular(AppRadii.xs),
+                  boxShadow: AppShadows.level1(Theme.of(context).brightness),
                 ),
-                clipBehavior: Clip.antiAlias,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(AppRadii.xs),
+                  child: _image(context, thumbnail: true),
+                ),
+              ),
+            ),
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: AppSpacing.xs,
+                children: [
+                  Text.rich(
+                    TextSpan(children: decoratedName),
+                    style: style,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  if (details.isNotEmpty)
+                    Text(
+                      details,
+                      style: cap,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  if (caption.isNotEmpty || remark.isNotEmpty)
+                    Row(
+                      spacing: AppSpacing.sm,
+                      children: [
+                        if (caption.isNotEmpty)
+                          Flexible(
+                            child: _Badge(
+                              label: caption,
+                              bg: p.s3,
+                              fg: p.t2,
+                              icon: widget.searchResult
+                                  ? Icons.storage_rounded
+                                  : Icons.star_rounded,
+                            ),
+                          ),
+                        if (remark.isNotEmpty)
+                          Expanded(
+                            child: Text(
+                              remark,
+                              style: cap.copyWith(color: p.t2),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ],
+                    ),
+                ],
+              ),
+            ),
+            ExcludeSemantics(
+              child: Icon(Icons.chevron_right_rounded, color: p.t3, size: 17.5),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _poster(BuildContext context, bool active) {
+    final item = widget.item;
+    final p = context.palette;
+    final radius = BorderRadius.circular(AppRadii.sm);
+    final score = item.score?.trim() ?? '';
+    final badge = _badge;
+    final details = _metadata([item.year, item.remarks ?? item.typeName]);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: radius,
+              boxShadow: active
+                  ? AppShadows.level2(Theme.of(context).brightness)
+                  : AppShadows.level1(Theme.of(context).brightness),
+            ),
+            child: CustomPaint(
+              key: ValueKey('catalog-poster-${item.id}'),
+              foregroundPainter: active ? _PosterOutline(p.ink) : null,
+              child: ClipRRect(
+                borderRadius: radius,
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    // 1. 全景海报封面（Netflix 式画报铺满）
-                    //
-                    // 直播频道常见「无台标」（pic 为空）。此前仍会构造
-                    // NetworkImage('') 并真的发起请求，加载失败后再走 errorBuilder：
-                    // 上千个频道滚动时就是上千次无效请求 + 异常上报，直接拖垮滚动。
-                    // 空 URL 直接渲染占位，不发请求。
-                    if (widget.item.pic.trim().isEmpty || widget.poster == null)
-                      Container(
-                        color: palette.raised,
-                        child: Center(
-                          child: Icon(
-                            Icons.movie_creation_outlined,
-                            size: 40,
-                            color: palette.textDim,
-                          ),
-                        ),
-                      )
-                    else
-                      Image(
-                        image: widget.poster!,
-                        fit: BoxFit.cover,
-                        errorBuilder: (context, error, stackTrace) => Container(
-                          color: palette.raised,
-                          child: Center(
-                            child: Icon(
-                              Icons.movie_creation_outlined,
-                              size: 40,
-                              color: palette.textDim,
-                            ),
-                          ),
-                        ),
+                    AnimatedScale(
+                      scale: active && !AppMotion.reduced(context)
+                          ? VodGridMetrics._posterHoverScale
+                          : 1,
+                      duration: AppMotion.durationOf(
+                        context,
+                        active ? AppMotion.enter : AppMotion.exit,
                       ),
-
-                    // 2. 底部电影级平滑黑场渐变（从透明平滑过渡至浓郁深黑，保证标题绝对可读）
-                    Positioned.fill(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            stops: const [0.0, 0.45, 0.72, 1.0],
-                            colors: [
-                              Colors.transparent,
-                              Colors.transparent,
-                              Colors.black.withValues(alpha: 0.65),
-                              Colors.black.withValues(alpha: 0.92),
-                            ],
-                          ),
-                        ),
-                      ),
+                      curve: AppMotion.ease,
+                      child: _image(context),
                     ),
-
-                    // 3. 悬停微光：底部再压一层极轻的通透流光，不参与描边
-                    if (_isHovered)
-                      Positioned.fill(
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              colors: [
-                                palette.accentInk.withValues(alpha: 0.10),
-                                Colors.transparent,
-                              ],
-                            ),
-                            borderRadius:
-                                BorderRadius.circular(AppRadii.lg),
-                          ),
-                        ),
-                      ),
-
-                    // 4. 左上角信息角标（Infuse 磨砂玻璃胶囊：仅真实信息时渲染）
-                    if (topBadge != null)
+                    if (badge != null)
                       Positioned(
-                        left: 8,
-                        top: 8,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 7, vertical: 3.5),
-                          decoration: BoxDecoration(
-                            color: const Color(0xB3121218),
-                            borderRadius: BorderRadius.circular(AppRadii.xs),
-                            border: Border.all(
-                              color: const Color(0x33FFFFFF),
-                              width: 0.8,
-                            ),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withValues(alpha: 0.35),
-                                blurRadius: 4,
-                                offset: const Offset(0, 1),
-                              ),
-                            ],
-                          ),
-                          child: Text(
-                            topBadge,
-                            style: const TextStyle(
-                              color: Color(0xFFF2F4F8),
-                              fontSize: AppType.caption,
-                              fontWeight: FontWeight.w600,
-                              letterSpacing: 0.2,
-                            ),
-                            maxLines: 1,
+                        top: AppSpacing.sm,
+                        left: AppSpacing.sm,
+                        right: AppSpacing.sm,
+                        child: Align(
+                          alignment: Alignment.topLeft,
+                          child: _Badge(
+                            label: badge,
+                            fg: AppOverlay.foreground,
+                            bg: AppOverlay.chip,
                           ),
                         ),
                       ),
-
-                    // 5. 底部信息区：标题 + 评分/备注（悬浮式融合，告别生硬色块拼接）
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Tooltip(
-                              message: widget.item.name,
-                              excludeFromSemantics: true,
-                              child: Text(
-                                widget.item.name,
-                                style: TextStyle(
-                                  color: _isHovered
-                                      ? Colors.white
-                                      : const Color(0xFFF0F1F5),
-                                  fontSize: AppType.label,
-                                  fontWeight: _isHovered
-                                      ? FontWeight.bold
-                                      : FontWeight.w600,
-                                  letterSpacing: 0.2,
-                                  shadows: const [
-                                    Shadow(
-                                      color: Color(0xCC000000),
-                                      blurRadius: 4,
-                                      offset: Offset(0, 1),
-                                    ),
-                                  ],
-                                ),
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-
-                            // 评分角标（有真实评分时显示在标题下方）
-                            if (scoreText != null) ...[
-                              const SizedBox(height: 4),
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  const Icon(
-                                    Icons.star_rounded,
-                                    size: 13,
-                                    color: Color(0xFFFFC107),
-                                  ),
-                                  const SizedBox(width: 3),
-                                  Flexible(
-                                    child: Text(
-                                      scoreText,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        color: Color(0xFFFFC107),
-                                        fontSize: AppType.caption,
-                                        fontWeight: FontWeight.bold,
-                                        fontFeatures: [
-                                          FontFeature.tabularFigures()
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ),
-
-                    // 6. 描边（最上层）：必须压在内容之上——画在 decoration 上会被
-                    //    不透明海报盖住，且居中描边被圆角裁掉一半，四个角就"消失"了。
-                    Positioned.fill(
-                      child: IgnorePointer(
-                        child: TweenAnimationBuilder<double>(
-                          tween: Tween<double>(end: _isHovered ? 1 : 0),
-                          duration: _hoverMotion,
-                          curve: AppMotion.ease,
-                          builder: (context, t, _) => CustomPaint(
-                            painter: _CardRingPainter(
-                              color: Color.lerp(context.glassBorder,
-                                  palette.accentInk, t)!,
-                              width: 1 + 0.6 * t,
-                              radius: AppRadii.lg,
+                    if (active) ...[
+                      Center(
+                        child: DecoratedBox(
+                          decoration: const BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: AppOverlay.foreground,
+                          ),
+                          child: SizedBox.square(
+                            dimension: 44,
+                            child: Icon(
+                              item.isFolder
+                                  ? Icons.folder_open_outlined
+                                  : Icons.play_arrow_rounded,
+                              size: 20,
+                              color: AppOverlay.ink,
                             ),
                           ),
                         ),
                       ),
-                    ),
+                      if (score.isNotEmpty)
+                        Positioned(
+                          right: AppSpacing.sm,
+                          top: AppSpacing.sm,
+                          child: _Badge(
+                            label: score,
+                            fg: AppOverlay.foreground,
+                            bg: AppOverlay.chip,
+                            icon: Icons.star_rounded,
+                            iconColor: AppOverlay.star,
+                          ),
+                        ),
+                    ],
                   ],
                 ),
               ),
             ),
           ),
-        ));
+        ),
+        SizedBox(
+          height: widget.caption,
+          child: Padding(
+            padding: const EdgeInsets.only(top: AppSpacing.sm),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Flexible(
+                  child: Text(
+                    item.name,
+                    maxLines: widget.titleLines,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: AppType.label,
+                      height: 1.4,
+                      fontWeight: FontWeight.w500,
+                      color: p.t1,
+                    ),
+                  ),
+                ),
+                if (details.isNotEmpty)
+                  Flexible(
+                    child: Text(
+                      details,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: AppType.caption,
+                        height: 1.5,
+                        color: p.t3,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _image(BuildContext context, {bool thumbnail = false}) {
+    final p = context.palette;
+    final item = widget.item;
+    final fallback = ExcludeSemantics(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [p.s3, p.s1],
+          ),
+        ),
+        child: item.isFolder || thumbnail
+            ? Center(
+                child: Icon(
+                  item.isFolder
+                      ? Icons.folder_outlined
+                      : Icons.movie_creation_outlined,
+                  color: p.t2,
+                ),
+              )
+            : Padding(
+                padding: const EdgeInsets.all(AppSpacing.md),
+                child: Align(
+                  alignment: Alignment.bottomLeft,
+                  child: RichText(
+                    text: TextSpan(
+                      text: item.name,
+                      style: DefaultTextStyle.of(context).style.copyWith(
+                        fontSize: AppType.h2,
+                        height: 1.3,
+                        color: p.t2,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    textScaler: MediaQuery.textScalerOf(context),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+      ),
+    );
+    return widget.image == null
+        ? fallback
+        : Image(
+            image: widget.image!,
+            fit: BoxFit.cover,
+            excludeFromSemantics: true,
+            errorBuilder: (_, _, _) => fallback,
+          );
   }
 }
 
-/// 卡片描边：[width] 的中心线整体内缩半个线宽，整条线都落在卡片内侧。
-///
-/// 为什么不用 `Border.all`：它在圆角矩形上是**居中**描边（`deflate(width / 2)`），
-/// 一半落在盒子外；卡片又被 `Clip.antiAlias` 按同一圆角裁剪，外半被吃掉，角落只剩
-/// 亚像素混合，视觉上"四角没有描边"（2026-10-22 像素实测：四角 12×12 区域内
-/// accent 命中数为 0）。改成内缩描边后，四个角是完整圆弧。
-class _CardRingPainter extends CustomPainter {
-  const _CardRingPainter({
-    required this.color,
-    required this.width,
-    required this.radius,
-  });
+String _metadata(List<String?> parts) => parts
+    .whereType<String>()
+    .map((value) => value.trim())
+    .where((value) => value.isNotEmpty)
+    .join(' · ');
 
+class _Badge extends StatelessWidget {
+  const _Badge({
+    required this.label,
+    required this.fg,
+    required this.bg,
+    this.icon,
+    this.iconColor,
+  });
+  final String label;
+  final Color fg, bg;
+  final Color? iconColor;
+  final IconData? icon;
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: bg,
+      borderRadius: BorderRadius.circular(AppRadii.xs),
+    ),
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 20),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 5,
+          children: [
+            if (icon != null) Icon(icon, color: iconColor ?? fg, size: 13.75),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: AppType.caption,
+                  color: fg,
+                  fontWeight: FontWeight.w600,
+                  fontFeatures: AppType.numbers,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+class _PosterOutline extends CustomPainter {
+  const _PosterOutline(this.color);
   final Color color;
-  final double width;
-  final double radius;
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (width <= 0 || size.isEmpty) return;
-    final inset = width / 2;
-    final rect = Rect.fromLTWH(
-      inset,
-      inset,
-      size.width - width,
-      size.height - width,
-    );
+    final inset = AppFocus.ringWidth / 2;
+    final rect = (Offset.zero & size).deflate(inset);
     if (rect.isEmpty) return;
-    final rrect = RRect.fromRectAndRadius(
-      rect,
-      Radius.circular((radius - inset).clamp(0.0, radius)),
-    );
     canvas.drawRRect(
-      rrect,
+      RRect.fromRectAndRadius(rect, Radius.circular(AppRadii.sm - inset)),
       Paint()
         ..color = color
         ..style = PaintingStyle.stroke
-        ..strokeWidth = width
-        ..isAntiAlias = true,
+        ..strokeWidth = AppFocus.ringWidth,
     );
   }
 
   @override
-  bool shouldRepaint(_CardRingPainter oldDelegate) =>
-      oldDelegate.color != color ||
-      oldDelegate.width != width ||
-      oldDelegate.radius != radius;
+  bool shouldRepaint(_PosterOutline old) => old.color != color;
 }

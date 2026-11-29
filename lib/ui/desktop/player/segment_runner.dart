@@ -57,10 +57,14 @@ class SegmentPlaybackRunner extends StatefulWidget {
     required this.nav,
     required this.engine,
     required this.onNotice,
+    this.showPrompt = true,
+    this.onUndoChanged,
   });
 
   final PlayerSegmentsNav nav;
   final MpvPlayerEngine engine;
+  final bool showPrompt;
+  final ValueChanged<bool>? onUndoChanged;
 
   /// OSD 提示（图标 + 文案）
   final void Function(IconData icon, String text) onNotice;
@@ -99,7 +103,7 @@ class _SegmentPlaybackRunnerState extends State<SegmentPlaybackRunner> {
   void dispose() {
     _sub?.cancel();
     // 退出时提醒还在：按「没撤销」结算（用户没有表示异议）
-    _settleUndo(disputed: false);
+    _settleUndo(disputed: false, closing: true);
     _restoreMute();
     super.dispose();
   }
@@ -155,6 +159,7 @@ class _SegmentPlaybackRunnerState extends State<SegmentPlaybackRunner> {
       _undoable = s;
       _undoableKey = widget.nav.state.value.episode?.key;
       _undoTimer = Timer(SegmentPlaybackRunner.undoWindow, () => _settleUndo(disputed: false));
+      widget.onUndoChanged?.call(true);
     }
     setState(() {});
   }
@@ -176,7 +181,7 @@ class _SegmentPlaybackRunnerState extends State<SegmentPlaybackRunner> {
   }
 
   /// 结束当前提醒并上报结论（每个片段只上报一次）。
-  void _settleUndo({required bool disputed}) {
+  void _settleUndo({required bool disputed, bool closing = false}) {
     _undoTimer?.cancel();
     _undoTimer = null;
     final s = _undoable;
@@ -186,7 +191,10 @@ class _SegmentPlaybackRunnerState extends State<SegmentPlaybackRunner> {
     _undoableKey = null;
     final report = widget.nav.onFeedback;
     if (report != null) unawaited(report(s, disputed: disputed, episodeKey: key));
-    if (mounted) setState(() {});
+    if (!closing) {
+      widget.onUndoChanged?.call(false);
+      setState(() {});
+    }
   }
 
   void _restoreMute() {
@@ -206,6 +214,7 @@ class _SegmentPlaybackRunnerState extends State<SegmentPlaybackRunner> {
 
   @override
   Widget build(BuildContext context) {
+    if (!widget.showPrompt) return const SizedBox.shrink();
     final undoable = _undoable;
     if (undoable != null) {
       final done = undoable.action == SegmentAction.mute ? '已为你静音' : '已为你跳过';

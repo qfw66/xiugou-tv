@@ -49,7 +49,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
   late final TextEditingController _keyword;
   late final String _queryName;
   late final int? _episodeNumber;
-  late final bool _onlyCurrentEpisode;
+  late bool _onlyCurrentEpisode;
   late DanmakuSource _source;
   int _sourceRevision = 0;
 
@@ -185,13 +185,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    return Dialog(
-      backgroundColor: palette.panel,
-      insetPadding: const EdgeInsets.all(24),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppRadii.lg),
-        side: BorderSide(color: palette.borderStrong),
-      ),
+    return CurtainDialogSurface(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560),
         child: Padding(
@@ -401,7 +395,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
 
   Widget _buildRow(AppPalette palette, DanmakuSearchEntry entry, int index) {
     final state = widget.controller.value;
-    final current = state.candidate?.url == entry.candidate.url;
+    final current = widget.controller.isCurrentCandidate(entry.candidate);
     final loaded = current ? state.track?.length : null;
     final binding = _bindingUrl == entry.candidate.url;
     final detail = [

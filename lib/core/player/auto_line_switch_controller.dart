@@ -34,6 +34,9 @@ class AutoLineSwitchController {
 
   /// 同站线路耗尽时调用；为 null 时完全保持原行为（单线路也不 arm）。
   final AutoSwitchExhausted? onSameSiteExhausted;
+
+  /// Disabled hooks do not arm single-line sessions or consume exhaustion.
+  final bool Function()? isSameSiteExhaustionEnabled;
   final Duration debounce;
   final Duration earlyWindow;
 
@@ -68,6 +71,7 @@ class AutoLineSwitchController {
     this.onBusyChanged,
     this.isEnabled,
     this.onSameSiteExhausted,
+    this.isSameSiteExhaustionEnabled,
     this.debounce = const Duration(seconds: 2),
     this.earlyWindow = const Duration(seconds: 15),
     this.progressThreshold = const Duration(seconds: 1),
@@ -75,6 +79,9 @@ class AutoLineSwitchController {
 
   bool get isArmed => _armed != null;
   bool get isBusy => _inFlight;
+
+  bool get _hasExhaustionHook =>
+      onSameSiteExhausted != null && isSameSiteExhaustionEnabled?.call() != false;
 
   /// 在新播放会话建立后调用；会替换上一份会话状态。
   void arm({
@@ -92,10 +99,7 @@ class AutoLineSwitchController {
     _exhaustedReported = false;
     _cancelTimer();
     _attemptPending = false;
-    // 单线路默认不 arm；只有上层提供接管回调时，单线路也值得在失败后
-    // 通知一次（P0（2）跨站故障转移的入口）。
-    final canReportExhausted =
-        sources.length > 1 || onSameSiteExhausted != null;
+    final canReportExhausted = sources.length > 1 || _hasExhaustionHook;
     if (sources.isEmpty || !canReportExhausted || isEnabled?.call() == false) {
       _armed = null;
       return;
@@ -215,20 +219,14 @@ class AutoLineSwitchController {
     if (position >= armed.startPosition + earlyWindow) return;
 
     final session = _session;
-    final exhausted = onSameSiteExhausted;
-    final candidates = planLineCandidates(
-      sources: armed.sources,
-      currentSourceIndex: armed.currentSourceIndex,
-      episodeName: armed.episodeName,
-      currentEpisodeUrl: armed.currentEpisodeUrl,
-      tried: armed.tried,
-    );
+    final useExhaustionHook = _hasExhaustionHook;
+    final candidates = _candidates(armed);
     if (candidates.isEmpty) {
-      if (exhausted == null) {
-        onNotice(_defaultExhaustedNotice(armed));
+      if (!useExhaustionHook) {
+        if (armed.sources.length > 1) onNotice(_defaultExhaustedNotice(armed));
         return;
       }
-      _reportSameSiteExhausted(armed, session);
+      _reportSameSiteExhausted(armed, session, position);
       return;
     }
 
@@ -244,7 +242,7 @@ class AutoLineSwitchController {
         onNotice('线路「${armed.currentSourceName}」不可用，'
             '正在尝试「${candidate.source.name}」$basis…');
         final switched = await onCandidate(candidate, position, armed.epoch);
-        if (!canSwitch(armed.epoch)) return;
+        if (session != _session || !canSwitch(armed.epoch)) return;
         tried.add(candidate.key);
         _armed = armed.copyWith(tried: {...tried});
         if (switched) {
@@ -257,7 +255,7 @@ class AutoLineSwitchController {
           return;
         }
       }
-      if (exhausted == null) {
+      if (!useExhaustionHook) {
         onNotice(_defaultExhaustedNotice(armed));
       }
     } finally {
@@ -267,24 +265,37 @@ class AutoLineSwitchController {
 
     // 只有候选循环自然结束才走到这里；成功 / canSwitch 失效都会在 try 内
     // return。此时 busy 已在 finally 复位，上层可以安全弹框或开始跨站搜索。
-    if (exhausted != null && session == _session && !_disposed) {
-      _reportSameSiteExhausted(armed, session);
+    if (useExhaustionHook) {
+      _reportSameSiteExhausted(armed, session, position);
     }
   }
 
+  List<LineCandidate> _candidates(_ArmedState armed, {int max = 2}) =>
+      planLineCandidates(
+        sources: armed.sources,
+        currentSourceIndex: armed.currentSourceIndex,
+        episodeName: armed.episodeName,
+        currentEpisodeUrl: armed.currentEpisodeUrl,
+        tried: armed.tried,
+        maxCandidates: max,
+      );
+
   /// 同站线路真正耗尽后的唯一出口：每次会话最多回调一次。
-  void _reportSameSiteExhausted(_ArmedState armed, int session) {
+  void _reportSameSiteExhausted(
+      _ArmedState armed, int session, Duration position) {
     if (_exhaustedReported || _disposed) return;
-    if (session != _session || _armed == null) return;
-    final callback = onSameSiteExhausted;
-    if (callback == null) {
-      onNotice(_defaultExhaustedNotice(armed));
+    final current = _armed;
+    if (session != _session || current == null) return;
+    if (!_hasExhaustionHook || _candidates(current, max: 1).isNotEmpty) {
+      if (armed.sources.length > 1) onNotice(_defaultExhaustedNotice(armed));
       return;
     }
     _exhaustedReported = true;
     var handled = false;
     try {
-      handled = callback(armed.epoch, engine.position);
+      // A failed native open may have reset the engine's playhead.
+      handled = onSameSiteExhausted!(armed.epoch,
+          _later(armed.startPosition, _later(position, engine.position)));
     } catch (_) {
       // 上层的提示 / 搜索逻辑不能影响控制器的 busy 复位与后续会话。
       handled = false;

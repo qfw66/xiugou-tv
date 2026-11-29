@@ -1,8 +1,11 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import '../config/config_repository.dart';
+import '../config/models/history_record.dart';
 import 'models/player_state.dart';
 import 'player_engine.dart';
+import 'watch_snapshot_store.dart';
 
 /// 播放历史进度跟踪器：把播放引擎的实时位置持续写回对应的历史记录，
 /// 为断点续播与历史列表进度条提供数据。
@@ -15,6 +18,10 @@ class PlaybackHistoryTracker {
   final PlayerEngine _engine;
   final ConfigRepository _repository;
   final Duration saveInterval;
+  final WatchSnapshotStore? _snapshotStore;
+  final Future<Uint8List?> Function()? _captureSnapshot;
+  final Future<bool> Function(String, bool Function())? _writeSnapshot;
+  _WatchSnapshotTarget? _snapshotTarget;
 
   String? _activeRecordId;
   Duration? _lastSavedPosition;
@@ -26,14 +33,37 @@ class PlaybackHistoryTracker {
   bool _disposed = false;
 
   PlaybackHistoryTracker({
-    required PlayerEngine engine,
-    required ConfigRepository repository,
+    required this._engine,
+    required this._repository,
     this.saveInterval = const Duration(seconds: 5),
-  })  : _engine = engine,
-        _repository = repository;
+    this._snapshotStore,
+    this._captureSnapshot,
+    this._writeSnapshot,
+  });
 
   /// 当前正在跟踪的历史记录 ID（未跟踪时为 null）
   String? get activeRecordId => _activeRecordId;
+
+  /// Opaque cache key of the exact config, site, episode and history revision.
+  String? get snapshotOwner {
+    final target = _snapshotTarget;
+    final playback = target?.playback;
+    return playback != null && identical(playback.opened, _engine.currentSpec)
+        ? target?._key : null;
+  }
+
+  /// Bind only after a successful open/refresh. The displayed spec may be a
+  /// presentation copy; neither its URL nor the last persisted URL is an owner.
+  void bindSnapshot(String? owner, MediaPlaySpec opened, MediaPlaySpec shown) {
+    final target = _snapshotTarget;
+    if (target == null || !identical(_engine.currentSpec, opened)) return;
+    if (owner != target._key || opened.isLive || shown.isLive) {
+      _snapshotTarget = null;
+      return;
+    }
+    target.playback = (opened: opened, shown: shown);
+    target.pending = null;
+  }
 
   /// 开始跟踪指定历史记录；切换记录前会先把上一条的进度刷入。
   ///
@@ -42,16 +72,43 @@ class PlaybackHistoryTracker {
   /// [recordId] 为 null 表示停止跟踪，且不写入任何进度。
   /// [baseline] 记录「已落盘位置」的基线（用于刷新重载后跳过 seek 过渡期的回退事件）。
   /// [floor] 位置下限（低于该值的事件与落盘一律忽略，越过下限后自动解除）。
-  void track(String? recordId,
-      {bool flushPrevious = true, Duration? baseline, Duration? floor}) {
-    if (_disposed) return;
+  /// Returns the candidate key for [bindSnapshot] when attaching before open.
+  String? track(String? recordId,
+      {bool flushPrevious = true, Duration? baseline, Duration? floor,
+      bool waitForSnapshotCommit = false}) {
+    if (_disposed) return null;
     if (flushPrevious && _activeRecordId != null && _activeRecordId != recordId) {
       unawaited(flush());
     }
+    final previous = _snapshotTarget;
+    final continuing = recordId == _activeRecordId;
     _activeRecordId = recordId;
     _lastSavedPosition = baseline;
     _positionFloor = floor;
+    _snapshotTarget = null;
+    if (recordId != null &&
+        _snapshotStore != null &&
+        (_captureSnapshot != null || _writeSnapshot != null) &&
+        !_repository.historyIncognito) {
+      final record = _repository.findHistoryById(recordId);
+      if (record != null) {
+        final target = _WatchSnapshotTarget(record, _repository.currentConfigIdentity);
+        if (waitForSnapshotCommit) {
+          // Progress attaches before play(); the previous video is not ours.
+          _snapshotTarget = target;
+        } else if (continuing && previous != null && previous._key == target._key) {
+          _snapshotTarget = previous;
+        } else if (!continuing || flushPrevious) {
+          final playing = _engine.currentSpec;
+          if (playing != null && !playing.isLive && playing.url == record.playUrl) {
+            target.playback = (opened: playing, shown: playing);
+          }
+          _snapshotTarget = target;
+        }
+      }
+    }
     _ensureSubscribed();
+    return _snapshotTarget?._key;
   }
 
   /// 停止跟踪：写入最终进度并清除当前记录。
@@ -63,6 +120,7 @@ class PlaybackHistoryTracker {
     _activeRecordId = null;
     _lastSavedPosition = null;
     _positionFloor = null;
+    _snapshotTarget = null;
     await pending;
   }
 
@@ -103,6 +161,66 @@ class PlaybackHistoryTracker {
     unawaited(_writeProgress(recordId, position, _engine.duration));
   }
 
+  /// Capture while the media is still open. Once the frame is read, saving it
+  /// no longer depends on the player staying open, only on its history owner.
+  Future<void> captureExitSnapshot(MediaPlaySpec spec) {
+    final target = _snapshotTarget;
+    final playback = target?.playback;
+    if (target == null || playback == null || !identical(playback.shown, spec)) {
+      return Future.value();
+    }
+    // Back and window close may overlap. Both must wait for the same frame
+    // before either stops the player or detaches the history record.
+    final pending = target.pending;
+    if (pending != null) return pending;
+    final saving = _captureExitSnapshot(target, playback);
+    target.pending = saving;
+    return saving.whenComplete(() {
+      if (identical(target.pending, saving)) target.pending = null;
+    });
+  }
+
+  Future<void> _captureExitSnapshot(_WatchSnapshotTarget target,
+      ({MediaPlaySpec opened, MediaPlaySpec shown}) playback) async {
+    final store = _snapshotStore!;
+    final capture = _captureSnapshot;
+
+    bool ownsRecord() {
+      if (_disposed || _repository.historyIncognito ||
+          _repository.currentConfigIdentity != target.configIdentity) {
+        return false;
+      }
+      final latest = _repository.findHistoryById(target.record.id);
+      return latest != null && target.matches(latest);
+    }
+
+    var readingAllowed = true;
+    bool canReadFrame() => readingAllowed && identical(_snapshotTarget, target) &&
+        target.playback == playback && identical(_engine.currentSpec, playback.opened) &&
+        ownsRecord() && _engine.status != PlaybackStatus.idle &&
+        _engine.status != PlaybackStatus.error;
+
+    final position = _engine.position;
+    final floor = _positionFloor;
+    if ((floor != null && position < floor) || !canReadFrame()) {
+      return;
+    }
+    try {
+      final reading = capture != null ? capture() : store.readVideoFrame(
+          (path) => _writeSnapshot!(path, canReadFrame), isCurrent: canReadFrame);
+      final frame = await reading.timeout(const Duration(seconds: 1), onTimeout: () {
+        readingAllowed = false;
+        return null;
+      });
+      if (frame == null || !canReadFrame()) return;
+      await store
+          .save(target.configIdentity, target.record, frame, isCurrent: ownsRecord)
+          .timeout(const Duration(milliseconds: 450));
+    } catch (_) {
+      // Thumbnail failures do not block exiting or saving playback progress.
+    }
+  }
+
   void _onStatus(PlaybackStatus status) {
     if (_activeRecordId == null) return;
     switch (status) {
@@ -139,4 +257,18 @@ class PlaybackHistoryTracker {
     }
     _subscriptions.clear();
   }
+}
+
+class _WatchSnapshotTarget {
+  _WatchSnapshotTarget(this.record, this.configIdentity)
+      : _key = WatchSnapshotStore.keyFor(configIdentity, record);
+
+  final HistoryRecord record;
+  final String? configIdentity;
+  final String _key;
+  ({MediaPlaySpec opened, MediaPlaySpec shown})? playback;
+  Future<void>? pending;
+
+  bool matches(HistoryRecord candidate) =>
+      WatchSnapshotStore.keyFor(configIdentity, candidate) == _key;
 }

@@ -3,6 +3,8 @@ import '../../../core/config/config_repository.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
 import 'escape_closable.dart';
+import 'app_dialog.dart';
+import '../widgets/focus_ring.dart';
 
 /// 多仓（Depot）订阅选择弹窗：列出仓库清单，返回用户选择的条目下标；取消返回 null
 class DepotSelectionDialog extends StatelessWidget {
@@ -13,12 +15,7 @@ class DepotSelectionDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    return EscapeClosable(child: Dialog(
-      backgroundColor: palette.panel,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppRadii.lg),
-        side: BorderSide(color: palette.borderStrong, width: 1),
-      ),
+    return EscapeClosable(child: CurtainDialogSurface(
       child: Container(
         width: 560,
         constraints: const BoxConstraints(maxHeight: 520),
@@ -109,14 +106,15 @@ class _DepotEntryTileState extends State<_DepotEntryTile> {
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final entry = widget.entry;
-    return MouseRegion(
+    return FocusRing(semanticLabel: entry.name, onTap: widget.onTap,
+      borderRadius: BorderRadius.circular(AppRadii.md), child: MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
         onTap: widget.onTap,
         child: AnimatedContainer(
-          duration: AppMotion.base,
+          duration: AppMotion.hover,
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           decoration: BoxDecoration(
             color: _hovered ? palette.hover : palette.raised,
@@ -164,6 +162,6 @@ class _DepotEntryTileState extends State<_DepotEntryTile> {
           ),
         ),
       ),
-    );
+    ));
   }
 }

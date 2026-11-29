@@ -10,25 +10,58 @@ import '../../theme/app_tokens.dart';
 class VodListView extends StatelessWidget {
   final List<VodItem> items;
   final ValueChanged<VodItem> onItemTap;
+  final ScrollController? controller;
+  final bool asSliver;
+  final double gutter;
 
   const VodListView({
     super.key,
     required this.items,
     required this.onItemTap,
+    this.controller,
+    this.asSliver = false,
+    this.gutter = AppSpacing.lg,
   });
 
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final itemIndexes = {
+      for (final (index, item) in items.indexed) ObjectKey(item): index,
+    };
+    int? findItemIndex(Key key) => itemIndexes[key];
+    Widget row(BuildContext context, int index) {
+      final item = items[index];
+      return _VodListRow(
+        key: ObjectKey(item),
+        item: item,
+        onTap: () => onItemTap(item),
+      );
+    }
+
+    Widget separator(BuildContext context, int index) =>
+        Divider(height: 1, thickness: .6, color: palette.divider);
+    if (asSliver) {
+      return SliverPadding(
+        padding: EdgeInsets.symmetric(horizontal: gutter),
+        sliver: SliverList.separated(
+          itemCount: items.length,
+          itemBuilder: row,
+          separatorBuilder: separator,
+          findItemIndexCallback: findItemIndex,
+        ),
+      );
+    }
     return ListView.separated(
-      padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 12.0),
+      controller: controller,
+      padding: EdgeInsets.symmetric(
+        horizontal: gutter,
+        vertical: AppSpacing.md,
+      ),
       itemCount: items.length,
-      separatorBuilder: (_, __) =>
-          Divider(height: 1, thickness: 0.6, color: palette.divider),
-      itemBuilder: (context, index) {
-        final item = items[index];
-        return _VodListRow(item: item, onTap: () => onItemTap(item));
-      },
+      separatorBuilder: separator,
+      itemBuilder: row,
+      findItemIndexCallback: findItemIndex,
     );
   }
 }
@@ -37,7 +70,7 @@ class _VodListRow extends StatefulWidget {
   final VodItem item;
   final VoidCallback onTap;
 
-  const _VodListRow({required this.item, required this.onTap});
+  const _VodListRow({super.key, required this.item, required this.onTap});
 
   @override
   State<_VodListRow> createState() => _VodListRowState();
@@ -59,10 +92,11 @@ class _VodListRowState extends State<_VodListRow> {
 
   /// 悬停节奏（D2）：进 200ms / 出 140ms。
   Duration get _hoverMotion => AppMotion.durationOf(
-      context,
-      _isHovered || _isPressed || _focusNode.hasFocus
-          ? AppMotion.enter
-          : AppMotion.exit);
+    context,
+    _isHovered || _isPressed || _focusNode.hasFocus
+        ? AppMotion.enter
+        : AppMotion.exit,
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -137,7 +171,9 @@ class _VodListRowState extends State<_VodListRow> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                      fontSize: AppType.body, color: palette.textSub),
+                    fontSize: AppType.body,
+                    color: palette.textSub,
+                  ),
                 ),
               ),
             if (year.isNotEmpty)
@@ -146,7 +182,9 @@ class _VodListRowState extends State<_VodListRow> {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                    fontSize: AppType.body, color: palette.textSub),
+                  fontSize: AppType.body,
+                  color: palette.textSub,
+                ),
               ),
           ],
         ),
@@ -175,8 +213,8 @@ class _VodListRowState extends State<_VodListRow> {
             color: selected
                 ? palette.selectionFill
                 : _isHovered
-                    ? palette.hover
-                    : Colors.transparent,
+                ? palette.hover
+                : Colors.transparent,
             borderRadius: BorderRadius.circular(AppRadii.md),
           ),
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
@@ -192,8 +230,8 @@ class _VodListRowState extends State<_VodListRow> {
                       color: selected
                           ? palette.selectionInk
                           : _isHovered
-                              ? palette.textTitle
-                              : palette.textMain,
+                          ? palette.textTitle
+                          : palette.textMain,
                       fontWeight: FontWeight.w600,
                     ),
                     child: Tooltip(

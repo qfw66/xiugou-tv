@@ -11,6 +11,7 @@ import 'playback_error_text.dart';
 /// 3. 代理进程已退出 / 端口对不上，或错误是 403/410（直链签名过期）。
 ///
 /// 命中后由 [recover] 按已有剧集上下文重新解析并从原位置续播。只认已提交的错误，
+/// A failed resume can also opt in after mpv has tried recovery on that media.
 /// 不抢引擎自己对 `stream ends prematurely` 的同地址重试；限流按滑动窗口计
 /// （[window] 内最多 [maxAttempts] 次、两次间隔不小于 [cooldown]），不随重载清零，
 /// 因此恢复动作自己触发的重播不会把上限刷掉。
@@ -21,13 +22,17 @@ class CompanionProxyRecovery {
     required bool Function() isProxySpec,
     required bool Function() proxyAlive,
     required Future<void> Function() recover,
+    bool Function()? shouldRefreshAfterResume,
+    Object? Function()? mediaOwner,
     this.cooldown = const Duration(minutes: 1),
     this.window = const Duration(minutes: 15),
     this.maxAttempts = 3,
   })  : _currentError = currentError,
         _isProxySpec = isProxySpec,
         _proxyAlive = proxyAlive,
-        _recover = recover {
+        _recover = recover,
+        _shouldRefreshAfterResume = shouldRefreshAfterResume,
+        _mediaOwner = mediaOwner {
     _subscription = statusStream.listen(_onStatus);
   }
 
@@ -35,6 +40,8 @@ class CompanionProxyRecovery {
   final bool Function() _isProxySpec;
   final bool Function() _proxyAlive;
   final Future<void> Function() _recover;
+  final bool Function()? _shouldRefreshAfterResume;
+  final Object? Function()? _mediaOwner;
 
   /// 两次自动恢复之间的最小间隔。
   final Duration cooldown;
@@ -58,15 +65,18 @@ class CompanionProxyRecovery {
     final raw = _currentError();
     if (raw == null || raw.isEmpty) return;
     if (isBenignPlaybackError(raw)) return;
-    if (!_isProxySpec()) return;
-    final proxyGone = !_proxyAlive();
-    if (!proxyGone && !_looksLikeExpiredLink(raw)) return;
+    final resumeFailed = _shouldRefreshAfterResume?.call() ?? false;
+    if (!resumeFailed &&
+        (!_isProxySpec() || (_proxyAlive() && !_looksLikeExpiredLink(raw)))) return;
     if (!_withinBudget()) return;
 
+    final owner = _mediaOwner?.call();
     _attempts.add(DateTime.now());
     _recovering = true;
     Future<void>(() async {
       try {
+        if (_subscription == null || !identical(owner, _mediaOwner?.call()) ||
+            _currentError() != raw) return;
         await _recover();
       } catch (_) {
         // 恢复失败由播放链路自己报错；这里只保证不阻塞后续错误处理。

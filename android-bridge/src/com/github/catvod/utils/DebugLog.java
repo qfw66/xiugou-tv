@@ -289,7 +289,8 @@ public final class DebugLog {
     private static boolean isSecret(String name) {
         String n = name == null ? "" : name.toLowerCase(Locale.ROOT);
         return n.contains("cookie") || n.contains("authorization") || n.contains("token")
-                || n.contains("secret") || n.contains("password");
+                || n.contains("secret") || n.contains("password")
+                || n.replace("-", "").replace("_", "").contains("apikey");
     }
 
     /** 文本按 UTF-8 原样输出；二进制只打十六进制头。 */

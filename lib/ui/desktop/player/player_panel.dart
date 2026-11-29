@@ -1,0 +1,734 @@
+part of 'desktop_video_player.dart';
+
+enum _PlayerPage {
+  episodes('选集'),
+  danmaku('弹幕'),
+  picture('画面与音轨'),
+  skip('跳过'),
+  info('信息');
+
+  const _PlayerPage(this.label);
+  final String label;
+}
+
+final _playerDarkTheme = buildAppTheme(
+  brightness: Brightness.dark,
+  palette: AppPalette.dark,
+);
+
+/// In-player sheet. A focus scope keeps Tab traversal within the open panel;
+/// routes for menus and other dialogs still get their own keyboard focus.
+class _PlayerPanel extends StatefulWidget {
+  const _PlayerPanel({
+    required this.page,
+    required this.live,
+    required this.focusPageOnOpen,
+    required this.onSelect,
+    required this.onClose,
+    required this.child,
+  });
+
+  final _PlayerPage page;
+  final bool live;
+  final bool focusPageOnOpen;
+  final ValueChanged<_PlayerPage> onSelect;
+  final VoidCallback onClose;
+  final Widget child;
+
+  @override
+  State<_PlayerPanel> createState() => _PlayerPanelState();
+}
+
+class _PlayerPanelState extends State<_PlayerPanel> {
+  final _tabs = {
+    for (final page in _PlayerPage.values)
+      page: FocusNode(debugLabel: page.name),
+  };
+  final _tabScroll = ScrollController();
+  bool _showTabFocus = true;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!widget.focusPageOnOpen) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _tabs[widget.page]!.requestFocus();
+      });
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _PlayerPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.page != widget.page && !widget.focusPageOnOpen) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _tabs[widget.page]!.requestFocus();
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final node in _tabs.values) {
+      node.dispose();
+    }
+    _tabScroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: AppMotion.reduced(context) ? 1.0 : 0.0, end: 1.0),
+      duration: AppMotion.durationOf(context, AppMotion.enter),
+      curve: AppMotion.ease,
+      builder: (_, value, child) => Opacity(
+        opacity: value,
+        child: Transform.translate(
+          offset: Offset(16 * (1 - value), 0),
+          child: child,
+        ),
+      ),
+      child: Theme(
+        data: _playerDarkTheme,
+        child: FocusScope(
+          autofocus: !widget.focusPageOnOpen,
+          onKeyEvent: (_, event) {
+            if (event is KeyDownEvent &&
+                event.logicalKey == LogicalKeyboardKey.escape) {
+              widget.onClose();
+              return KeyEventResult.handled;
+            }
+            if (event is KeyDownEvent && !_showTabFocus) {
+              setState(() => _showTabFocus = true);
+            }
+            return KeyEventResult.ignored;
+          },
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(AppRadii.lg),
+              boxShadow: AppShadows.level3(Brightness.dark),
+            ),
+            child: Semantics(
+              container: true,
+              label: '播放面板',
+              child: Material(
+                key: const ValueKey('player-panel'),
+                type: MaterialType.card,
+                color: AppOverlay.panel,
+                surfaceTintColor: Colors.transparent,
+                shape: RoundedRectangleBorder(
+                  side: BorderSide(color: AppPalette.dark.lineStrong),
+                  borderRadius: const BorderRadius.all(
+                    Radius.circular(AppRadii.lg),
+                  ),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: Padding(
+                  padding: const EdgeInsets.all(1),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(left: 16, right: 8),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: HorizontalScrollArea(
+                                controller: _tabScroll,
+                                child: SingleChildScrollView(
+                                  controller: _tabScroll,
+                                  scrollDirection: Axis.horizontal,
+                                  child: Row(
+                                    spacing: 14,
+                                    children: [
+                                      for (final page in _PlayerPage.values)
+                                        _tab(page),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            FocusOutline(
+                              radius: AppRadii.pill,
+                              child: IconButton(
+                                tooltip: '关闭播放面板（Esc）',
+                                onPressed: widget.onClose,
+                                style: _playerIconStyle(const Size.square(28)),
+                                icon: const Icon(Icons.close_rounded, size: 18),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const Divider(height: 1),
+                      Expanded(
+                        child: KeyedSubtree(
+                          key: ValueKey(widget.page),
+                          child: widget.child,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _tab(_PlayerPage page) {
+    const palette = AppPalette.dark;
+    final selected = page == widget.page;
+    final focusNode = _tabs[page]!;
+    final label = widget.live && page == _PlayerPage.episodes
+        ? '频道'
+        : page.label;
+    return Semantics(
+      selected: selected,
+      child: Stack(
+        alignment: Alignment.bottomCenter,
+        children: [
+          Listener(
+            onPointerDown: (_) {
+              if (_showTabFocus) setState(() => _showTabFocus = false);
+            },
+            child: TextButton(
+              key: ValueKey('player-panel-tab-${page.name}'),
+              focusNode: focusNode,
+              onPressed: () {
+                focusNode.requestFocus();
+                widget.onSelect(page);
+              },
+              style: TextButton.styleFrom(
+                animationDuration: AppMotion.hover,
+                backgroundColor: Colors.transparent,
+                overlayColor: Colors.transparent,
+                splashFactory: NoSplash.splashFactory,
+                // 主题 baseButton 是 StadiumBorder + focused 描边：不压掉时
+                // 焦点态会在文字周围画一圈药丸外框（看起来像圆底）。
+                shape: const RoundedRectangleBorder(),
+                side: BorderSide.none,
+                padding: EdgeInsets.zero,
+                minimumSize: const Size(24, 44),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                visualDensity: VisualDensity.standard,
+                textStyle: const TextStyle(
+                  fontSize: AppType.label,
+                  // 选中只加下方短横，字重固定，避免宽度/字形跳动。
+                  fontWeight: FontWeight.w600,
+                ),
+              ).copyWith(
+                foregroundColor: WidgetStateProperty.fromMap({
+                  WidgetState.hovered: palette.t1,
+                  WidgetState.any: selected ? palette.t1 : palette.t2,
+                }),
+              ),
+              child: Text(label, maxLines: 1),
+            ),
+          ),
+          Positioned(
+            bottom: 0,
+            child: IgnorePointer(
+              child: ListenableBuilder(
+                listenable: focusNode,
+                builder: (context, _) {
+                  final focused = _showTabFocus && focusNode.hasPrimaryFocus;
+                  if (!selected && !focused) return const SizedBox.shrink();
+                  return SizedBox(
+                    width: focused ? 26 : 20,
+                    height: focused ? 3 : 2,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: selected ? palette.ink : palette.t1,
+                        borderRadius: BorderRadius.circular(AppRadii.hairline),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+Widget _scrollPanel(List<Widget> children, {Key? key}) => SingleChildScrollView(
+  key: key,
+  primary: false,
+  padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
+  child: Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: children,
+  ),
+);
+
+Widget _buildPanelPage(_DesktopVideoPlayerState player) =>
+    switch (player._panelPage) {
+      _PlayerPage.episodes => _buildSelectionPage(player),
+      _PlayerPage.danmaku => _buildDanmakuPage(player),
+      _PlayerPage.picture => player._buildPicturePage(),
+      _PlayerPage.skip => _buildSkipPage(player),
+      _PlayerPage.info => _buildInfoPage(player),
+      null => const SizedBox.shrink(),
+    };
+
+String? _currentLine(DesktopVideoPlayer widget) {
+  for (final line
+      in widget.episodeListNav?.lines ?? const <PlayerLineChoice>[]) {
+    if (line.current) return line.name;
+  }
+  for (final line in widget.lineNav?.options ?? const <PlayerLineOption>[]) {
+    if (line.current) return line.name;
+  }
+  if (widget.qualityNav?.label == '线路') return widget.qualityNav?.currentName;
+  final episodes = widget.episodeListNav;
+  return episodes?.browsingPlayingLine == true ? episodes?.lineName : null;
+}
+
+String? _currentQuality(DesktopVideoPlayer widget) {
+  final nav = widget.qualityNav;
+  if (nav != null && nav.label != '线路') return nav.currentName;
+  final spec = widget.playerEngine.currentSpec;
+  if (nav?.label == '线路' ||
+      spec == null ||
+      spec.qualityIndex < 0 ||
+      spec.qualityIndex >= spec.qualities.length) {
+    return null;
+  }
+  return spec.qualities[spec.qualityIndex].name;
+}
+
+String? _currentSource(DesktopVideoPlayer widget) {
+  final name = widget.playbackSourceName?.trim();
+  return name == null || name.isEmpty ? null : name;
+}
+
+Widget _buildHeaderPlaybackFacts(_DesktopVideoPlayerState player) {
+  final widget = player.widget;
+  final engine = widget.playerEngine;
+  final status = engine.status;
+  final native = widget.embeddedPlayback?.value;
+  final ready =
+      native == null &&
+      engine.currentSpec != null &&
+      (status == PlaybackStatus.playing || status == PlaybackStatus.paused);
+  return _HeaderPlaybackFacts(
+    key: ValueKey((engine, engine.currentSpec, ready)),
+    engine: ready ? engine : null,
+    line: _currentLine(widget),
+    quality: _currentQuality(widget),
+    fallback: native?.backend.label ?? widget.playerInfoLabel,
+    source: _currentSource(widget),
+  );
+}
+
+class _HeaderPlaybackFacts extends StatefulWidget {
+  const _HeaderPlaybackFacts({
+    super.key,
+    required this.engine,
+    this.line,
+    this.quality,
+    this.fallback,
+    this.source,
+  });
+
+  final MpvPlayerEngine? engine;
+  final String? line, quality, fallback, source;
+
+  @override
+  State<_HeaderPlaybackFacts> createState() => _HeaderPlaybackFactsState();
+}
+
+class _HeaderPlaybackFactsState extends State<_HeaderPlaybackFacts> {
+  late final _decode = _readDecode();
+
+  Future<String?> _readDecode() async {
+    try {
+      final d = await widget.engine?.readDecodeDiagnostics();
+      if (d == null ||
+          !d.hasVideo ||
+          (d.current == 'no' && d.width <= 0 && d.codec.isEmpty)) {
+        return null;
+      }
+      return d.isHardware ? '硬解 · ${d.current}' : '软解';
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<String?>(
+    future: _decode,
+    builder: (_, snapshot) {
+      final facts =
+          [
+                widget.line,
+                widget.quality,
+                snapshot.data ?? widget.fallback,
+                widget.source,
+              ]
+              .whereType<String>()
+              .where((value) => value.trim().isNotEmpty)
+              .join(' · ');
+      if (facts.isEmpty) return const SizedBox.shrink();
+      return Tooltip(
+        message: facts,
+        excludeFromSemantics: true,
+        child: Text(
+          facts,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            color: AppPalette.dark.t2,
+            fontSize: AppType.caption,
+            shadows: [
+              Shadow(
+                color: AppOverlay.ink,
+                blurRadius: 2,
+                offset: Offset(0, 1),
+              ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
+}
+
+Widget _panelToggleRow(
+  String label,
+  bool enabled,
+  ValueChanged<bool>? onChanged,
+) => SwitchListTile(
+  dense: true,
+  title: Text(label),
+  value: enabled,
+  onChanged: onChanged,
+);
+
+Widget _buildSelectionPage(_DesktopVideoPlayerState player) {
+  final widget = player.widget;
+  final channels = widget.liveChannels;
+  if (channels != null && channels.isNotEmpty) {
+    return LiveChannelPage(
+      channels: channels,
+      currentIndex: widget.liveCurrentIndex,
+      favoriteKeys: widget.liveFavoriteKeys,
+      open: true,
+      inline: true,
+      focusOnOpen: player._focusEpisodePage,
+      onSelect: (index) {
+        widget.onLiveSelect?.call(index);
+        player._closePanel();
+      },
+      onManage: widget.onLiveManage ?? () {},
+      onRequestClose: () => player._closePanel(restoreFocus: true),
+    );
+  }
+  if (player._isLiveMode) return const Center(child: Text('当前直播没有频道目录'));
+
+  final episodeNav = widget.episodeNav;
+  final list = widget.episodeListNav;
+  final line = widget.lineNav;
+  final auto = widget.autoPlayNextEpisode;
+  final footerRows = <Widget>[
+    if (episodeNav != null)
+      Tooltip(
+        message:
+            '上一集 (${player._shortcutLabel(PlayerShortcutAction.previousEpisode)})',
+        child: player._panelActionRow(
+          icon: Icons.skip_previous_rounded,
+          label: '上一集',
+          enabled: episodeNav.canPrev && !episodeNav.switching,
+          onTap: () {
+            player._closePanel();
+            player._handlePrevEpisode();
+          },
+        ),
+      ),
+    if (auto != null)
+      _panelToggleRow('播完自动下一集', auto, widget.onAutoPlayNextEpisodeChanged),
+  ];
+  if (list != null) {
+    return EpisodeDrawerLayer.page(
+      nav: list,
+      descending: player._episodesDescending,
+      onToggleOrder: list.episodes.length > 1
+          ? player._toggleEpisodeOrder
+          : null,
+      onClose: () => player._closePanel(restoreFocus: true),
+      focusOnOpen: player._focusEpisodePage,
+      footer: footerRows.isEmpty
+          ? null
+          : Column(mainAxisSize: MainAxisSize.min, children: footerRows),
+    );
+  }
+  return _scrollPanel([
+    if (line != null && line.options.length > 1) ...[
+      player._panelSection('线路'),
+      for (final option in line.options)
+        player._panelActionRow(
+          icon: option.current
+              ? Icons.check_circle_rounded
+              : Icons.swap_horiz_rounded,
+          label: option.name,
+          value: option.current ? '当前线路' : (option.unavailable ? '已失败' : null),
+          enabled: !line.busy && !option.current && !option.unavailable,
+          onTap: () {
+            player._closePanel();
+            line.onSelect(option.index);
+          },
+        ),
+    ] else
+      player._panelSection('当前没有可切换的分集或线路'),
+    ...footerRows,
+  ]);
+}
+
+Widget _buildDanmakuPage(_DesktopVideoPlayerState player) {
+  final live = player.widget.liveDanmakuNav;
+  final vod = player.widget.danmakuNav;
+  if (live == null && vod == null) {
+    if (player._isLiveMode || player._hasLiveChannels) {
+      return const Center(child: Text('当前没有弹幕来源'));
+    }
+    final onConfigure = player.widget.onConfigureDanmaku;
+    return _scrollPanel([
+      player._panelRow(
+        icon: Icons.subtitles_outlined,
+        label: '弹幕内核',
+        value: '已内置',
+        trailing: const SizedBox.shrink(),
+      ),
+      player._panelSection('当前没有弹幕来源'),
+      if (onConfigure != null)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(
+            AppSpacing.md,
+            AppSpacing.sm,
+            AppSpacing.md,
+            0,
+          ),
+          child: OutlinedButton.icon(
+            key: const ValueKey('player-danmaku-configure'),
+            icon: const Icon(Icons.settings_outlined, size: 18),
+            onPressed: onConfigure,
+            label: const Text('配置弹幕服务'),
+          ),
+        ),
+    ]);
+  }
+  Widget render(bool enabled, DanmakuSettings settings, String status) {
+    final details = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (enabled) player._panelSection(status),
+        if (player._hasDanmakuSearch)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
+            child: OutlinedButton.icon(
+              key: const ValueKey('player-danmaku-search'),
+              icon: const Icon(Icons.manage_search_rounded, size: 18),
+              onPressed: player._openDanmakuSearch,
+              label: const Text('搜索弹幕'),
+            ),
+          ),
+      ],
+    );
+    final onSettingsChanged = live?.onSettingsChanged ?? vod?.onSettingsChanged;
+    if (onSettingsChanged == null) {
+      return _scrollPanel([
+        _panelToggleRow(
+          '本次播放显示弹幕',
+          enabled,
+          (_) => player._handleToggleDanmaku(),
+        ),
+        details,
+      ]);
+    }
+    return _scrollPanel([
+      DanmakuSettingsPanel(
+        key: const ValueKey('danmaku-settings-drawer'),
+        inline: true,
+        header: details,
+        initial: settings,
+        enabled: enabled,
+        onChanged: onSettingsChanged,
+        onToggle: player._handleToggleDanmaku,
+        showSourceSelector: live == null,
+        scrollingOnly: live != null,
+      ),
+    ]);
+  }
+
+  if (live != null) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([live.enabled, live.settings, live.state]),
+      builder: (_, _) => render(
+        live.enabled.value,
+        live.settings.value,
+        player._liveDanmakuStatusLabel(live),
+      ),
+    );
+  }
+  return ValueListenableBuilder<DanmakuState>(
+    valueListenable: vod!.state,
+    builder: (_, state, _) => render(vod.enabled, vod.settings, state.label),
+  );
+}
+
+Widget _buildSkipPage(_DesktopVideoPlayerState player) {
+  final widget = player.widget;
+  final nav = widget.skipNav;
+  final segments = widget.segmentsNav;
+  if (player._isLiveMode) return const Center(child: Text('直播没有片头片尾'));
+  if (nav == null && segments == null) {
+    return const Center(child: Text('当前播放没有可编辑的跳过点'));
+  }
+  final busy =
+      widget.refreshNav?.busy == true ||
+      widget.episodeNav?.switching == true ||
+      widget.sourceSwitchNav?.busy == true;
+  return _scrollPanel([
+    if (nav != null) ...[
+      _panelToggleRow('自动跳过片头片尾', nav.enabled, nav.onEnabledChanged),
+      for (final ending in [false, true])
+        Row(
+          children: [
+            Expanded(
+              child: Tooltip(
+                message: '设为当前位置',
+                child: player._panelActionRow(
+                  icon: ending
+                      ? Icons.skip_previous_rounded
+                      : Icons.skip_next_rounded,
+                  label: ending ? '片尾' : '片头',
+                  value: player._skipLabel(
+                    ending ? nav.endingMs : nav.openingMs,
+                    '未设置',
+                  ),
+                  enabled: !busy,
+                  onTap: ending
+                      ? player._handleEndingSkip
+                      : player._handleOpeningSkip,
+                ),
+              ),
+            ),
+            if ((ending ? nav.endingMs : nav.openingMs) > 0)
+              player._buildPanelClearButton(
+                tooltip: ending ? '清除片尾' : '清除片头',
+                onPressed: ending
+                    ? player._handleClearEndingSkip
+                    : player._handleClearOpeningSkip,
+              ),
+            const SizedBox(width: AppSpacing.sm),
+          ],
+        ),
+    ],
+    if (segments != null) ...[
+      player._panelSection('片段'),
+      SegmentPanel(
+        key: const ValueKey('segment-drawer'),
+        inline: true,
+        nav: segments,
+        position: () => widget.playerEngine.position,
+        duration: () => widget.playerEngine.duration,
+        onSeek: (duration) => unawaited(widget.playerEngine.seek(duration)),
+      ),
+    ],
+  ]);
+}
+
+Widget _buildInfoPage(_DesktopVideoPlayerState player) {
+  final widget = player.widget;
+  final source = _currentSource(widget);
+  final line = _currentLine(widget);
+  final quality = _currentQuality(widget);
+  final refresh = widget.refreshNav;
+  final replay = widget.replayNav;
+  final external = player._canShowExternalPlayer ? widget.externalNav : null;
+  final reset = widget.resetNav;
+  return _scrollPanel([
+    PlaybackInfoOverlay(
+      key: ValueKey((widget.playerEngine, widget.embeddedPlayback)),
+      engine: widget.playerEngine,
+      embeddedPlayback: widget.embeddedPlayback,
+      inline: true,
+      facts: [
+        if (widget.playerEngine.currentSpec?.title case final title?)
+          ('影片', title),
+        if (source != null) ('来源', source),
+        if (line != null) ('线路', line),
+        if (quality != null) ('清晰度', quality),
+        if (widget.embeddedPlayback?.value?.backend.label ??
+                widget.playerInfoLabel
+            case final backend?)
+          ('播放器', backend),
+      ],
+    ),
+    _panelToggleRow(
+      '在画面显示播放信息',
+      player._showPlaybackInfo,
+      player._setPlaybackInfoVisible,
+    ),
+    const Divider(height: 1),
+    if (refresh != null)
+      player._panelActionRow(
+        icon: Icons.refresh_rounded,
+        label: '刷新',
+        value: refresh.busy ? '刷新中…' : null,
+        enabled: !refresh.busy,
+        onTap: () {
+          player._closePanel();
+          player._handleRefresh();
+        },
+      ),
+    if (replay != null)
+      player._panelActionRow(
+        icon: Icons.replay_rounded,
+        label: '重播（从头开始）',
+        enabled: !replay.busy,
+        onTap: () {
+          player._closePanel();
+          player._handleReplay();
+        },
+      ),
+    if (external != null)
+      KeyedSubtree(
+        key: const ValueKey('player-external-launch'),
+        child: player._panelActionRow(
+          icon: Icons.open_in_new_rounded,
+          label: external.busy ? '正在打开外部播放器…' : '外部播放器',
+          value: external.statusText,
+          enabled: external.enabled && !external.busy,
+          trailing: external.busy
+              ? const SizedBox.square(
+                  dimension: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : null,
+          onTap: player._launchExternalPlayer,
+        ),
+      ),
+    if ((player._canShowSourceActions ? widget.sourceSwitchNav : null)
+        case final nav?)
+      PlayerSourceSwitchActions(nav: nav, onPlayerChrome: true),
+    if (reset != null)
+      player._panelActionRow(
+        icon: Icons.restart_alt_rounded,
+        label: '重置播放器数据',
+        danger: true,
+        enabled: reset.enabled,
+        onTap: () {
+          player._closePanel();
+          unawaited(player._confirmReset());
+        },
+      ),
+  ]);
+}

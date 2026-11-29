@@ -26,6 +26,7 @@ class BrowserVerificationBanner extends StatefulWidget {
 class _BrowserVerificationBannerState extends State<BrowserVerificationBanner> {
   bool _busy = false;
   bool _opened = false;
+  bool _canRestart = false;
   String? _message;
   int _epoch = 0;
 
@@ -37,6 +38,7 @@ class _BrowserVerificationBannerState extends State<BrowserVerificationBanner> {
       _epoch++;
       _busy = false;
       _opened = false;
+      _canRestart = false;
       _message = null;
     }
   }
@@ -52,20 +54,25 @@ class _BrowserVerificationBannerState extends State<BrowserVerificationBanner> {
       final state = await widget.command(operation);
       if (!mounted || epoch != _epoch) return;
       if (state == 'verified') {
+        setState(() => _message = '验证已通过，正在继续原操作…');
         await onVerified();
       } else {
         setState(() {
           _opened = state == 'waiting';
-          _message = operation == 'complete'
-              ? '尚未完成验证，请在网页中完成后再试'
-              : '请在网页中完成验证，保留该窗口并返回这里继续';
+          _canRestart = !_opened;
+          _message = _opened
+              ? '请在网页完成验证，保持窗口打开，再点击「确认已验证」'
+              : '验证窗口已失效，请重新打开';
         });
       }
     } catch (_) {
       if (mounted && epoch == _epoch) {
-        setState(() => _message = operation == 'open'
-            ? '无法打开验证窗口，请确认已安装 Edge 或 Chrome 后重试'
-            : '验证检查失败，请确认网页窗口仍打开后重试');
+        setState(() {
+          _canRestart = true;
+          _message = operation == 'open'
+              ? '无法打开验证窗口，请确认已安装 Edge 或 Chrome 后重试'
+              : '无法确认验证结果：请检查网页是否仍在验证、窗口是否仍打开';
+        });
       }
     } finally {
       if (mounted && epoch == _epoch) setState(() => _busy = false);
@@ -116,21 +123,19 @@ class _BrowserVerificationBannerState extends State<BrowserVerificationBanner> {
                   spacing: AppSpacing.sm,
                   runSpacing: AppSpacing.sm,
                   children: [
-                    FilledButton.icon(
-                      key: const ValueKey('browser-verification-open'),
-                      onPressed: _busy ? null : () => _run('open'),
-                      icon: const Icon(Icons.open_in_browser_rounded, size: 18),
-                      label: Text(_busy
-                          ? '正在处理…'
-                          : _opened
-                              ? '重新打开网页'
-                              : '打开验证网页'),
-                    ),
+                    if (!_opened || _canRestart)
+                      FilledButton.icon(
+                        key: const ValueKey('browser-verification-open'),
+                        onPressed: _busy ? null : () => _run('open'),
+                        icon: const Icon(Icons.open_in_browser_rounded, size: 18),
+                        label: Text(_busy ? '正在打开…' : _opened
+                            ? '重新开始验证' : '打开验证网页'),
+                      ),
                     if (_opened)
                       OutlinedButton(
                         key: const ValueKey('browser-verification-complete'),
                         onPressed: _busy ? null : () => _run('complete'),
-                        child: const Text('验证完成并重试'),
+                        child: Text(_busy ? '正在确认…' : '确认已验证'),
                       ),
                     TextButton(
                       key: const ValueKey('browser-verification-cancel'),

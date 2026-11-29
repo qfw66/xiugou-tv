@@ -72,7 +72,7 @@ class CompanionProcessManager implements CompanionRecoveryHost {
     CompanionLog? log,
   }) : _dio =
            dio ??
-           HttpClientFactory.createDio(
+           HttpClientFactory.createDirectDio(
              BaseOptions(
                connectTimeout: const Duration(seconds: 3),
                receiveTimeout: const Duration(seconds: 3),

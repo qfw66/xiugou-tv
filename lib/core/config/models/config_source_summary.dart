@@ -14,6 +14,9 @@ class ConfigSourceSummary {
     required this.displayName,
     this.fullLabel,
     required this.canSwitch,
+    this.isDepot,
+    this.icon,
+    this.iconResolved = false,
   });
 
   /// 当前配置来源类型；来自粘贴内容或尚未加载时为 null。
@@ -30,11 +33,34 @@ class ConfigSourceSummary {
 
   /// 历史中是否存在「当前项以外」的可切换来源。
   final bool canSwitch;
+  final bool? isDepot;
+  final String? icon;
+  final bool iconResolved;
 }
 
 const String _pastedLabel = '粘贴配置';
 const String _unloadedLabel = '未加载配置';
 const int _maxDisplayLength = 32;
+
+final _encodedUnicode = RegExp(
+  r'%[cd][0-9a-f]%[89ab][0-9a-f]|%e[0-9a-f](?:%[89ab][0-9a-f]){2}|%f[0-4](?:%[89ab][0-9a-f]){3}',
+  caseSensitive: false,
+);
+final _nonDisplayCharacter = RegExp(r'[\p{C}\p{Zl}\p{Zp}]', unicode: true);
+
+/// 仅还原展示文本中的可见多字节字符，不解开 URL 分隔符或二次转义。
+String readableConfigLabel(String text) {
+  if (!text.contains('%')) return text;
+  return text.replaceAllMapped(_encodedUnicode, (match) {
+    final encoded = match[0]!;
+    try {
+      final decoded = Uri.decodeComponent(encoded);
+      return _nonDisplayCharacter.hasMatch(decoded) ? encoded : decoded;
+    } on FormatException {
+      return encoded;
+    }
+  });
+}
 
 /// 按方案 §4.1 的表格推导当前配置源短名称。
 ///
@@ -48,26 +74,34 @@ ConfigSourceSummary buildConfigSourceSummary({
   required String? location,
   required List<ConfigSourceEntry> entries,
   required bool hasConfig,
+  bool? isDepot,
+  String? icon,
+  bool iconResolved = false,
 }) {
   final normalized = location?.trim();
-  final resolvedKind = kind ??
+  final resolvedKind =
+      kind ??
       (normalized == null || normalized.isEmpty
           ? null
           : _isHttpUrl(normalized)
-              ? ConfigSourceKind.url
-              : ConfigSourceKind.file);
+          ? ConfigSourceKind.url
+          : ConfigSourceKind.file);
   final matched = _findEntry(entries, normalized);
 
   if (matched != null) {
     final alias = matched.name.trim();
-    final name =
-        alias.isNotEmpty ? alias : _deriveName(normalized, resolvedKind);
+    final name = alias.isNotEmpty
+        ? readableConfigLabel(alias)
+        : _deriveName(normalized, resolvedKind);
     return ConfigSourceSummary(
       kind: resolvedKind,
       location: normalized,
       displayName: name,
       fullLabel: _fullLabel(normalized, resolvedKind, hasConfig: hasConfig),
       canSwitch: _hasSwitchableEntry(entries, normalized),
+      isDepot: isDepot ?? matched.isDepot,
+      icon: iconResolved ? icon : icon ?? matched.icon,
+      iconResolved: iconResolved,
     );
   }
 
@@ -78,6 +112,9 @@ ConfigSourceSummary buildConfigSourceSummary({
       displayName: hasConfig ? _pastedLabel : _unloadedLabel,
       fullLabel: hasConfig ? '当前配置来自粘贴内容，无法重新加载' : null,
       canSwitch: _hasSwitchableEntry(entries, null),
+      isDepot: hasConfig ? isDepot : null,
+      icon: hasConfig ? icon : null,
+      iconResolved: iconResolved,
     );
   }
 
@@ -87,11 +124,16 @@ ConfigSourceSummary buildConfigSourceSummary({
     displayName: _deriveName(normalized, resolvedKind),
     fullLabel: _fullLabel(normalized, resolvedKind, hasConfig: hasConfig),
     canSwitch: _hasSwitchableEntry(entries, normalized),
+    isDepot: isDepot,
+    icon: icon,
+    iconResolved: iconResolved,
   );
 }
 
 ConfigSourceEntry? _findEntry(
-    List<ConfigSourceEntry> entries, String? location) {
+  List<ConfigSourceEntry> entries,
+  String? location,
+) {
   if (location == null || location.isEmpty) return null;
   for (final entry in entries) {
     if (entry.location.trim() == location) return entry;
@@ -114,7 +156,7 @@ String _deriveName(String? location, ConfigSourceKind? kind) {
 String _urlDisplayName(String location) {
   final parsed = Uri.tryParse(location);
   if (parsed == null || parsed.host.isEmpty) return _fileDisplayName(location);
-  var host = parsed.host;
+  var host = readableConfigLabel(parsed.host);
   if (host.startsWith('www.')) host = host.substring(4);
   final segments = parsed.pathSegments
       .where((segment) => segment.trim().isNotEmpty)
@@ -125,7 +167,7 @@ String _urlDisplayName(String location) {
 
 String _fileDisplayName(String location) {
   final name = p.basenameWithoutExtension(location);
-  return _shorten(name.isEmpty ? location : name);
+  return _shorten(readableConfigLabel(name.isEmpty ? location : name));
 }
 
 String _shorten(String value, {int max = _maxDisplayLength}) {

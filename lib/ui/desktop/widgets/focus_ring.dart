@@ -125,27 +125,6 @@ class _FocusRingState extends State<FocusRing> {
   }
 }
 
-/// 弹窗内 Material 按钮的聚焦可见性（backlog §1 · B4）。
-///
-/// M3 默认聚焦视觉只是主题色约 12% 的叠加，深色底上难以辨认；`focus-states`
-/// 属 CRITICAL 且明确覆盖 modal 内控件。统一改为：聚焦时描 `accentInk` 1.5
-/// 边框；其余状态回落到按钮原有描边 [base]。
-///
-/// 用法：`styleFrom(...).copyWith(side: focusedBorderSide(context, base: 原边框))`
-/// 或 `style: ButtonStyle(side: focusedBorderSide(context))`。
-WidgetStateProperty<BorderSide?> focusedBorderSide(
-  BuildContext context, {
-  BorderSide? base,
-}) {
-  final accentInk = AppPalette.of(context).accentInk;
-  return WidgetStateProperty.resolveWith((states) {
-    if (states.contains(WidgetState.focused)) {
-      return BorderSide(color: accentInk, width: 1.5);
-    }
-    return base;
-  });
-}
-
 /// 键盘焦点描边（B5 从播放器提升为共享组件，B6 扩展到弹窗与设置中心）。
 ///
 /// 叠画在控件上，不参与布局、不改变子树结构（与 [FocusRing] 同一
@@ -213,7 +192,7 @@ class _FocusOutlineState extends State<FocusOutline> {
                     key: widget.outlineKey,
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(widget.radius),
-                      border: Border.all(color: color, width: 1.5),
+                      border: Border.all(color: color, width: AppFocus.ringWidth),
                     ),
                   ),
                 ),

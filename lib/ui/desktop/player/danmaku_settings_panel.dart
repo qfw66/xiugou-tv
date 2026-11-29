@@ -22,6 +22,9 @@ class DanmakuSettingsPanel extends StatefulWidget {
     required this.enabled,
     required this.onToggle,
     this.showSourceSelector = true,
+    this.scrollingOnly = false,
+    this.inline = false,
+    this.header,
   });
 
   final DanmakuSettings initial;
@@ -33,6 +36,9 @@ class DanmakuSettingsPanel extends StatefulWidget {
 
   /// 直播聊天不使用点播弹幕 API，不显示此项。
   final bool showSourceSelector;
+  final bool scrollingOnly;
+  final bool inline;
+  final Widget? header;
 
   @override
   State<DanmakuSettingsPanel> createState() => _DanmakuSettingsPanelState();
@@ -45,6 +51,13 @@ class _DanmakuSettingsPanelState extends State<DanmakuSettingsPanel> {
   /// 正在拖动的滑块：键 → 临时值（松手前不提交）
   final Map<String, double> _dragging = {};
 
+  @override
+  void didUpdateWidget(covariant DanmakuSettingsPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initial != widget.initial) _value = widget.initial;
+    if (oldWidget.enabled != widget.enabled) _enabled = widget.enabled;
+  }
+
   void _commit(DanmakuSettings next) {
     if (next == _value) return;
     setState(() => _value = next);
@@ -54,91 +67,208 @@ class _DanmakuSettingsPanelState extends State<DanmakuSettingsPanel> {
   @override
   Widget build(BuildContext context) {
     final d = _value;
+    final footer = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      child: Align(
+        alignment: Alignment.centerRight,
+        child: TextButton(
+          key: const ValueKey('danmaku-drawer-reset'),
+          onPressed: d == DanmakuSettings.defaults
+              ? null
+              : () => _commit(DanmakuSettings.defaults),
+          child: const Text('恢复默认'),
+        ),
+      ),
+    );
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _switchRow(),
+        if (widget.header != null) widget.header!,
+        if (widget.showSourceSelector && configuredDanmakuSources.length > 1)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                SizedBox(
+                  width: _labelWidth,
+                  child: Text(
+                    '弹幕接口',
+                    style: TextStyle(
+                      color: context.palette.playerText,
+                      fontSize: AppType.body,
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: DanmakuSourceDropdown(
+                    key: const ValueKey('danmaku-drawer-source'),
+                    source: d.source,
+                    onChanged: (source) =>
+                        _commit(_value.copyWith(source: source)),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        // 2026-10-27 验收反馈：与下方滑块统一成「左标签 / 中控件 / 右数值」一行一项。
+        // 屏蔽是开关量，不适合滑块，同样一行一项，控件用开关。
+        _section('屏蔽类型'),
+        _toggleRow(
+          'block-scroll',
+          '滚动弹幕',
+          d.blockScroll,
+          (v) => d.copyWith(blockScroll: v),
+        ),
+        if (!widget.scrollingOnly) ...[
+          _toggleRow(
+            'block-top',
+            '顶部弹幕',
+            d.blockTop,
+            (v) => d.copyWith(blockTop: v),
+          ),
+          _toggleRow(
+            'block-bottom',
+            '底部弹幕',
+            d.blockBottom,
+            (v) => d.copyWith(blockBottom: v),
+          ),
+        ],
+        _toggleRow(
+          'block-colorful',
+          '彩色弹幕',
+          d.blockColorful,
+          (v) => d.copyWith(blockColorful: v),
+        ),
+        if (!widget.scrollingOnly)
+          _toggleRow(
+            'block-advanced',
+            '高级弹幕',
+            d.blockAdvanced,
+            (v) => d.copyWith(blockAdvanced: v),
+          ),
+        _section('显示'),
+        _optionSlider<int>(
+          'density',
+          '弹幕密度',
+          DanmakuSettings.densityOptions,
+          (v) => v == d.density,
+          (v) => d.copyWith(density: v),
+        ),
+        _toggleRow(
+          'merge',
+          '合并重复',
+          d.mergeDuplicates,
+          (v) => d.copyWith(mergeDuplicates: v),
+          on: '合并',
+          off: '关闭',
+        ),
+        _optionSlider<double>(
+          'area',
+          '显示区域',
+          DanmakuSettings.areaOptions,
+          (v) => (v - d.area).abs() < 0.01,
+          (v) => d.copyWith(area: v),
+        ),
+        _optionSlider<double>(
+          'pip-area',
+          '画中画区域',
+          DanmakuSettings.areaOptions,
+          (v) => (v - d.pipArea).abs() < 0.01,
+          (v) => d.copyWith(pipArea: v),
+        ),
+        _optionSlider<int>(
+          'weight',
+          '字体粗细',
+          DanmakuSettings.fontWeightOptions,
+          (v) => v == d.fontWeight,
+          (v) => d.copyWith(fontWeight: v),
+        ),
+        _section('外观'),
+        _slider(
+          'opacity',
+          '不透明度',
+          d.opacity,
+          DanmakuSettings.minOpacity,
+          DanmakuSettings.maxOpacity,
+          18,
+          (v) => '${(v * 100).round()}%',
+          (v) => d.copyWith(opacity: v),
+        ),
+        _slider(
+          'stroke',
+          '描边粗细',
+          d.strokeWidth,
+          DanmakuSettings.minStroke,
+          DanmakuSettings.maxStroke,
+          8,
+          (v) => v == 0 ? '无' : v.toStringAsFixed(1),
+          (v) => d.copyWith(strokeWidth: v),
+        ),
+        _slider(
+          'font-size',
+          '字体大小',
+          d.fontSize,
+          DanmakuSettings.minFontSize,
+          DanmakuSettings.maxFontSize,
+          36,
+          (v) => '${v.round()}',
+          (v) => d.copyWith(fontSize: v.roundToDouble()),
+        ),
+        _slider(
+          'fullscreen-font-size',
+          '全屏字体大小',
+          d.fullscreenFontSize,
+          DanmakuSettings.minFontSize,
+          DanmakuSettings.maxFontSize,
+          36,
+          (v) => '${v.round()}',
+          (v) => d.copyWith(fullscreenFontSize: v.roundToDouble()),
+        ),
+        _slider(
+          'line-height',
+          '行高',
+          d.lineHeight,
+          DanmakuSettings.minLineHeight,
+          DanmakuSettings.maxLineHeight,
+          15,
+          (v) => '${v.toStringAsFixed(1)}×',
+          (v) => d.copyWith(lineHeight: v),
+        ),
+        _section('速度'),
+        _slider(
+          'scroll-duration',
+          '滚动弹幕时长',
+          d.scrollDuration,
+          DanmakuSettings.minScroll,
+          DanmakuSettings.maxScroll,
+          34,
+          _sec,
+          (v) => d.copyWith(scrollDuration: v),
+        ),
+        _slider(
+          'fixed-duration',
+          '静态弹幕时长',
+          d.fixedDuration,
+          DanmakuSettings.minFixed,
+          DanmakuSettings.maxFixed,
+          18,
+          _sec,
+          (v) => d.copyWith(fixedDuration: v),
+        ),
+        const SizedBox(height: 8),
+      ],
+    );
+    if (widget.inline) {
+      return Column(children: [content, const Divider(height: 1), footer]);
+    }
     return PlayerSideDrawerFrame(
       key: const ValueKey('danmaku-settings-drawer'),
       icon: Icons.tune_rounded,
       title: '弹幕设置',
       closeTooltip: '关闭弹幕设置',
-      footer: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        child: Align(
-          alignment: Alignment.centerRight,
-          child: TextButton(
-            key: const ValueKey('danmaku-drawer-reset'),
-            onPressed: d == DanmakuSettings.defaults
-                ? null
-                : () => _commit(DanmakuSettings.defaults),
-            child: const Text('恢复默认'),
-          ),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _switchRow(),
-          if (widget.showSourceSelector && configuredDanmakuSources.length > 1)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Row(
-                children: [
-                  SizedBox(
-                    width: _labelWidth,
-                    child: Text('弹幕接口',
-                        style: TextStyle(color: context.palette.playerText, fontSize: AppType.body)),
-                  ),
-                  Expanded(
-                    child: DanmakuSourceDropdown(
-                      key: const ValueKey('danmaku-drawer-source'),
-                      source: d.source,
-                      onChanged: (source) => _commit(_value.copyWith(source: source)),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          // 2026-10-27 验收反馈：与下方滑块统一成「左标签 / 中控件 / 右数值」一行一项。
-          // 屏蔽是开关量，不适合滑块，同样一行一项，控件用开关。
-          _section('屏蔽类型'),
-          _toggleRow('block-scroll', '滚动弹幕', d.blockScroll, (v) => d.copyWith(blockScroll: v)),
-          _toggleRow('block-top', '顶部弹幕', d.blockTop, (v) => d.copyWith(blockTop: v)),
-          _toggleRow('block-bottom', '底部弹幕', d.blockBottom, (v) => d.copyWith(blockBottom: v)),
-          _toggleRow('block-colorful', '彩色弹幕', d.blockColorful, (v) => d.copyWith(blockColorful: v)),
-          _toggleRow('block-advanced', '高级弹幕', d.blockAdvanced, (v) => d.copyWith(blockAdvanced: v)),
-          _section('显示'),
-          _optionSlider<int>('density', '弹幕密度', DanmakuSettings.densityOptions,
-              (v) => v == d.density, (v) => d.copyWith(density: v)),
-          _toggleRow('merge', '合并重复', d.mergeDuplicates, (v) => d.copyWith(mergeDuplicates: v),
-              on: '合并', off: '关闭'),
-          _optionSlider<double>('area', '显示区域', DanmakuSettings.areaOptions,
-              (v) => (v - d.area).abs() < 0.01, (v) => d.copyWith(area: v)),
-          _optionSlider<double>('pip-area', '画中画区域', DanmakuSettings.areaOptions,
-              (v) => (v - d.pipArea).abs() < 0.01, (v) => d.copyWith(pipArea: v)),
-          _optionSlider<int>('weight', '字体粗细', DanmakuSettings.fontWeightOptions,
-              (v) => v == d.fontWeight, (v) => d.copyWith(fontWeight: v)),
-          _section('外观'),
-          _slider('opacity', '不透明度', d.opacity, DanmakuSettings.minOpacity,
-              DanmakuSettings.maxOpacity, 18, (v) => '${(v * 100).round()}%',
-              (v) => d.copyWith(opacity: v)),
-          _slider('stroke', '描边粗细', d.strokeWidth, DanmakuSettings.minStroke,
-              DanmakuSettings.maxStroke, 8, (v) => v == 0 ? '无' : v.toStringAsFixed(1),
-              (v) => d.copyWith(strokeWidth: v)),
-          _slider('font-size', '字体大小', d.fontSize, DanmakuSettings.minFontSize,
-              DanmakuSettings.maxFontSize, 36, (v) => '${v.round()}',
-              (v) => d.copyWith(fontSize: v.roundToDouble())),
-          _slider('fullscreen-font-size', '全屏字体大小', d.fullscreenFontSize,
-              DanmakuSettings.minFontSize, DanmakuSettings.maxFontSize, 36,
-              (v) => '${v.round()}', (v) => d.copyWith(fullscreenFontSize: v.roundToDouble())),
-          _slider('line-height', '行高', d.lineHeight, DanmakuSettings.minLineHeight,
-              DanmakuSettings.maxLineHeight, 15, (v) => '${v.toStringAsFixed(1)}×',
-              (v) => d.copyWith(lineHeight: v)),
-          _section('速度'),
-          _slider('scroll-duration', '滚动弹幕时长', d.scrollDuration, DanmakuSettings.minScroll,
-              DanmakuSettings.maxScroll, 34, _sec, (v) => d.copyWith(scrollDuration: v)),
-          _slider('fixed-duration', '静态弹幕时长', d.fixedDuration, DanmakuSettings.minFixed,
-              DanmakuSettings.maxFixed, 18, _sec, (v) => d.copyWith(fixedDuration: v)),
-          const SizedBox(height: 8),
-        ],
-      ),
+      footer: footer,
+      child: content,
     );
   }
 
@@ -151,8 +281,13 @@ class _DanmakuSettingsPanelState extends State<DanmakuSettingsPanel> {
       child: Row(
         children: [
           Expanded(
-            child: Text('本次播放显示弹幕',
-                style: TextStyle(color: palette.playerText, fontSize: AppType.label)),
+            child: Text(
+              '本次播放显示弹幕',
+              style: TextStyle(
+                color: palette.playerText,
+                fontSize: AppType.label,
+              ),
+            ),
           ),
           Switch(
             key: const ValueKey('danmaku-drawer-enabled'),
@@ -168,17 +303,17 @@ class _DanmakuSettingsPanelState extends State<DanmakuSettingsPanel> {
   }
 
   Widget _section(String title) => Padding(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
-        child: Text(
-          title,
-          style: TextStyle(
-            color: context.palette.textDim,
-            fontSize: AppType.caption,
-            letterSpacing: 0.5,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-      );
+    padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
+    child: Text(
+      title,
+      style: TextStyle(
+        color: context.palette.textDim,
+        fontSize: AppType.caption,
+        letterSpacing: 0.5,
+        fontWeight: FontWeight.w600,
+      ),
+    ),
+  );
 
   /// 一行一项的统一骨架：左标签（固定宽）· 中控件 · 右数值（固定宽，开关行为空）。
   Widget _row(String label, Widget control, {String? value}) {
@@ -191,7 +326,13 @@ class _DanmakuSettingsPanelState extends State<DanmakuSettingsPanel> {
           children: [
             SizedBox(
               width: _labelWidth,
-              child: Text(label, style: TextStyle(color: palette.playerText, fontSize: AppType.body)),
+              child: Text(
+                label,
+                style: TextStyle(
+                  color: palette.playerText,
+                  fontSize: AppType.body,
+                ),
+              ),
             ),
             Expanded(child: control),
             SizedBox(
@@ -202,7 +343,10 @@ class _DanmakuSettingsPanelState extends State<DanmakuSettingsPanel> {
                       value,
                       textAlign: TextAlign.right,
                       maxLines: 1,
-                      style: TextStyle(color: palette.textSub, fontSize: AppType.body),
+                      style: TextStyle(
+                        color: palette.textSub,
+                        fontSize: AppType.body,
+                      ),
                     ),
             ),
           ],
@@ -215,24 +359,29 @@ class _DanmakuSettingsPanelState extends State<DanmakuSettingsPanel> {
   static const double _valueWidth = 52;
 
   /// 开关行：开关靠右贴着数值列，与滑块行的末端对齐；右侧文字默认是屏蔽类的「屏蔽 / 显示」。
-  Widget _toggleRow(String key, String label, bool value, DanmakuSettings Function(bool) apply,
-          {String on = '屏蔽', String off = '显示'}) =>
-      _row(
-        label,
-        Align(
-          alignment: Alignment.centerRight,
-          child: Transform.scale(
-            scale: 0.8,
-            alignment: Alignment.centerRight,
-            child: Switch(
-              key: ValueKey('danmaku-drawer-$key'),
-              value: value,
-              onChanged: (v) => _commit(apply(v)),
-            ),
-          ),
+  Widget _toggleRow(
+    String key,
+    String label,
+    bool value,
+    DanmakuSettings Function(bool) apply, {
+    String on = '屏蔽',
+    String off = '显示',
+  }) => _row(
+    label,
+    Align(
+      alignment: Alignment.centerRight,
+      child: Transform.scale(
+        scale: 0.8,
+        alignment: Alignment.centerRight,
+        child: Switch(
+          key: ValueKey('danmaku-drawer-$key'),
+          value: value,
+          onChanged: (v) => _commit(apply(v)),
         ),
-        value: value ? on : off,
-      );
+      ),
+    ),
+    value: value ? on : off,
+  );
 
   /// 档位滑块：选项按顺序排成离散刻度，右侧显示档位名；松手提交（与数值滑块同一节奏）。
   Widget _optionSlider<T>(
@@ -244,7 +393,10 @@ class _DanmakuSettingsPanelState extends State<DanmakuSettingsPanel> {
   ) {
     var index = options.indexWhere((o) => isCurrent(o.$1));
     if (index < 0) index = 0;
-    final shown = (_dragging[key] ?? index.toDouble()).round().clamp(0, options.length - 1);
+    final shown = (_dragging[key] ?? index.toDouble()).round().clamp(
+      0,
+      options.length - 1,
+    );
     return _row(
       label,
       Slider(

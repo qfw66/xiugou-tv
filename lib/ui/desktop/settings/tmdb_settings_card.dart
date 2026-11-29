@@ -3,6 +3,9 @@ import 'package:flutter/material.dart';
 import '../../../core/settings/models/tmdb_preferences.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
+import '../components/curtain_button.dart';
+import 'settings_controls.dart';
+import 'settings_group.dart';
 
 class TmdbSettingsCard extends StatefulWidget {
   const TmdbSettingsCard({
@@ -30,8 +33,7 @@ class _TmdbSettingsCardState extends State<TmdbSettingsCard> {
 
   Future<void> _save({
     bool? cinematic,
-    TmdbEndpoint? endpoint,
-    TmdbImageEndpoint? imageEndpoint,
+    int? imageProbeMinutes,
     bool applyKey = false,
   }) async {
     if (_saving) return;
@@ -53,8 +55,9 @@ class _TmdbSettingsCardState extends State<TmdbSettingsCard> {
       await widget.onSave(
         TmdbPreferences(
           cinematic: cinematic ?? old.cinematic,
-          endpoint: endpoint ?? old.endpoint,
-          imageEndpoint: imageEndpoint ?? old.imageEndpoint,
+          endpoint: old.endpoint,
+          imageEndpoint: old.imageEndpoint,
+          imageProbeMinutes: imageProbeMinutes ?? old.imageProbeMinutes,
           apiKey: key,
         ),
       );
@@ -68,123 +71,99 @@ class _TmdbSettingsCardState extends State<TmdbSettingsCard> {
     }
   }
 
-  Widget _endpointField<T extends Enum>({
-    required String label,
-    required T value,
-    required List<T> options,
-    required String Function(T) describe,
-    required ValueChanged<T> onChanged,
-  }) => InputDecorator(
-    decoration: InputDecoration(
-      labelText: label,
-      border: const OutlineInputBorder(),
-    ),
-    child: DropdownButtonHideUnderline(
-      child: DropdownButton<T>(
-        value: value,
-        isExpanded: true,
-        isDense: true,
-        items: [
-          for (final option in options)
-            DropdownMenuItem(
-              value: option,
-              child: Text(describe(option), overflow: TextOverflow.ellipsis),
-            ),
-        ],
-        onChanged: _saving
-            ? null
-            : (v) {
-                if (v != null) onChanged(v);
-              },
-      ),
-    ),
-  );
-
   @override
   Widget build(BuildContext context) {
     final prefs = widget.preferences;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    final p = context.palette;
+    return SettingsGroup(
+      title: '影片详情',
+      note: const SelectableText('TMDB 官网：https://www.themoviedb.org/'),
       children: [
-        Text(
-          '影片详情',
-          style: TextStyle(
-            fontSize: AppType.label,
-            fontWeight: FontWeight.bold,
-            color: context.palette.textTitle,
-          ),
-        ),
-        const SizedBox(height: 8),
-        SegmentedButton<bool>(
-          segments: const [
-            ButtonSegment(
-              value: false,
-              icon: Icon(Icons.view_compact_outlined),
-              label: Text('经典弹窗'),
-            ),
-            ButtonSegment(
-              value: true,
-              icon: Icon(Icons.panorama_outlined),
-              label: Text('TMDB 详情页'),
-            ),
-          ],
-          selected: {prefs.cinematic},
-          onSelectionChanged: _saving
-              ? null
-              : (v) => _save(cinematic: v.single),
-        ),
-        const SizedBox(height: 16),
-        _endpointField<TmdbEndpoint>(
-          label: 'TMDB 资料接口',
-          value: prefs.endpoint,
-          options: TmdbEndpoint.values,
-          describe: (e) =>
-              '${e == TmdbEndpoint.official ? '官方 API' : '资料镜像'} · ${e.host}',
-          onChanged: (v) => _save(endpoint: v),
-        ),
-        const SizedBox(height: 12),
-        _endpointField<TmdbImageEndpoint>(
-          label: 'TMDB 图片线路',
-          value: prefs.imageEndpoint,
-          options: TmdbImageEndpoint.values,
-          describe: (e) =>
-              '${e == TmdbImageEndpoint.official ? '图片直连' : '图片反代'} · ${Uri.parse(e.baseUrl).host}',
-          onChanged: (v) => _save(imageEndpoint: v),
-        ),
-        const SizedBox(height: AppSpacing.sm),
-        const SelectableText('TMDB 官网：https://www.themoviedb.org/'),
-        const SizedBox(height: 12),
-        TextField(
-          controller: _key,
-          obscureText: true,
-          autocorrect: false,
-          enableSuggestions: false,
-          onSubmitted: (_) => _save(applyKey: true),
-          onChanged: (_) {
-            if (_feedback != null || _error != null) {
-              setState(() {
-                _feedback = null;
-                _error = null;
-              });
-            }
-          },
-          decoration: InputDecoration(
-            labelText: '个人 TMDB API Key',
-            hintText: '留空使用内置密钥',
-            errorText: _error,
-            border: const OutlineInputBorder(),
-            suffixIcon: IconButton(
-              tooltip: '保存密钥',
-              icon: const Icon(Icons.save_outlined),
-              onPressed: _saving ? null : () => _save(applyKey: true),
+        SettingsRow(
+          title: '补充 TMDB 在线资料',
+          description: '关闭后仍可查看站源和豆瓣提供的影片资料。',
+          controlWidth: 56,
+          trailing: Semantics(
+            label: '补充 TMDB 在线资料',
+            child: Switch(
+              value: prefs.cinematic,
+              onChanged: _saving ? null : (value) => _save(cinematic: value),
             ),
           ),
         ),
-        if (_feedback != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 6),
-            child: Text(_feedback!),
+        if (prefs.cinematic)
+          SettingsRow(
+            title: 'TMDB 线路复测间隔',
+            description: '资料及图片独立使用代理或镜像线路，自动测速选快，不受全局代理或直连设置影响。',
+            controlWidth: 240,
+            trailing: SettingsSelect<int>(
+              value: prefs.imageProbeMinutes,
+              label: 'TMDB 线路复测间隔',
+              options: {
+                for (final minutes in TmdbPreferences.imageProbeIntervals)
+                  minutes: '$minutes 分钟',
+              },
+              onChanged: _saving ? null : (v) => _save(imageProbeMinutes: v),
+            ),
           ),
+        SettingsRow(
+          title: '个人 TMDB API Key',
+          description: '留空使用内置密钥',
+          footer: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SettingsFieldActions(
+                field: Semantics(
+                  label: '个人 TMDB API Key',
+                  child: TextField(
+                    controller: _key,
+                    obscureText: true,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    onSubmitted: (_) => _save(applyKey: true),
+                    onChanged: (_) {
+                      if (_feedback != null || _error != null) {
+                        setState(() {
+                          _feedback = null;
+                          _error = null;
+                        });
+                      }
+                    },
+                    decoration: InputDecoration(
+                      hintText: '32 位 v3 API Key',
+                      errorText: _error,
+                      errorMaxLines: 3,
+                    ),
+                  ),
+                ),
+                action: Tooltip(
+                  message: '保存密钥',
+                  excludeFromSemantics: true,
+                  child: CurtainButton(
+                    icon: Icons.save_outlined,
+                    label: '保存密钥',
+                    variant: CurtainButtonVariant.secondary,
+                    onPressed: _saving ? null : () => _save(applyKey: true),
+                  ),
+                ),
+              ),
+              if (_feedback case final message?)
+                Padding(
+                  padding: const EdgeInsets.only(top: AppSpacing.sm),
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      message,
+                      style: TextStyle(
+                        fontSize: AppType.caption,
+                        color: message == '影片详情设置未保存' ? p.danger : p.success,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
       ],
     );
   }

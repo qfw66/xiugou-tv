@@ -79,6 +79,14 @@ class PlayerSettingsApplication {
     return _enqueue();
   }
 
+  Future<void> replaceTarget(PlayerSettingsTarget target) {
+    if (_closed) return Future<void>.value();
+    _target = target;
+    _generation++;
+    _confirmed.clear();
+    return _enqueue();
+  }
+
   void initializationFailed() {
     if (_closed) return;
     _failures = {'初始化': '播放器初始化失败，请重新启动应用后重试'};
@@ -93,35 +101,41 @@ class PlayerSettingsApplication {
   Future<void> _enqueue() {
     final settings = _settings;
     final generation = _generation;
+    final target = _target!;
+    bool current() => !_closed && _generation == generation;
     _pending++;
     _publish();
     final next = _chain.then((_) async {
       try {
-        if (_closed || generation != _generation) return;
+        if (!current()) return;
         final failures = <String, String>{};
         for (final entry in settings.toMpvProperties().entries) {
-          if (_closed) return;
+          if (!current()) return;
           if (_confirmed[entry.key] == entry.value) continue;
           try {
-            await _target!.setProperty(entry.key, entry.value);
+            await target.setProperty(entry.key, entry.value);
+            if (!current()) return;
             _confirmed[entry.key] = entry.value;
           } catch (error) {
+            if (!current()) return;
             _confirmed.remove(entry.key);
             failures[entry.key] = '${entry.value}：$error';
           }
         }
         final startup = _startupSettings!;
         for (final name in ['默认音量', '默认倍速']) {
-          if (_closed) return;
+          if (!current()) return;
           if (_startupConfirmed.contains(name)) continue;
           try {
             if (name == '默认音量') {
-              await _target!.setStartupVolume(startup.defaultVolume);
+              await target.setStartupVolume(startup.defaultVolume);
             } else {
-              await _target!.setStartupRate(startup.defaultRate);
+              await target.setStartupRate(startup.defaultRate);
             }
+            if (!current()) return;
             _startupConfirmed.add(name);
           } catch (error) {
+            if (!current()) return;
             failures[name] = '$error';
           }
         }

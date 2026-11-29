@@ -43,15 +43,29 @@ class DanmakuCandidate {
     return uri.replace(queryParameters: query).toString();
   }
 
-  static List<DanmakuCandidate> listFromJson(Object? decoded) {
-    if (decoded is! List) return const [];
+  static List<DanmakuCandidate> listFromJson(Object? decoded, {bool strict = false}) {
+    if (decoded is! List) {
+      if (strict) throw const FormatException('Expected a danmaku candidate list');
+      return const [];
+    }
     final out = <DanmakuCandidate>[];
     for (final e in decoded) {
       if (e is! Map) continue;
       final name = e['name']?.toString() ?? '';
       final url = e['url']?.toString() ?? '';
       if (url.isEmpty) continue;
+      if (strict) {
+        final uri = Uri.tryParse(url);
+        if (e['name'] is! String || name.trim().isEmpty || e['url'] is! String ||
+            uri == null || !(uri.isScheme('http') || uri.isScheme('https')) ||
+            uri.host.isEmpty) {
+          continue;
+        }
+      }
       out.add(DanmakuCandidate(name: name, url: url));
+    }
+    if (strict && decoded.isNotEmpty && out.isEmpty) {
+      throw const FormatException('No valid danmaku candidates');
     }
     return out;
   }
@@ -86,19 +100,36 @@ class DanmakuTrack {
   ///
   /// 容错：`p` 字段缺失 / 非法的条目跳过；模式只认 1/4/5（2、3 等滚动变体按滚动）；
   /// 文本去掉零宽字符与首尾空白，空文本跳过。
-  static DanmakuTrack fromJson(Object? decoded) {
+  static DanmakuTrack fromJson(Object? decoded, {bool strict = false}) {
     final comments = decoded is Map ? decoded['comments'] : decoded;
-    if (comments is! List) return DanmakuTrack(<DanmakuItem>[]);
+    if (strict && decoded is Map) {
+      final code = decoded['errorCode'];
+      if (decoded['success'] == false || (code != null && code != 0 && code != '0')) {
+        throw const FormatException('Danmaku service reported failure');
+      }
+    }
+    if (comments is! List) {
+      if (strict) throw const FormatException('Expected a danmaku comment list');
+      return DanmakuTrack(<DanmakuItem>[]);
+    }
     final out = <DanmakuItem>[];
+    var hasCommentRecord = false;
     for (final c in comments) {
-      if (c is! Map) continue;
+      if (c is! Map || (strict && (c['p'] is! String || c['m'] is! String))) continue;
+      hasCommentRecord = true;
       final item = _parse(c['p']?.toString(), c['m']?.toString());
       if (item != null) out.add(item);
+    }
+    if (strict && comments.isNotEmpty && !hasCommentRecord) {
+      throw const FormatException('No valid danmaku comment records');
     }
     return DanmakuTrack(out);
   }
 
   static DanmakuTrack fromJsonString(String body) => fromJson(jsonDecode(body));
+
+  /// 网络响应不得把错误对象当作无弹幕；条目级容错与普通解析相同。
+  static DanmakuTrack fromResponse(String body) => fromJson(jsonDecode(body), strict: true);
 
   static final RegExp _invisible = RegExp('[\u200b-\u200f\u2060\ufeff]');
 

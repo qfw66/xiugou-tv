@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/api/models/vod_models.dart';
+import '../dialogs/app_dialog.dart';
 import 'vod_detail_dialog.dart';
 
 class SiteInformationDialog extends StatefulWidget {
@@ -45,13 +46,11 @@ class _SiteInformationDialogState extends State<SiteInformationDialog> {
   Widget build(BuildContext context) {
     final content = widget.item.content?.trim() ?? '';
     final url = widget.webUrl ?? localConfigCenterUrlOf(content);
-    return AlertDialog(
+    return CurtainDialog(
       key: const ValueKey('site-information-dialog'),
-      title: Text(widget.item.name.isEmpty ? '站源提示' : widget.item.name),
-      content: SizedBox(
-        width: 520,
-        child: SingleChildScrollView(
-          child: Column(
+      title: widget.item.name.isEmpty ? '站源提示' : widget.item.name,
+      width: 568,
+      body: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -64,8 +63,6 @@ class _SiteInformationDialogState extends State<SiteInformationDialog> {
               ],
             ],
           ),
-        ),
-      ),
       actions: [
         if (url != null)
           TextButton.icon(

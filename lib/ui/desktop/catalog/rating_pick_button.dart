@@ -2,8 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../core/api/models/vod_models.dart';
 import '../../../core/api/rating_picker.dart';
-import '../../theme/app_palette.dart';
-import '../../theme/app_tokens.dart';
+import '../components/curtain_button.dart';
 import '../widgets/app_message.dart';
 
 /// 「评分盲开」入口：点一下 → 拉候选 → 按评分随机挑一部 → 直接打开详情。
@@ -38,7 +37,6 @@ class _RatingPickButtonState extends State<RatingPickButton> {
 
   /// 正在拉候选 / 挑片：这段时间内按钮显示「正在挑片…」并禁止重复点击。
   bool _busy = false;
-  bool _isHovered = false;
 
   Future<void> _handleTap() async {
     if (_busy) return;
@@ -65,70 +63,15 @@ class _RatingPickButtonState extends State<RatingPickButton> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    final palette = AppPalette.of(context);
-    final highlighted = _isHovered || _busy;
-    return Tooltip(
-      message: '按评分随机挑一部高评分影片，直接打开',
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: _busy ? null : _handleTap,
-          borderRadius: BorderRadius.circular(AppRadii.pill),
-          hoverColor: Colors.transparent,
-          highlightColor: Colors.transparent,
-          splashFactory: AppMotion.reduced(context)
-              ? NoSplash.splashFactory
-              : Theme.of(context).splashFactory,
-          onHover: (hovering) => setState(() => _isHovered = hovering),
-          child: AnimatedContainer(
-            duration: _isHovered ? AppMotion.enter : AppMotion.exit,
-            curve: AppMotion.ease,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-            decoration: BoxDecoration(
-              color: highlighted ? palette.raised : palette.card,
-              borderRadius: BorderRadius.circular(AppRadii.pill),
-              border: Border.all(
-                color: highlighted ? palette.accentInk : palette.borderStrong,
-                width: 1,
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.28),
-                  blurRadius: 16,
-                  offset: const Offset(0, 6),
-                ),
-              ],
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (_busy)
-                  SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: palette.accentInk,
-                    ),
-                  )
-                else
-                  Icon(Icons.casino_rounded,
-                      size: 16, color: palette.accentInk),
-                const SizedBox(width: 8),
-                Text(
-                  _busy ? '正在挑片…' : '评分盲开',
-                  style: TextStyle(
-                    fontSize: AppType.caption,
-                    fontWeight: FontWeight.w600,
-                    color: highlighted ? palette.textTitle : palette.textMain,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => Tooltip(
+    message: '按评分随机挑一部高评分影片，直接打开',
+    excludeFromSemantics: true,
+    child: CurtainButton(
+      label: _busy ? '正在挑片…' : '评分盲开',
+      icon: Icons.casino_outlined,
+      variant: CurtainButtonVariant.secondary,
+      loading: _busy,
+      onPressed: _handleTap,
+    ),
+  );
 }

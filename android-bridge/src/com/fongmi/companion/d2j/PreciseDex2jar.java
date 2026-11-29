@@ -8,6 +8,7 @@ import com.googlecode.d2j.dex.DexExceptionHandler;
 import com.googlecode.d2j.dex.ExDex2Asm;
 import com.googlecode.d2j.dex.LambadaNameSafeClassAdapter;
 import com.googlecode.d2j.node.DexFileNode;
+import com.googlecode.d2j.node.DexMethodNode;
 import com.googlecode.d2j.reader.BaseDexFileReader;
 import com.googlecode.d2j.reader.DexFileReader;
 import com.googlecode.dex2jar.ir.IrMethod;
@@ -18,13 +19,20 @@ import org.objectweb.asm.Opcodes;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.nio.file.FileSystem;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 等价于 {@code Dex2jar.from(in).to(out)} 的默认配置（跳过调试信息、只算 maxs、不优化 synchronized），
@@ -38,8 +46,15 @@ import java.util.Map;
  */
 public final class PreciseDex2jar {
 
-    /** dex2jar 默认读取配置：SKIP_DEBUG | IGNORE_READ_EXCEPTION（与 Dex2jar.doTranslate 一致）。 */
+    /** Matches Dex2jar.doTranslate: skip debug information and tolerate reader-level failures. */
     private static final int READER_CONFIG = DexFileReader.SKIP_DEBUG | DexFileReader.IGNORE_READ_EXCEPTION;
+    // The fallback changes method bodies; it is valid only for the exact archive below.
+    private static final int PG_BYTES = 4_685_924;
+    private static final String PG_SHA256 = "b4f00902633c442d6d7b52777b6698c04f9a452c6e23fb513f95104503930f73";
+    private static final Set<String> PG_UNSUPPORTED = Set.of(
+            "Lcom/github/catvod/parser/merge/C0/c1;->n()Lcom/github/catvod/parser/merge/C0/Y0;",
+            "Lcom/github/catvod/parser/merge/C0/w1;-><clinit>()V",
+            "Lcom/github/catvod/parser/merge/T/g;->p(Lcom/github/catvod/parser/merge/L0/i;)Lcom/github/catvod/parser/merge/L0/o;");
 
     private PreciseDex2jar() {
     }
@@ -68,7 +83,10 @@ public final class PreciseDex2jar {
 
     public static Result convert(File dexOrApk, Path outJar) throws IOException {
         PreciseNewTransformer newTransformer = new PreciseNewTransformer();
-        Dex2jar source = Dex2jar.from(dexOrApk);
+        byte[] knownPg = readKnownPg(dexOrApk);
+        Dex2jar source = knownPg == null ? Dex2jar.from(dexOrApk) : Dex2jar.from(knownPg);
+        Set<String> unsupported = knownPg == null ? Set.of() : PG_UNSUPPORTED;
+        Set<String> deferred = new HashSet<>();
         BaseDexFileReader reader = source.getReader();
         DexExceptionHandler handler = source.getExceptionHandler();
 
@@ -91,16 +109,33 @@ public final class PreciseDex2jar {
         int[] classCount = {0};
         try (FileSystem zip = FileSystems.newFileSystem(uri, env)) {
             Path root = zip.getPath("/");
-            java.util.Set<String> failed = new java.util.LinkedHashSet<>();
-            runPass(fileNode, handler, newTransformer, longStrings, interfaceRefs, root, classCount, failed, null);
+            Set<String> failed = new LinkedHashSet<>();
+            runPass(fileNode, handler, newTransformer, longStrings, interfaceRefs, root, classCount, failed, null,
+                    unsupported, deferred);
             if (!failed.isEmpty()) {
-                java.util.Set<String> retry = new java.util.LinkedHashSet<>(failed);
+                Set<String> retry = new LinkedHashSet<>(failed);
                 failed.clear();
-                runPass(fileNode, handler, newTransformer, longStrings, interfaceRefs, root, classCount, failed, retry);
+                runPass(fileNode, handler, newTransformer, longStrings, interfaceRefs, root, classCount, failed, retry,
+                        unsupported, deferred);
                 System.err.println("[PreciseDex2jar] 重算栈帧重试 " + retry.size() + " 个类，仍失败 " + failed.size() + " 个: " + failed);
+            }
+            if (knownPg != null && (!deferred.equals(PG_UNSUPPORTED) || !failed.isEmpty())) {
+                throw new IOException("Incomplete PG DEX conversion");
             }
         }
         return new Result(classCount[0], newTransformer.keptMismatched.get(), longStringCount, interfaceRefs.patched());
+    }
+
+    private static byte[] readKnownPg(File file) throws IOException {
+        if (file.length() != PG_BYTES) return null;
+        try (InputStream input = Files.newInputStream(file.toPath())) {
+            byte[] bytes = input.readNBytes(PG_BYTES + 1);
+            if (bytes.length != PG_BYTES) return null;
+            String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+            return PG_SHA256.equals(hash) ? bytes : null;
+        } catch (NoSuchAlgorithmException e) {
+            throw new IOException("SHA-256 unavailable", e);
+        }
     }
 
     /**
@@ -115,7 +150,7 @@ public final class PreciseDex2jar {
      */
     private static void runPass(DexFileNode fileNode, DexExceptionHandler handler, PreciseNewTransformer newTransformer,
                                 LongStringConstants longStrings, InterfaceMethodRefs interfaceRefs, Path root, int[] classCount,
-                                java.util.Set<String> failed, java.util.Set<String> only) {
+                                Set<String> failed, Set<String> only, Set<String> unsupported, Set<String> deferred) {
             ClassVisitorFactory cvf = name -> {
                 if (only != null && !only.contains(name)) return null;
                 ClassWriter cw = only == null ? new ClassWriter(ClassWriter.COMPUTE_MAXS) : new ClassWriter(ClassWriter.COMPUTE_FRAMES) {
@@ -156,6 +191,27 @@ public final class PreciseDex2jar {
                 };
             };
             new ExDex2Asm(handler) {
+                @Override
+                public void convertCode(DexMethodNode method, MethodVisitor visitor, Dex2Asm.ClzCtx context) {
+                    var id = method.method;
+                    String signature = unsupported.isEmpty() ? "" : id.getOwner() + "->" + id.getName() + id.getDesc();
+                    if (!unsupported.contains(signature)) {
+                        super.convertCode(method, visitor, context);
+                        return;
+                    }
+                    // These methods cannot be translated without changing constructor access or control flow.
+                    String error = "d2j: unsupported PG method " + signature;
+                    visitor.visitCode();
+                    visitor.visitTypeInsn(Opcodes.NEW, "java/lang/UnsupportedOperationException");
+                    visitor.visitInsn(Opcodes.DUP);
+                    visitor.visitLdcInsn(error);
+                    visitor.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/UnsupportedOperationException",
+                            "<init>", "(Ljava/lang/String;)V", false);
+                    visitor.visitInsn(Opcodes.ATHROW);
+                    visitor.visitMaxs(2, 0);
+                    if (deferred.add(signature)) System.err.println("[PreciseDex2jar] " + error);
+                }
+
                 @Override
                 public void optimize(IrMethod irMethod) {
                     T_CLEAN_LABEL.transform(irMethod);

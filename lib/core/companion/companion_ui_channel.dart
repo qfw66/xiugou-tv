@@ -39,7 +39,7 @@ class CompanionUiChannel {
     this.onActivity,
   })  : _ownsDio = dio == null,
         _dio = dio ??
-            HttpClientFactory.createDio(BaseOptions(
+            HttpClientFactory.createDirectDio(BaseOptions(
               connectTimeout: const Duration(seconds: 5),
               sendTimeout: const Duration(seconds: 5),
             ));

@@ -1,4 +1,5 @@
 import '../../config/config_repository.dart';
+import '../../net/site_icon_url.dart';
 
 /// 配置源历史条目：一个曾成功加载过的远程订阅地址或本地配置文件
 class ConfigSourceEntry {
@@ -19,6 +20,10 @@ class ConfigSourceEntry {
   final int siteCount;
   final int liveCount;
 
+  /// 由实际解析结果确定；旧条目没有记录时为 null，不按地址猜测。
+  final bool? isDepot;
+  final String? icon;
+
   const ConfigSourceEntry({
     required this.kind,
     required this.location,
@@ -28,6 +33,8 @@ class ConfigSourceEntry {
     this.lastUsedAt = 0,
     this.siteCount = 0,
     this.liveCount = 0,
+    this.isDepot,
+    this.icon,
   });
 
   String get displayName => name.trim().isNotEmpty ? name.trim() : location;
@@ -44,7 +51,9 @@ class ConfigSourceEntry {
     }
 
     final kindName = json['kind']?.toString();
-    final kind = kindName == ConfigSourceKind.file.name ? ConfigSourceKind.file : ConfigSourceKind.url;
+    final kind = kindName == ConfigSourceKind.file.name
+        ? ConfigSourceKind.file
+        : ConfigSourceKind.url;
     return ConfigSourceEntry(
       kind: kind,
       location: location,
@@ -54,21 +63,35 @@ class ConfigSourceEntry {
       lastUsedAt: asInt(json['lastUsedAt']),
       siteCount: asInt(json['siteCount']),
       liveCount: asInt(json['liveCount']),
+      isDepot: json['isDepot'] is bool ? json['isDepot'] as bool : null,
+      icon: resolveSiteIconUrl(json['icon']),
     );
   }
 
   Map<String, dynamic> toJson() => {
-        'kind': kind.name,
-        'location': location,
-        if (name.isNotEmpty) 'name': name,
-        if (note.isNotEmpty) 'note': note,
-        if (category.isNotEmpty) 'category': category,
-        'lastUsedAt': lastUsedAt,
-        'siteCount': siteCount,
-        'liveCount': liveCount,
-      };
+    'kind': kind.name,
+    'location': location,
+    if (name.isNotEmpty) 'name': name,
+    if (note.isNotEmpty) 'note': note,
+    if (category.isNotEmpty) 'category': category,
+    'lastUsedAt': lastUsedAt,
+    'siteCount': siteCount,
+    'liveCount': liveCount,
+    if (isDepot != null) 'isDepot': isDepot,
+    if (icon != null) 'icon': icon,
+  };
 
-  ConfigSourceEntry copyWith({String? name, String? note, String? category, int? lastUsedAt, int? siteCount, int? liveCount}) {
+  ConfigSourceEntry copyWith({
+    String? name,
+    String? note,
+    String? category,
+    int? lastUsedAt,
+    int? siteCount,
+    int? liveCount,
+    bool? isDepot,
+    String? icon,
+    bool clearIcon = false,
+  }) {
     return ConfigSourceEntry(
       kind: kind,
       location: location,
@@ -78,6 +101,8 @@ class ConfigSourceEntry {
       lastUsedAt: lastUsedAt ?? this.lastUsedAt,
       siteCount: siteCount ?? this.siteCount,
       liveCount: liveCount ?? this.liveCount,
+      isDepot: isDepot ?? this.isDepot,
+      icon: clearIcon ? null : icon ?? this.icon,
     );
   }
 }

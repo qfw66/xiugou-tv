@@ -1,139 +1,109 @@
 import 'package:flutter/material.dart';
+
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
 import '../widgets/app_motion.dart';
 import 'vod_grid_view.dart' show VodGridMetrics;
 
-/// 首页 / 分类海报网格的首屏加载骨架（Infuse × Netflix 风格画报级对齐）。
-///
-/// 设计规范与不可动摇原则：
-/// - 与真实海报卡片 [_VodCard] 严格共享 [VodGridMetrics]（同列数、同间距、同 0.65 宽高比）；
-/// - 与全新画报卡片严格保持一致的圆角（[AppRadii.lg] 16px）、微透边框（[context.glassBorder]）
-///   与全景渐变结构，彻底杜绝数据加载完成时的布局跳动（skill: `content-jumping`）；
-/// - 维持单次淡入 200ms（[AppMotion.enter]），不做无限循环 shimmer，保证自动化测试与动效敏感用户友好。
 class VodGridSkeleton extends StatelessWidget {
-  /// 占位卡片数量
+  const VodGridSkeleton({
+    super.key,
+    this.count = 12,
+    this.asSliver = false,
+    this.horizontal = false,
+  });
   final int count;
-
-  const VodGridSkeleton({super.key, this.count = 12});
+  final bool asSliver, horizontal;
 
   @override
   Widget build(BuildContext context) {
-    return AppEntrance(
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          return GridView.builder(
-            padding: VodGridMetrics.padding,
-            physics: const NeverScrollableScrollPhysics(),
-            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount:
-                  VodGridMetrics.crossAxisCount(constraints.maxWidth),
-              childAspectRatio: VodGridMetrics.cardAspectRatio,
-              crossAxisSpacing: VodGridMetrics.spacing,
-              mainAxisSpacing: VodGridMetrics.spacing,
+    Widget grid(BuildContext context, double width) {
+      final layout = VodGridMetrics.layout(
+        context,
+        width,
+        search: horizontal,
+        inPage: asSliver,
+      );
+      final palette = context.palette;
+      Widget card(BuildContext context, int index) {
+        final image = ClipRRect(
+          borderRadius: BorderRadius.circular(
+            horizontal ? AppRadii.xs : AppRadii.sm,
+          ),
+          child: ColoredBox(color: palette.s2),
+        );
+        final caption = Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: AppSpacing.xs,
+          children: [
+            FractionallySizedBox(
+              widthFactor: .7,
+              child: Container(
+                height: AppType.label,
+                decoration: BoxDecoration(
+                  color: palette.s3,
+                  borderRadius: BorderRadius.circular(AppRadii.xs),
+                ),
+              ),
             ),
-            itemCount: count,
-            itemBuilder: (context, index) => const _SkeletonCard(),
-          );
-        },
-      ),
-    );
-  }
-}
-
-/// 单张全景画报占位卡：与真实 [_VodCard] 像素级结构对齐。
-class _SkeletonCard extends StatelessWidget {
-  const _SkeletonCard();
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = context.palette;
-
-    return Container(
-      decoration: BoxDecoration(
-        color: palette.card,
-        borderRadius: BorderRadius.circular(AppRadii.lg),
-        border: Border.all(color: context.glassBorder, width: 1.0),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          // 1. 全景海报铺满色块
-          ColoredBox(color: palette.raised),
-
-          // 2. 底部暗色渐变（与真卡片一致，预置视觉重心）
-          Positioned.fill(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  stops: const [0.0, 0.45, 0.72, 1.0],
-                  colors: [
-                    Colors.transparent,
-                    Colors.transparent,
-                    Colors.black.withValues(alpha: 0.40),
-                    Colors.black.withValues(alpha: 0.75),
+            FractionallySizedBox(
+              widthFactor: .35,
+              child: Container(
+                height: AppType.caption,
+                decoration: BoxDecoration(
+                  color: palette.s3,
+                  borderRadius: BorderRadius.circular(AppRadii.xs),
+                ),
+              ),
+            ),
+          ],
+        );
+        final child = horizontal
+            ? Padding(
+                padding: const EdgeInsets.all(9),
+                child: Row(
+                  spacing: AppSpacing.lg,
+                  children: [
+                    SizedBox(width: 60, height: 90, child: image),
+                    Expanded(child: caption),
                   ],
                 ),
-              ),
-            ),
-          ),
+              )
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(child: image),
+                  SizedBox(height: layout.caption, child: caption),
+                ],
+              );
+        return AppEntrance(child: child);
+      }
 
-          // 3. 左上角占位小胶囊（模拟 4K / 完结标签）
-          Positioned(
-            left: 8,
-            top: 8,
-            child: Container(
-              width: 42,
-              height: 16,
-              decoration: BoxDecoration(
-                color: palette.panel.withValues(alpha: 0.8),
-                borderRadius: BorderRadius.circular(AppRadii.xs),
-                border: Border.all(
-                  color: const Color(0x22FFFFFF),
-                  width: 0.8,
-                ),
-              ),
-            ),
+      if (asSliver) {
+        return SliverPadding(
+          padding: layout.padding,
+          sliver: SliverGrid.builder(
+            gridDelegate: layout.delegate,
+            itemCount: count,
+            itemBuilder: card,
           ),
+        );
+      }
+      return GridView.builder(
+        padding: layout.padding,
+        primary: false,
+        physics: const NeverScrollableScrollPhysics(),
+        gridDelegate: layout.delegate,
+        itemCount: count,
+        itemBuilder: card,
+      );
+    }
 
-          // 4. 底部占位标题条（模拟文字主条与副条）
-          Positioned(
-            left: 10,
-            right: 10,
-            bottom: 12,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                // 模拟影视标题
-                FractionallySizedBox(
-                  widthFactor: 0.75,
-                  child: Container(
-                    height: 12,
-                    decoration: BoxDecoration(
-                      color: palette.textDim.withValues(alpha: 0.35),
-                      borderRadius: BorderRadius.circular(AppRadii.xs),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 6),
-                // 模拟评分/年份标签
-                Container(
-                  width: 38,
-                  height: 9,
-                  decoration: BoxDecoration(
-                    color: palette.textDim.withValues(alpha: 0.22),
-                    borderRadius: BorderRadius.circular(AppRadii.xs),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
+    return asSliver
+        ? SliverLayoutBuilder(
+            builder: (context, c) => grid(context, c.crossAxisExtent),
+          )
+        : LayoutBuilder(builder: (context, c) => grid(context, c.maxWidth));
   }
 }

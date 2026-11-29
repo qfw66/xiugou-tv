@@ -134,6 +134,11 @@ public final class CatNodeSpider extends Spider {
         return call("search", Map.of("wd", key, "quick", quick, "page", page(pg)));
     }
 
+    @Override public String action(String action) {
+        if (settings()) return "";
+        return call("action", Map.of("action", action));
+    }
+
     private String settingsDetail() {
         Map<String,Object> item = new LinkedHashMap<>();
         item.put("vod_id", "cat-settings"); item.put("vod_name", "猫源网页配置"); item.put("vod_pic", "");

@@ -42,6 +42,8 @@ public final class ParseStage {
     public static final String CALL = "call";
     /** 上游明确拒绝或返回错误页，而载荷把它吞成了空结果。 */
     public static final String UPSTREAM = "upstream";
+    public static final String RUNTIME_UNSUPPORTED = "runtime_unsupported";
+    public static final String FISH_SESSION = "fish_session";
 
     /** 一次失败记录。 */
     public static final class Failure {

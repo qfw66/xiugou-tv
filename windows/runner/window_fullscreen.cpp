@@ -4,47 +4,83 @@
 
 #include <variant>
 
+namespace {
+bool SetStyle(HWND window, LONG_PTR style) {
+  ::SetLastError(ERROR_SUCCESS);
+  return ::SetWindowLongPtr(window, GWL_STYLE, style) != 0 ||
+         ::GetLastError() == ERROR_SUCCESS;
+}
+
+bool ApplyFrame(HWND window, const RECT& rect) {
+  // 不改 Z 序：保留 WS_EX_TOPMOST，也不抢焦点。
+  return ::SetWindowPos(window, nullptr, rect.left, rect.top,
+                        rect.right - rect.left, rect.bottom - rect.top,
+                        SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE |
+                            SWP_FRAMECHANGED) != FALSE;
+}
+}  // namespace
+
 void WindowFullscreen::SetFullScreen(bool value) {
-  if (value == fullscreen_ || window_ == nullptr) {
-    return;
-  }
+  if (value == fullscreen_ || window_ == nullptr) return;
+
   if (value) {
-    // 记下进入前的样式与窗口矩形。最大化状态下 WS_MAXIMIZE 位留在样式里、
-    // 矩形就是当时的最大化矩形，退出时原样写回即可，不必先还原再最大化
-    // （那正是插件产生中间帧的地方）。
-    saved_style_ = ::GetWindowLongPtr(window_, GWL_STYLE);
-    ::GetWindowRect(window_, &saved_rect_);
     MONITORINFO monitor{};
     monitor.cbSize = sizeof(monitor);
-    if (!::GetMonitorInfo(::MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST),
+    WINDOWPLACEMENT placement{};
+    placement.length = sizeof(placement);
+    RECT rect{};
+    if (::IsIconic(window_) || !::GetWindowPlacement(window_, &placement) ||
+        !::GetWindowRect(window_, &rect) ||
+        !::GetMonitorInfo(::MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST),
                           &monitor)) {
       return;
     }
-    // 先改样式、后置标志：改样式时系统可能按旧矩形重算一次非客户区，
-    // 那一次仍交给插件（客户区不变）；置标志后的 SetWindowPos 才按整屏计算，
-    // 避免出现「客户区 = 旧窗口外框」的一帧。
-    ::SetWindowLongPtr(window_, GWL_STYLE, saved_style_ & ~WS_OVERLAPPEDWINDOW);
+    const auto style = ::GetWindowLongPtr(window_, GWL_STYLE);
+    if (!SetStyle(window_, style & ~WS_OVERLAPPEDWINDOW)) return;
+    saved_style_ = style;
+    saved_rect_ = rect;
+    saved_placement_ = placement;
     fullscreen_ = true;
-    const RECT& r = monitor.rcMonitor;
-    ::SetWindowPos(window_, HWND_TOP, r.left, r.top, r.right - r.left,
-                   r.bottom - r.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
-  } else {
-    fullscreen_ = false;
-    ::SetWindowLongPtr(window_, GWL_STYLE, saved_style_);
-    const RECT& r = saved_rect_;
-    ::SetWindowPos(window_, nullptr, r.left, r.top, r.right - r.left,
-                   r.bottom - r.top,
-                   SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE |
-                       SWP_FRAMECHANGED);
+    if (!ApplyFrame(window_, monitor.rcMonitor)) {
+      fullscreen_ = false;
+      SetStyle(window_, saved_style_);
+      ApplyFrame(window_, saved_rect_);
+    }
+    return;
   }
+
+  RECT fullscreen_rect{};
+  if (!::GetWindowRect(window_, &fullscreen_rect)) return;
+  const auto fullscreen_style = ::GetWindowLongPtr(window_, GWL_STYLE);
+  WINDOWPLACEMENT placement{};
+  placement.length = sizeof(placement);
+  const bool restore_placement = !::GetWindowPlacement(window_, &placement) ||
+      placement.showCmd != saved_placement_.showCmd ||
+      (saved_placement_.showCmd == SW_SHOWMAXIMIZED &&
+       !::EqualRect(&placement.rcNormalPosition, &saved_placement_.rcNormalPosition));
+
+  fullscreen_ = false;
+  if (SetStyle(window_, saved_style_) &&
+      (!restore_placement || ::SetWindowPlacement(window_, &saved_placement_)) &&
+      ApplyFrame(window_, saved_rect_)) {
+    return;
+  }
+  fullscreen_ = true;
+  SetStyle(window_, fullscreen_style);
+  ApplyFrame(window_, fullscreen_rect);
 }
 
 std::optional<LRESULT> WindowFullscreen::HandleMessage(UINT message,
                                                        WPARAM wparam,
                                                        LPARAM /*lparam*/) {
-  if (fullscreen_ && message == WM_NCCALCSIZE && wparam) {
-    // 返回 0 且不改 rgrc[0]：客户区 = 窗口矩形 = 整块显示器。
-    return 0;
+  if (!fullscreen_) return std::nullopt;
+  if (message == WM_NCCALCSIZE && wparam) return 0;
+  if (message == WM_SYSCOMMAND) {
+    const auto command = wparam & 0xfff0;
+    if (command == SC_MOVE || command == SC_SIZE || command == SC_MAXIMIZE ||
+        (command == SC_RESTORE && !::IsIconic(window_))) {
+      return 0;
+    }
   }
   return std::nullopt;
 }

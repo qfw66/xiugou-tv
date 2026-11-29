@@ -39,9 +39,27 @@ class LiveSource {
       };
 }
 
+/// 浏览目录中的来源。ID 来自配置描述或持久化源，不是频道键。
+class LiveCatalogSource {
+  final String id;
+  final String name;
+  final bool canRefresh;
+  final String? importedSourceId;
+  final List<Live> channels;
+
+  const LiveCatalogSource({
+    required this.id,
+    required this.name,
+    required this.canRefresh,
+    required this.channels,
+    this.importedSourceId,
+  });
+}
+
 class LiveCatalog {
   final List<Live> channels;
   final List<String> warnings;
+  List<LiveCatalogSource> get sources => const [];
 
   const LiveCatalog({required this.channels, this.warnings = const []});
 }

@@ -1,4 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:developer' as developer;
+
 import 'package:dio/dio.dart';
 import 'package:xml/xml.dart';
 import '../bounded_map.dart';
@@ -69,6 +72,16 @@ class EpgRepository {
         _cache.putBounded(key, (time: _clock(), feed: feed), 12);
       }
       return feed;
+    } catch (error) {
+      final reason = switch (error) {
+        DioException(:final response, :final type) =>
+          response?.statusCode != null ? 'HTTP ${response!.statusCode}' : type.name,
+        TimeoutException() => 'timeout',
+        FormatException(:final message) => message,
+        _ => error.runtimeType.toString(),
+      };
+      developer.log('节目单加载失败：$reason', name: 'xiugou-tv::epg', level: 900);
+      rethrow;
     } finally {
       _pending.remove(key);
     }

@@ -33,6 +33,8 @@ public class Context {
             case "activity":
                 // Picasso 等按内存档位定缓存大小时直接调用，不判空。
                 return ACTIVITY;
+            case "connectivity":
+                return CONNECTIVITY;
             case "wifi":
                 // 载荷（如配置中心的手动输入页）拿到后直接 getConnectionInfo().getIpAddress()，不判空；
                 // 返回 null 会在静态初始化里 NPE，该类从此不可用，弹窗再也打不开。
@@ -43,6 +45,7 @@ public class Context {
     }
 
     private static final android.net.wifi.WifiManager WIFI = new android.net.wifi.WifiManager();
+    private static final android.net.ConnectivityManager CONNECTIVITY = new android.net.ConnectivityManager();
     private static final ClipboardManager CLIPBOARD = new ClipboardManager();
     private static final android.view.inputmethod.InputMethodManager INPUT_METHOD =
             new android.view.inputmethod.InputMethodManager();

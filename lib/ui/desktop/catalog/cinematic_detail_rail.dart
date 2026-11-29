@@ -10,8 +10,11 @@ class _DetailRail extends StatefulWidget {
     required this.placeholder,
     this.emptyText,
     this.onPick,
-    this.titleLines = 1,
+    this.onBrowse,
+    this.showHeading = true,
+    this.circularPictures = false,
     this.onImageUnavailable,
+    this.tmdbScope,
   });
 
   final String heading;
@@ -20,12 +23,17 @@ class _DetailRail extends StatefulWidget {
   final Size pictureSize;
   final IconData placeholder;
   final ValueChanged<String>? onPick;
-  final int titleLines;
+  final VoidCallback? onBrowse;
+  static const titleLines = 1;
+  final bool showHeading;
+  final bool circularPictures;
   final ValueChanged<_DetailRailEntry>? onImageUnavailable;
+  final TmdbRouteScope? tmdbScope;
 
   @override
   State<_DetailRail> createState() => _DetailRailState();
 }
+
 
 class _DetailRailState extends State<_DetailRail> {
   final _scroll = ScrollController();
@@ -38,13 +46,22 @@ class _DetailRailState extends State<_DetailRail> {
   }
 
   void _drag(DragUpdateDetails details) {
+    if (!_scroll.hasClients) return;
+    _shift(
+      axisDirectionIsReversed(_scroll.position.axisDirection)
+          ? details.delta.dx
+          : -details.delta.dx,
+    );
+  }
+
+  void _shift(double delta) {
+    if (!_scroll.hasClients) return;
     final position = _scroll.position;
-    final dx = details.delta.dx;
-    final offset =
-        position.pixels +
-        (axisDirectionIsReversed(position.axisDirection) ? dx : -dx);
     _scroll.jumpTo(
-      offset.clamp(position.minScrollExtent, position.maxScrollExtent),
+      (position.pixels + delta).clamp(
+        position.minScrollExtent,
+        position.maxScrollExtent,
+      ),
     );
   }
 
@@ -57,52 +74,117 @@ class _DetailRailState extends State<_DetailRail> {
       final scaler = MediaQuery.textScalerOf(context);
       final textHeight =
           (scaler.scale(AppType.title) * _lineHeight).ceil() *
-              widget.titleLines +
+              _DetailRail.titleLines +
           (scaler.scale(AppType.label) * _lineHeight).ceil();
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(widget.heading, style: Theme.of(context).textTheme.titleLarge),
-          const SizedBox(height: AppSpacing.sm),
-          if (n == 0 && widget.emptyText != null) Text(widget.emptyText!),
-          if (n > 0)
-            SizedBox(
-              height:
-                  widget.pictureSize.height +
-                  AppSpacing.sm +
-                  textHeight +
-                  AppSpacing.xs,
-              child: MouseRegion(
-                cursor: overflow > 0
-                    ? SystemMouseCursors.grab
-                    : MouseCursor.defer,
-                child: GestureDetector(
-                  supportedDevices: const {PointerDeviceKind.mouse},
-                  behavior: HitTestBehavior.opaque,
-                  onHorizontalDragUpdate: overflow > 0 ? _drag : null,
-                  child: ScrollConfiguration(
-                    behavior: ScrollConfiguration.of(
-                      context,
-                    ).copyWith(scrollbars: false),
-                    child: ListView.separated(
-                      key: PageStorageKey(widget.heading),
-                      controller: _scroll,
-                      // 滚轮交给整页，横栏的位移只来自按住鼠标拖动。
-                      physics: const NeverScrollableScrollPhysics(),
-                      scrollDirection: Axis.horizontal,
-                      itemCount: n,
-                      separatorBuilder: (_, _) =>
-                          const SizedBox(width: AppSpacing.md),
-                      itemBuilder: (_, i) => _card(widget.entries[i]),
+      final children = <Widget>[
+        if (widget.showHeading)
+          if (widget.onBrowse case final onBrowse?)
+            Row(
+              children: [
+                Expanded(child: _heading()),
+                FocusOutline(
+                  radius: AppRadii.xs,
+                  child: TextButton.icon(
+                    onPressed: onBrowse,
+                    icon: const Icon(Icons.arrow_forward_rounded, size: 16),
+                    label: const Text('查看全部'),
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(24, 32),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
                   ),
                 ),
-              ),
-            ),
-        ],
+              ],
+            )
+          else
+            _heading(),
+        if (widget.showHeading) const SizedBox(height: AppSpacing.sm),
+        if (n == 0 && widget.emptyText != null) Text(widget.emptyText!),
+        if (n > 0)
+          SizedBox(
+            height:
+                widget.pictureSize.height +
+                AppSpacing.sm +
+                textHeight +
+                AppSpacing.xs,
+            child: _gallery(overflow: overflow > 0, count: n),
+          ),
+      ];
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: children,
       );
     },
   );
+
+  Widget _heading() => Semantics(
+    header: true,
+    child: Text(
+      widget.heading,
+      style: TextStyle(
+        color: context.palette.t1,
+        fontSize: AppType.h2,
+        fontWeight: FontWeight.w600,
+      ),
+    ),
+  );
+
+  Widget _gallery({required bool overflow, required int count}) {
+    final interactive = widget.onPick != null;
+    final gallery = MouseRegion(
+      cursor: overflow ? SystemMouseCursors.grab : MouseCursor.defer,
+      child: GestureDetector(
+        supportedDevices: const {PointerDeviceKind.mouse},
+        behavior: HitTestBehavior.opaque,
+        onHorizontalDragUpdate: overflow ? _drag : null,
+        child: ScrollConfiguration(
+          behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+          // Keep all actionable cards mounted so Tab can reach past the initial viewport.
+          child: interactive
+              ? SingleChildScrollView(
+                  key: PageStorageKey(widget.heading),
+                  controller: _scroll,
+                  physics: const NeverScrollableScrollPhysics(),
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: AppSpacing.md,
+                    children: [
+                      for (final entry in widget.entries) _card(entry),
+                    ],
+                  ),
+                )
+              : ListView.separated(
+                  key: PageStorageKey(widget.heading),
+                  controller: _scroll,
+                  // Vertical wheel events belong to the page, not the rail.
+                  physics: const NeverScrollableScrollPhysics(),
+                  scrollDirection: Axis.horizontal,
+                  itemCount: count,
+                  separatorBuilder: (_, _) =>
+                      const SizedBox(width: AppSpacing.md),
+                  itemBuilder: (_, i) => _card(widget.entries[i]),
+                ),
+        ),
+      ),
+    );
+    if (!overflow || interactive) return gallery;
+    final step = widget.pictureSize.width + AppSpacing.md;
+    final rtl = Directionality.of(context) == TextDirection.rtl;
+    return FocusOutline(
+      child: CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
+              _shift(rtl ? step : -step),
+          const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
+              _shift(rtl ? -step : step),
+        },
+        child: Focus(
+          child: Semantics(label: widget.heading, child: gallery),
+        ),
+      ),
+    );
+  }
 
   Widget _card(_DetailRailEntry entry) {
     final palette = context.palette;
@@ -110,7 +192,9 @@ class _DetailRailState extends State<_DetailRail> {
       color: palette.raised,
       child: Icon(widget.placeholder, color: palette.textDim),
     );
-    final radius = BorderRadius.circular(AppRadii.sm);
+    final radius = BorderRadius.circular(
+      widget.circularPictures ? widget.pictureSize.width / 2 : AppRadii.sm,
+    );
     final content = SizedBox(
       width: widget.pictureSize.width,
       child: Column(
@@ -125,7 +209,7 @@ class _DetailRailState extends State<_DetailRail> {
                   : Image(
                       image: DoubanRepository.isDoubanPoster(entry.image!)
                           ? DoubanPosterImage(entry.image!)
-                          : NetworkImage(entry.image!),
+                          : tmdbArtworkImage(entry.image!, scope: widget.tmdbScope),
                       fit: BoxFit.cover,
                       excludeFromSemantics: true,
                       errorBuilder: (_, __, ___) => Stack(
@@ -142,7 +226,7 @@ class _DetailRailState extends State<_DetailRail> {
           const SizedBox(height: AppSpacing.sm),
           Text(
             entry.title,
-            maxLines: widget.titleLines,
+            maxLines: _DetailRail.titleLines,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
               color: palette.textMain,
@@ -166,14 +250,16 @@ class _DetailRailState extends State<_DetailRail> {
     );
     final pick = widget.onPick;
     if (pick == null) return content;
-    return Semantics(
-      button: true,
-      child: Tooltip(
-        message: '在站源中搜索《${entry.title}》',
-        child: InkWell(
-          borderRadius: radius,
-          onTap: () => pick(entry.title),
-          child: content,
+    return FocusOutline(
+      child: Semantics(
+        button: true,
+        child: Tooltip(
+          message: '在站源中搜索《${entry.title}》',
+          child: InkWell(
+            borderRadius: radius,
+            onTap: () => pick(entry.title),
+            child: content,
+          ),
         ),
       ),
     );

@@ -1,5 +1,4 @@
 import 'dart:math' as math;
-import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -9,7 +8,6 @@ import '../../../core/config/models/vod_config.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
 import '../widgets/focus_ring.dart';
-import 'live_source_picker.dart';
 
 /// 直播频道抽屉层（TVBox 式两栏：左分组、右频道）。
 ///
@@ -48,9 +46,6 @@ class LiveChannelLayer extends StatefulWidget {
   /// 热区 / 选台 / Esc 走。画中画或无频道时不生效。
   final bool initiallyOpen;
 
-  /// 抽屉头部的「直播源」下拉；null 时不显示。
-  final LiveSourceNav? sourceNav;
-
   const LiveChannelLayer({
     super.key,
     required this.channels,
@@ -65,9 +60,9 @@ class LiveChannelLayer extends StatefulWidget {
     this.openRequest = 0,
     this.onOpenChanged,
     this.initiallyOpen = false,
-    this.sourceNav,
   });
 
+  static double hotzoneWidth(double width) => math.min(width * 0.16, 220);
   @override
   State<LiveChannelLayer> createState() => _LiveChannelLayerState();
 }
@@ -75,16 +70,12 @@ class LiveChannelLayer extends StatefulWidget {
 class _LiveChannelLayerState extends State<LiveChannelLayer> {
   static const double _drawerMaxWidth = 380;
   static const double _drawerMaxRatio = 0.7;
-  static const double _hotzoneMax = 220;
-  static const double _hotzoneRatio = 0.16;
 
   late bool _open =
       widget.initiallyOpen && widget.enabled && widget.channels.isNotEmpty;
   double _layoutWidth = 0;
 
-  double get _hotzoneWidth => _layoutWidth == 0
-      ? _hotzoneMax
-      : math.min(_layoutWidth * _hotzoneRatio, _hotzoneMax);
+  double get _hotzoneWidth => LiveChannelLayer.hotzoneWidth(_layoutWidth);
 
   double get _drawerWidth => _layoutWidth == 0
       ? _drawerMaxWidth
@@ -194,7 +185,7 @@ class _LiveChannelLayerState extends State<LiveChannelLayer> {
         width: width,
         child: IgnorePointer(
           ignoring: !_open,
-          child: _LiveChannelDrawer(
+          child: LiveChannelPage(
             channels: widget.channels,
             currentIndex: widget.currentIndex,
             favoriteKeys: widget.favoriteKeys,
@@ -202,7 +193,6 @@ class _LiveChannelLayerState extends State<LiveChannelLayer> {
             onSelect: _handleSelect,
             onManage: widget.onManage,
             onRequestClose: _close,
-            sourceNav: widget.sourceNav,
           ),
         ),
       ),
@@ -221,7 +211,7 @@ class _LiveGroup {
 
 enum _DrawerColumn { groups, channels }
 
-class _LiveChannelDrawer extends StatefulWidget {
+class LiveChannelPage extends StatefulWidget {
   final List<Live> channels;
   final int currentIndex;
   final Set<String> favoriteKeys;
@@ -229,9 +219,12 @@ class _LiveChannelDrawer extends StatefulWidget {
   final ValueChanged<int> onSelect;
   final VoidCallback onManage;
   final VoidCallback onRequestClose;
-  final LiveSourceNav? sourceNav;
 
-  const _LiveChannelDrawer({
+  final bool inline;
+  final bool focusOnOpen;
+
+  const LiveChannelPage({
+    super.key,
     required this.channels,
     required this.currentIndex,
     required this.favoriteKeys,
@@ -239,14 +232,15 @@ class _LiveChannelDrawer extends StatefulWidget {
     required this.onSelect,
     required this.onManage,
     required this.onRequestClose,
-    this.sourceNav,
+    this.inline = false,
+    this.focusOnOpen = true,
   });
 
   @override
-  State<_LiveChannelDrawer> createState() => _LiveChannelDrawerState();
+  State<LiveChannelPage> createState() => _LiveChannelDrawerState();
 }
 
-class _LiveChannelDrawerState extends State<_LiveChannelDrawer> {
+class _LiveChannelDrawerState extends State<LiveChannelPage> {
   static const double _groupItemHeight = 40;
   static const double _itemHeight = 44;
   static const double _listPadding = 6;
@@ -290,13 +284,13 @@ class _LiveChannelDrawerState extends State<_LiveChannelDrawer> {
   }
 
   void _focusAndReveal() {
-    _focusNode.requestFocus();
+    if (widget.focusOnOpen) _focusNode.requestFocus();
     _scrollGroups(animate: false);
     _scrollChannels(animate: false);
   }
 
   @override
-  void didUpdateWidget(covariant _LiveChannelDrawer oldWidget) {
+  void didUpdateWidget(covariant LiveChannelPage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.channels, widget.channels) ||
         !setEquals(oldWidget.favoriteKeys, widget.favoriteKeys)) {
@@ -396,6 +390,9 @@ class _LiveChannelDrawerState extends State<_LiveChannelDrawer> {
       return KeyEventResult.ignored;
     }
     final key = event.logicalKey;
+    if (widget.inline && !node.hasPrimaryFocus && key != LogicalKeyboardKey.escape) {
+      return KeyEventResult.ignored;
+    }
     if (key == LogicalKeyboardKey.arrowDown ||
         key == LogicalKeyboardKey.arrowUp) {
       final delta = key == LogicalKeyboardKey.arrowDown ? 1 : -1;
@@ -517,7 +514,7 @@ class _LiveChannelDrawerState extends State<_LiveChannelDrawer> {
     final target = (top + _listPadding - position.viewportDimension / 2 + extent)
         .clamp(0.0, position.maxScrollExtent)
         .toDouble();
-    if (animate) {
+    if (animate && !AppMotion.reduced(context)) {
       controller.animateTo(target,
           duration: AppMotion.enter, curve: AppMotion.ease);
     } else {
@@ -532,10 +529,7 @@ class _LiveChannelDrawerState extends State<_LiveChannelDrawer> {
     return Focus(
       focusNode: _focusNode,
       onKeyEvent: _onKey,
-      child: ClipRect(
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
-          child: Container(
+      child: widget.inline ? _contents(palette) : Container(
             key: const ValueKey('live-channel-drawer-panel'),
             // 跟随主题（与选集 / 播放设置抽屉同一套 player 色）：
             // 浅色主题下原先写死的深底会整块发黑（issue #10-②）。
@@ -555,65 +549,38 @@ class _LiveChannelDrawerState extends State<_LiveChannelDrawer> {
                 ),
               ],
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const SizedBox(height: _topBarInset),
-                _buildHeader(palette),
-                Divider(
-                  height: 1,
-                  thickness: 1,
-                  color: palette.playerText.withValues(alpha: 0.08),
-                ),
-                Expanded(
-                  child: LayoutBuilder(
-                    builder: (context, constraints) {
-                      final groupWidth =
-                          (constraints.maxWidth * 0.34).clamp(92.0, 132.0);
-                      return Row(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          SizedBox(
-                            width: groupWidth,
-                            child: _buildGroupColumn(palette),
-                          ),
-                          Container(
-                            width: 1,
-                            color: palette.playerText.withValues(alpha: 0.08),
-                          ),
-                          Expanded(child: _buildChannelColumn(palette)),
-                        ],
-                      );
-                    },
-                  ),
-                ),
-              ],
-            ),
+            child: _contents(palette),
           ),
-        ),
-      ),
     );
   }
 
-  Widget _buildHeader(AppPalette palette) {
-    final sourceNav = widget.sourceNav;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 12, 10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _buildTitleRow(palette),
-          if (sourceNav != null) ...[
-            const SizedBox(height: AppSpacing.sm),
-            Padding(
-              padding: const EdgeInsets.only(right: 4),
-              child: LiveSourcePicker(nav: sourceNav),
-            ),
-          ],
-        ],
+  Widget _contents(AppPalette palette) => Column(
+    key: widget.inline ? const ValueKey('live-channel-drawer-panel') : null,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      if (!widget.inline) const SizedBox(height: _topBarInset),
+      _buildHeader(palette),
+      Divider(height: 1, color: palette.divider),
+      Expanded(
+        child: LayoutBuilder(builder: (context, constraints) {
+          final groupWidth = (constraints.maxWidth * 0.34).clamp(92.0, 132.0);
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SizedBox(width: groupWidth, child: _buildGroupColumn(palette)),
+              VerticalDivider(width: 1, color: palette.divider),
+              Expanded(child: _buildChannelColumn(palette)),
+            ],
+          );
+        }),
       ),
-    );
-  }
+    ],
+  );
+
+  Widget _buildHeader(AppPalette palette) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 12, 12, 10),
+    child: _buildTitleRow(palette),
+  );
 
   Widget _buildTitleRow(AppPalette palette) {
     return Row(
@@ -694,6 +661,9 @@ class _LiveChannelDrawerState extends State<_LiveChannelDrawer> {
   }
 
   Widget _buildGroupRow(AppPalette palette, int index) {
+    // 播放面板内嵌的「频道」页：分类标签走「文字 + 下方短横」，不再有
+    // 圆底 / 外框；独立直播工作区（inline == false）保持原有卡片行。
+    if (widget.inline) return _buildInlineGroupRow(palette, index);
     final group = _groups[index];
     final selected = index == _groupIndex;
     final focused = selected && _column == _DrawerColumn.groups;
@@ -709,7 +679,10 @@ class _LiveChannelDrawerState extends State<_LiveChannelDrawer> {
         button: true,
         selected: selected,
         label: group.title,
-        child: MouseRegion(
+        child: FocusRing(
+          onTap: () => _tapGroup(index),
+          borderRadius: BorderRadius.circular(AppRadii.sm),
+          child: MouseRegion(
           cursor: SystemMouseCursors.click,
           onEnter: (_) {
             if (_groupHover != index) setState(() => _groupHover = index);
@@ -720,8 +693,7 @@ class _LiveChannelDrawerState extends State<_LiveChannelDrawer> {
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: () => _tapGroup(index),
-            child: AnimatedContainer(
-              duration: selected ? AppMotion.enter : AppMotion.exit,
+            child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 8),
               decoration: BoxDecoration(
                 color: selected
@@ -757,7 +729,7 @@ class _LiveChannelDrawerState extends State<_LiveChannelDrawer> {
                             ? palette.playerText
                             : palette.playerText.withValues(alpha: 0.7),
                         fontSize: AppType.body,
-                        fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                        fontWeight: FontWeight.w500,
                       ),
                     ),
                   ),
@@ -782,6 +754,120 @@ class _LiveChannelDrawerState extends State<_LiveChannelDrawer> {
                   ),
                 ],
               ),
+            ),
+          ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 面板内嵌时的分类标签（[LiveChannelPage.inline]，即播放面板「频道」页的
+  /// 分组栏）：选中只画下方短横、字重固定、不铺整块圆底；键盘焦点用加宽、
+  /// 提亮的短横提示，不再套 [FocusRing] 外框。独立直播工作区仍走
+  /// [_buildGroupRow] 的卡片行。
+  Widget _buildInlineGroupRow(AppPalette palette, int index) {
+    final group = _groups[index];
+    final selected = index == _groupIndex;
+    final focused = selected && _column == _DrawerColumn.groups;
+    final hovered = index == _groupHover;
+    final current = widget.currentIndex;
+    final playingHere = !group.favorites &&
+        _validChannel(current) &&
+        _groupOfChannel[current] == index;
+    final textColor = selected
+        ? palette.playerText
+        : palette.playerText.withValues(alpha: hovered ? 0.86 : 0.6);
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(6, 2, 4, 2),
+      child: Semantics(
+        button: true,
+        selected: selected,
+        label: group.title,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          onEnter: (_) {
+            if (_groupHover != index) setState(() => _groupHover = index);
+          },
+          onExit: (_) {
+            if (_groupHover == index) setState(() => _groupHover = -1);
+          },
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => _tapGroup(index),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Row(
+                  children: [
+                    if (group.favorites) ...[
+                      Icon(
+                        Icons.star_rounded,
+                        size: 14,
+                        color: palette.accentInk,
+                      ),
+                      const SizedBox(width: 4),
+                    ],
+                    Expanded(
+                      child: Text(
+                        group.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: textColor,
+                          fontSize: AppType.body,
+                          // 选中 / 未选中同一字重，只靠短横与颜色区分。
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                    if (playingHere) ...[
+                      Container(
+                        width: 5,
+                        height: 5,
+                        decoration: BoxDecoration(
+                          color: palette.danger,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                    ],
+                    Text(
+                      '${group.channels.length}',
+                      style: TextStyle(
+                        color: palette.playerText.withValues(alpha: 0.4),
+                        fontSize: AppType.caption,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
+                // 固定 3px 槽位：出现/消失短横都不推动文字行。
+                SizedBox(
+                  height: 3,
+                  child: !selected
+                      ? null
+                      : Align(
+                          alignment: Alignment.bottomCenter,
+                          child: SizedBox(
+                            width: focused ? 26 : 20,
+                            height: focused ? 3 : 2,
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: focused
+                                    ? palette.accentInk
+                                    : palette.playerText,
+                                borderRadius: BorderRadius.circular(
+                                  AppRadii.hairline,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                ),
+              ],
             ),
           ),
         ),
@@ -847,8 +933,7 @@ class _LiveChannelDrawerState extends State<_LiveChannelDrawer> {
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: () => widget.onSelect(i),
-            child: AnimatedContainer(
-              duration: isCursor || isCurrent ? AppMotion.enter : AppMotion.exit,
+            child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 8),
               decoration: BoxDecoration(
                 color: isCurrent
@@ -900,8 +985,7 @@ class _LiveChannelDrawerState extends State<_LiveChannelDrawer> {
                             ? palette.playerText
                             : palette.playerText.withValues(alpha: 0.85),
                         fontSize: AppType.body,
-                        fontWeight:
-                            isCurrent ? FontWeight.w600 : FontWeight.w400,
+                        fontWeight: FontWeight.w500,
                       ),
                     ),
                   ),

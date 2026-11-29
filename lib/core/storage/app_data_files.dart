@@ -8,7 +8,10 @@ library;
 /// 重启操作标记不属于资料文件，不能随迁移复制或随备份导出。
 const String appDataResetMarkerFileName = 'reset_pending.json';
 
-/// 数据文件类别；备份排除窗口状态、外观偏好和本机凭据。
+/// 旧版引导标记；仅保留原资料迁移与重置规则，不再由启动流程读写。
+const String firstRunGuideStateFileName = 'guide_state.json';
+
+/// 数据文件类别；备份与迁移可以采用不同范围。
 enum AppDataCategory {
   configSnapshot,
   configSource,
@@ -23,6 +26,8 @@ enum AppDataCategory {
   appearance,
   /// 仅当前系统用户可解密，不随普通数据备份导出。
   credentials,
+  /// 随资料迁移，但不参与默认目录选择，也不随备份导出。
+  guideState,
 }
 
 class AppDataFile {
@@ -44,6 +49,7 @@ const List<AppDataFile> appDataFiles = [
   AppDataFile('current_config.json', AppDataCategory.configSnapshot, sensitive: true),
   AppDataFile('desktop_window.json', AppDataCategory.window, sensitive: true),
   AppDataFile('favorites.json', AppDataCategory.favorite),
+  AppDataFile(firstRunGuideStateFileName, AppDataCategory.guideState),
   AppDataFile('history.json', AppDataCategory.history),
   AppDataFile('history_preferences.json', AppDataCategory.preference),
   AppDataFile('home_site_preferences.json', AppDataCategory.preference),
@@ -73,13 +79,13 @@ const List<AppDataFile> appDataFiles = [
 final Set<String> appDataFileNames =
     Set<String>.unmodifiable(appDataFiles.map((file) => file.name));
 
-/// 备份白名单：排除窗口状态（恢复其他机器的位置可能把窗口放到不可见区域）
-/// 、外观偏好（壁纸图片不在备份内）与仅本机可解密的连接凭据。
+/// 备份白名单：排除窗口状态、外观偏好、本机凭据和本目录的引导决定。
 List<AppDataFile> get backupAppDataFiles => appDataFiles
     .where((file) =>
         file.category != AppDataCategory.window &&
         file.category != AppDataCategory.appearance &&
-        file.category != AppDataCategory.credentials)
+        file.category != AppDataCategory.credentials &&
+        file.category != AppDataCategory.guideState)
     .toList(growable: false);
 
 /// 备份白名单文件名集合。

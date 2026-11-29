@@ -3,11 +3,13 @@
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "site_detail_webview_channel.h"
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
 
 FlutterWindow::~FlutterWindow() {
+  site_detail_webview_.reset();
   native_playback_.reset();
   if (webdav_secrets_channel_) {
     webdav_secrets_channel_->SetMethodCallHandler(nullptr);
@@ -38,6 +40,8 @@ bool FlutterWindow::OnCreate() {
   auto* engine = flutter_controller_->engine();
   native_playback_ = std::make_unique<native_playback::PlaybackChannel>(
       engine->messenger(), engine->GetRegistrarForPlugin("XiugouNativePlayback"), GetHandle());
+  site_detail_webview_ =
+      std::make_unique<SiteDetailWebViewChannel>(engine->messenger(), GetHandle());
   process_job_channel_ =
       RegisterProcessJobChannel(flutter_controller_->engine()->messenger());
   webdav_secrets_channel_ =
@@ -60,7 +64,8 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
-  // Drop the channel before the engine it is bound to.
+  // Drop native channels while their engine and messenger are still alive.
+  site_detail_webview_.reset();
   native_playback_.reset();
   if (webdav_secrets_channel_) {
     webdav_secrets_channel_->SetMethodCallHandler(nullptr);

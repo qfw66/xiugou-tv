@@ -22,23 +22,36 @@ String get kDanmakuApiBase => composeDanmakuApiBase(
 
 /// 各接口独立取配置：备用地址已包含其访问路径，不复用默认接口的令牌。
 String danmakuApiBaseFor(DanmakuSource source) => switch (source) {
+      DanmakuSource.automatic => '',
       DanmakuSource.primary => kDanmakuApiBase,
-      DanmakuSource.secondary =>
-        composeDanmakuApiBase(AppEnv.get('XIUGOU_DANMAKU_SECONDARY_URL'), ''),
+      DanmakuSource.secondary => _backupApiBase('XIUGOU_DANMAKU_SECONDARY_URL'),
+      DanmakuSource.backupTwo => _backupApiBase('XIUGOU_DANMAKU_BACKUP_TWO_URL'),
+      DanmakuSource.backupThree =>
+        _backupApiBase('XIUGOU_DANMAKU_BACKUP_THREE_URL'),
+      DanmakuSource.backupFour =>
+        _backupApiBase('XIUGOU_DANMAKU_BACKUP_FOUR_URL'),
     };
+
+String _backupApiBase(String key) => composeDanmakuApiBase(AppEnv.get(key), '');
 
 List<DanmakuSource> get configuredDanmakuSources => [
       for (final source in DanmakuSource.values)
-        if (danmakuApiBaseFor(source).isNotEmpty) source,
+        if (source != DanmakuSource.automatic &&
+            _isHttpBase(danmakuApiBaseFor(source)))
+          source,
     ];
 
-/// 保存的接口在本次构建中缺失时，仅回落到已配置的接口。
-DanmakuSource resolveDanmakuSource(DanmakuSource preferred) {
-  final sources = configuredDanmakuSources;
-  return sources.contains(preferred)
-      ? preferred
-      : sources.firstOrNull ?? DanmakuSource.primary;
+bool _isHttpBase(String base) {
+  final uri = Uri.tryParse(base);
+  return uri != null &&
+      (uri.isScheme('http') || uri.isScheme('https')) &&
+      uri.host.isNotEmpty &&
+      !uri.hasQuery &&
+      !uri.hasFragment;
 }
+
+/// 固定偏好即使在本次构建中缺少配置，也不能静默换到另一个接口。
+DanmakuSource resolveDanmakuSource(DanmakuSource preferred) => preferred;
 
 /// 是否配置了弹幕服务（为 false 时弹幕功能整体不出现）。
 bool get danmakuServiceConfigured => configuredDanmakuSources.isNotEmpty;
@@ -78,12 +91,16 @@ class DanmakuCancelToken {
     _listeners.clear();
   }
 
-  void _onCancel(void Function() listener) {
+  /// 注册取消监听，返回请求结束后使用的注销函数。
+  void Function() onCancel(void Function() listener) {
     if (_cancelled) {
       listener();
     } else {
       _listeners.add(listener);
     }
+    return () {
+      _listeners.remove(listener);
+    };
   }
 }
 
@@ -102,12 +119,16 @@ class DanmakuApi {
     HttpClient? client,
     String? Function()? proxy,
   })  : _base = _trimSlash(base ?? danmakuApiBaseFor(source)),
-        _client = client ?? _defaultClient(proxy ?? systemProxy);
+        _client = client,
+        _proxy = proxy ?? systemProxy;
 
   static String _trimSlash(String s) => s.endsWith('/') ? s.substring(0, s.length - 1) : s;
 
   final String _base;
-  final HttpClient _client;
+  final HttpClient? _client;
+  final String? Function() _proxy;
+  final _activeRequests = <void Function()>{};
+  bool _closed = false;
 
   static const Duration searchTimeout = Duration(seconds: 30);
 
@@ -135,48 +156,114 @@ class DanmakuApi {
 
   Future<List<DanmakuCandidate>> _search(
       Map<String, String> queryParameters, DanmakuCancelToken? cancel) async {
-    final uri =
-        Uri.parse('$_base/danmaku').replace(queryParameters: queryParameters);
+    final endpoint = Uri.tryParse('$_base/danmaku');
+    if (endpoint == null) throw const DanmakuException('未配置弹幕服务');
+    final uri = endpoint.replace(queryParameters: queryParameters);
     final body = await _get(uri, searchTimeout, cancel);
-    return DanmakuCandidate.listFromJson(jsonDecode(body));
-  }
-
-  /// 取某个候选的弹幕原始 JSON 文本（交给缓存层落盘，再由 [DanmakuTrack] 解析）。
-  Future<String> fetchComments(DanmakuCandidate candidate, {DanmakuCancelToken? cancel}) =>
-      _get(Uri.parse(candidate.jsonUrl), commentTimeout, cancel);
-
-  Future<String> _get(Uri uri, Duration timeout, DanmakuCancelToken? cancel) async {
-    if (cancel?.isCancelled ?? false) throw const DanmakuException('已取消');
-    if (_base.isEmpty) throw const DanmakuException('未配置弹幕服务');
-    HttpClientRequest? request;
-    cancel?._onCancel(() => request?.abort());
     try {
-      request = await _client.getUrl(uri).timeout(timeout);
-      if (cancel?.isCancelled ?? false) {
-        request.abort();
-        throw const DanmakuException('已取消');
-      }
-      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
-      final response = await request.close().timeout(timeout);
-      final bytes = await response.fold<List<int>>(<int>[], (a, b) => a..addAll(b)).timeout(timeout);
-      if (cancel?.isCancelled ?? false) throw const DanmakuException('已取消');
-      if (response.statusCode == HttpStatus.notFound) throw const DanmakuException('无弹幕');
-      if (response.statusCode != HttpStatus.ok) {
-        throw DanmakuException('弹幕服务返回 ${response.statusCode}');
-      }
-      return utf8.decode(bytes, allowMalformed: true);
-    } on DanmakuException {
-      rethrow;
-    } on TimeoutException {
-      request?.abort();
-      throw const DanmakuException('弹幕服务超时');
-    } catch (_) {
-      if (cancel?.isCancelled ?? false) throw const DanmakuException('已取消');
-      throw const DanmakuException('弹幕服务不可达');
+      return DanmakuCandidate.listFromJson(jsonDecode(body), strict: true);
+    } on FormatException {
+      throw const DanmakuException('弹幕搜索响应格式错误');
     }
   }
 
-  void close() => _client.close(force: true);
+  /// 取某个候选的弹幕原始 JSON 文本（交给缓存层落盘，再由 [DanmakuTrack] 解析）。
+  Future<String> fetchComments(DanmakuCandidate candidate, {DanmakuCancelToken? cancel}) async {
+    try {
+      return await _get(Uri.parse(candidate.jsonUrl), commentTimeout, cancel);
+    } on FormatException {
+      throw const DanmakuException('弹幕取数地址无效');
+    }
+  }
+
+  Future<String> _get(Uri uri, Duration timeout, DanmakuCancelToken? cancel) async {
+    if (_closed || (cancel?.isCancelled ?? false)) throw const DanmakuException('已取消');
+    if (!_isHttpBase(_base)) throw const DanmakuException('未配置弹幕服务');
+    if (!(uri.isScheme('http') || uri.isScheme('https')) || uri.host.isEmpty) {
+      throw const DanmakuException('弹幕请求地址无效');
+    }
+
+    // 每个线上请求独占客户端：getUrl 还未交出 request 时也能取消连接，且不会中断另一个操作。
+    final client = _client ?? _defaultClient(_proxy);
+    final cancelled = Completer<String>();
+    HttpClientRequest? request;
+    StreamIterator<List<int>>? chunks;
+    var interrupted = false;
+    void abort() {
+      if (interrupted) return;
+      interrupted = true;
+      if (_client == null) client.close(force: true);
+      request?.done.ignore();
+      request?.abort();
+      chunks?.cancel().ignore();
+    }
+
+    void cancelRequest() {
+      if (interrupted) return;
+      abort();
+      cancelled.completeError(const DanmakuException('已取消'));
+    }
+
+    Future<String> readResponse() async {
+      if (interrupted) throw const DanmakuException('已取消');
+      final req = request = await client.getUrl(uri);
+      if (interrupted) {
+        req.done.ignore();
+        req.abort();
+        throw const DanmakuException('已取消');
+      }
+      req.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      final response = await req.close();
+      if (interrupted || response.statusCode != HttpStatus.ok) {
+        response.listen(null).cancel().ignore();
+        if (interrupted) throw const DanmakuException('已取消');
+        throw DanmakuException('弹幕服务返回 ${response.statusCode}');
+      }
+
+      final iterator = chunks = StreamIterator<List<int>>(response);
+      final bytes = <int>[];
+      while (await iterator.moveNext()) {
+        bytes.addAll(iterator.current);
+      }
+      if (interrupted) throw const DanmakuException('已取消');
+      return utf8.decode(bytes);
+    }
+
+    _activeRequests.add(cancelRequest);
+    final unsubscribe = cancel?.onCancel(cancelRequest);
+    try {
+      final result = Future.any<String>([cancelled.future, readResponse()]);
+      return await result.timeout(timeout, onTimeout: () {
+        abort();
+        throw const DanmakuException('弹幕服务超时');
+      });
+    } on DanmakuException {
+      rethrow;
+    } on TimeoutException {
+      throw const DanmakuException('弹幕服务超时');
+    } on FormatException {
+      throw const DanmakuException('弹幕响应编码错误');
+    } on HttpException {
+      if (interrupted) throw const DanmakuException('已取消');
+      throw const DanmakuException('弹幕服务 HTTP 请求失败');
+    } catch (_) {
+      if (cancel?.isCancelled ?? false) throw const DanmakuException('已取消');
+      throw const DanmakuException('弹幕服务不可达');
+    } finally {
+      unsubscribe?.call();
+      _activeRequests.remove(cancelRequest);
+      abort();
+    }
+  }
+
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    for (final cancel in _activeRequests.toList()) {
+      cancel();
+    }
+    _client?.close(force: true);
+  }
 
   /// Windows 系统代理（「设置 → 网络 → 代理」/ Clash 等写入的注册表项）。
   ///

@@ -1,44 +1,104 @@
-const _openingBracket = {')': '(', '）': '（', ']': '[', '】': '【'};
-final _bracketYear = RegExp(r'^(?:18|19|20)\d{2}$');
-final _quality = RegExp(
-  r'至臻版?|超高清版?|高清版?|蓝光版?|杜比视界|杜比全景声|'
-  r'4k|8k|2160p|1080[pi]|720p|uhd|hdr(?:10\+?)?|dolby[ -]?vision|blu-?ray|remux|web-dl',
+const _titleQuotes = {'《': '》', '〈': '〉', '「': '」', '『': '』'};
+const _bracketKind = {
+  '(': 1,
+  '（': 1,
+  ')': -1,
+  '）': -1,
+  '[': 2,
+  '［': 2,
+  '【': 2,
+  ']': -2,
+  '］': -2,
+  '】': -2,
+};
+final _brackets = RegExp(r'[（()）\[\]［］【】]');
+final _leadingDecoration = RegExp(r'^[★☆✦✧*＊~～]+\s*');
+final _trailingDecoration = RegExp(r'[\s★☆✦✧*＊~～!！?？.。…、,，·•・_-]+$');
+final _space = RegExp(r'\s+');
+final _year = RegExp(r'^(?:18|19|20)\d{2}$');
+final _season = RegExp(
+  r'^(?:第\s*[零〇一二两三四五六七八九十\d]{1,4}\s*季|s(?:eason)?\s*\d{1,3})$',
   caseSensitive: false,
 );
-final _separator = RegExp(r'[ ·、+._-]+');
 
-bool _isQualityLabel(String label) {
-  var offset = 0;
-  while (offset < label.length) {
-    final token = _quality.matchAsPrefix(label, offset);
-    if (token == null) return false;
-    if (token.end == label.length) return true;
-    offset = _separator.matchAsPrefix(label, token.end)?.end ?? token.end;
+typedef DetailLookupTitle = ({String title, String keyword, String year});
+
+/// [keyword] omits all balanced bracket groups. [title] retains explicit season
+/// numbers so a detail lookup cannot silently fall back to a different season.
+DetailLookupTitle? detailLookupTitle(String sourceTitle, String fieldYear) {
+  final source = _unwrap(sourceTitle.trim());
+  if (source.isEmpty || source.length > 160) return null;
+  final openings = <(int, int)>[];
+  final title = StringBuffer();
+  final keyword = StringBuffer();
+  var start = 0;
+  var year = fieldYear;
+  // A stack avoids treating an inner close as the end of an outer group.
+  for (final bracket in _brackets.allMatches(source)) {
+    final kind = _bracketKind[bracket[0]]!;
+    if (kind > 0) {
+      openings.add((kind, bracket.start));
+      continue;
+    }
+    if (openings.isEmpty || openings.last.$1 != -kind) {
+      openings.clear();
+      continue;
+    }
+    final (_, opening) = openings.removeLast();
+    if (openings.isNotEmpty) continue;
+    final prefix = source.substring(start, opening);
+    title.write(prefix);
+    keyword.write(prefix);
+    final content = _halfWidth(
+      source.substring(opening + 1, bracket.start),
+    ).trim();
+    if (_year.hasMatch(content)) {
+      if (year.isNotEmpty && year != content) return null;
+      year = content;
+    } else if (_season.hasMatch(content)) {
+      title.write(' $content ');
+    }
+    start = bracket.end;
   }
-  return false;
+  final rest = source.substring(start);
+  final query = _unwrap('${keyword.toString()}$rest').replaceAll(_space, ' ');
+  final qualified = _unwrap('${title.toString()}$rest').replaceAll(_space, ' ');
+  if (query.isEmpty || qualified.isEmpty) return null;
+  return (title: qualified, keyword: query, year: year);
 }
 
-/// 只解析片尾完整的画质或年份标签；季数、副标题、剪辑版本仍是片名的一部分。
-({String title, String year})? detailLookupTitle(
-  String sourceTitle,
-  String fieldYear,
-) {
-  var title = sourceTitle.trim();
-  if (title.isEmpty || title.length > 160) return null;
-  var year = fieldYear;
-  while (title.isNotEmpty) {
-    final opening = _openingBracket[title[title.length - 1]];
-    if (opening == null) break;
-    final start = title.lastIndexOf(opening);
-    if (start < 0) break;
-    final label = title.substring(start + 1, title.length - 1).trim();
-    if (_bracketYear.hasMatch(label)) {
-      if (year.isNotEmpty && year != label) return null;
-      year = label;
-    } else if (!_isQualityLabel(label)) {
-      break;
+String _halfWidth(String value) => String.fromCharCodes(
+  value.runes.map((rune) {
+    if (rune == 0x3000) return 0x20;
+    return rune >= 0xff01 && rune <= 0xff5e ? rune - 0xfee0 : rune;
+  }),
+);
+
+String _unwrap(String title) {
+  var value = title
+      .trim()
+      .replaceFirst(_leadingDecoration, '')
+      .replaceFirst(_trailingDecoration, '');
+  while (value.length >= 2) {
+    final opening = value[0];
+    final closing = _titleQuotes[opening];
+    if (closing == null || !value.endsWith(closing)) break;
+    var depth = 1;
+    var end = -1;
+    for (var i = 1; i < value.length; i++) {
+      if (value[i] == opening) {
+        depth++;
+      } else if (value[i] == closing && --depth == 0) {
+        end = i;
+        break;
+      }
     }
-    title = title.substring(0, start).trimRight();
+    if (end != value.length - 1) break;
+    value = value
+        .substring(1, end)
+        .trim()
+        .replaceFirst(_leadingDecoration, '')
+        .replaceFirst(_trailingDecoration, '');
   }
-  return title.isEmpty ? null : (title: title, year: year);
+  return value.trim();
 }

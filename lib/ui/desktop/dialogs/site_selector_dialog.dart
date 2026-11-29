@@ -1,328 +1,428 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
 import '../../../core/config/models/vod_config.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
+import 'app_dialog.dart';
 
-/// 站点源快速切换选择弹窗
+/// 按名称或 key 筛选当前主配置中的点播站源。
 class SiteSelectorDialog extends StatefulWidget {
-  final List<Site> sites;
-  final Site? currentSite;
-  final ValueChanged<Site> onSiteSelected;
-
   const SiteSelectorDialog({
     super.key,
     required this.sites,
     required this.currentSite,
     required this.onSiteSelected,
+    this.anchor,
   });
+
+  final List<Site> sites;
+  final Site? currentSite;
+  final ValueChanged<Site> onSiteSelected;
+  final Rect? anchor;
 
   @override
   State<SiteSelectorDialog> createState() => _SiteSelectorDialogState();
 }
 
 class _SiteSelectorDialogState extends State<SiteSelectorDialog> {
-  static const _gridDelegate = SliverGridDelegateWithFixedCrossAxisCount(
-    crossAxisCount: 3,
-    childAspectRatio: 2.5,
-    crossAxisSpacing: 12,
-    mainAxisSpacing: 12,
-  );
-  final _scrollController = ScrollController(keepScrollOffset: false);
-  late final TextEditingController _searchController;
-  String _filterKeyword = '';
-  bool _needsScrollToSelection = true;
-
-  @override
-  void initState() {
-    super.initState();
-    _searchController = TextEditingController();
-  }
+  static const _rowHeight = 36.0;
+  final _scroll = ScrollController(keepScrollOffset: false);
+  final _search = TextEditingController();
+  final _searchFocus = FocusNode(debugLabel: '搜索站源');
+  final _listFocus = FocusNode(debugLabel: '站源列表');
+  String _query = '';
+  int _cursor = 0;
+  bool _revealCurrent = true;
 
   @override
   void dispose() {
-    _searchController.dispose();
-    _scrollController.dispose();
+    _search.dispose();
+    _searchFocus.dispose();
+    _listFocus.dispose();
+    _scroll.dispose();
     super.dispose();
   }
 
-  void _updateFilter(String value) {
-    setState(() {
-      _filterKeyword = value.trim();
-      _needsScrollToSelection = true;
-    });
+  void _filter(String value) => setState(() {
+    _query = value.trim().toLowerCase();
+    _revealCurrent = true;
+  });
+
+  void _select(Site site) {
+    if (ModalRoute.of(context)?.isCurrent != true) return;
+    Navigator.of(context).pop();
+    widget.onSiteSelected(site);
   }
 
-  void _revealCurrentSite(List<Site> sites, double width) {
-    if (!_needsScrollToSelection) return;
-    _needsScrollToSelection = false;
-    final index = sites.indexWhere((site) => site.key == widget.currentSite?.key);
-    final tileWidth = (width -
-            _gridDelegate.crossAxisSpacing * (_gridDelegate.crossAxisCount - 1)) /
-        _gridDelegate.crossAxisCount;
-    final rowExtent =
-        tileWidth / _gridDelegate.childAspectRatio + _gridDelegate.mainAxisSpacing;
-    final offset = index < 0 ? 0.0 : (index ~/ _gridDelegate.crossAxisCount) * rowExtent;
+  // 远处的条目还没有 Element，用定高行的位置定位，不依赖缓存区大小。
+  void _reveal(int index, {bool alignTop = false}) {
+    if (!_scroll.hasClients || !_scroll.position.hasContentDimensions) return;
+    final pos = _scroll.position;
+    final top = index * _rowHeight;
+    final bottom = top + _rowHeight;
+    final target = alignTop || top < pos.pixels
+        ? top
+        : bottom > pos.pixels + pos.viewportDimension
+        ? bottom - pos.viewportDimension
+        : pos.pixels;
+    final offset = target.clamp(pos.minScrollExtent, pos.maxScrollExtent);
+    if (offset != pos.pixels) _scroll.jumpTo(offset);
+  }
 
-    // 远处卡片尚未构建，按实际列宽计算行位置，布局后再限制到底部边界。
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_scrollController.hasClients) return;
-      final position = _scrollController.position;
-      if (!position.hasContentDimensions) return;
-      final target = offset
-          .clamp(position.minScrollExtent, position.maxScrollExtent)
-          .toDouble();
-      if (position.pixels != target) _scrollController.jumpTo(target);
-    });
+  void _focusRow(int index) {
+    setState(() => _cursor = index);
+    _listFocus.requestFocus();
+    _reveal(index);
+  }
+
+  KeyEventResult _listKey(KeyEvent event, List<Site> sites) {
+    if (sites.isEmpty || event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.space) {
+      if (event is KeyDownEvent) _select(sites[_cursor]);
+    } else if (key == LogicalKeyboardKey.home ||
+        key == LogicalKeyboardKey.end) {
+      _focusRow(key == LogicalKeyboardKey.home ? 0 : sites.length - 1);
+    } else if (key == LogicalKeyboardKey.arrowDown ||
+        key == LogicalKeyboardKey.arrowUp ||
+        key == LogicalKeyboardKey.tab) {
+      final backwards =
+          key == LogicalKeyboardKey.arrowUp ||
+          key == LogicalKeyboardKey.tab &&
+              HardwareKeyboard.instance.isShiftPressed;
+      final next = _cursor + (backwards ? -1 : 1);
+      // Tab 在边界交还给弹窗的焦点循环，方向键则停在列表边界。
+      if (key == LogicalKeyboardKey.tab && (next < 0 || next >= sites.length)) {
+        return KeyEventResult.ignored;
+      }
+      _focusRow(next.clamp(0, sites.length - 1));
+    } else {
+      return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
   }
 
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    final filteredSites = widget.sites.where((site) {
-      if (_filterKeyword.isEmpty) return true;
-      final kw = _filterKeyword.toLowerCase();
-      return site.name.toLowerCase().contains(kw) ||
-          site.key.toLowerCase().contains(kw);
-    }).toList();
-
-    return Dialog(
-      backgroundColor: palette.panel,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppRadii.lg),
-        side: BorderSide(color: palette.borderStrong, width: 1),
-      ),
-      child: Container(
-        width: 680,
-        height: 520,
-        padding: const EdgeInsets.all(24),
+    final sites = _query.isEmpty
+        ? widget.sites
+        : [
+            for (final site in widget.sites)
+              if (site.name.toLowerCase().contains(_query) ||
+                  site.key.toLowerCase().contains(_query))
+                site,
+          ];
+    if (_revealCurrent && sites.isNotEmpty) {
+      _revealCurrent = false;
+      _cursor = sites
+          .indexWhere((s) => s.key == widget.currentSite?.key)
+          .clamp(0, sites.length - 1);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _reveal(_cursor, alignTop: true);
+      });
+    } else if (_cursor >= sites.length && sites.isNotEmpty) {
+      _cursor = sites.length - 1;
+    }
+    final border = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(AppRadii.sm),
+      borderSide: BorderSide(color: palette.lineStrong),
+    );
+    final anchor = widget.anchor;
+    final viewport = MediaQuery.sizeOf(context);
+    final top = (anchor?.bottom ?? 0) + AppSpacing.sm;
+    final width = anchor == null
+        ? 480.0
+        : math.min(340.0, viewport.width - 2 * AppSpacing.sm);
+    final height = anchor == null
+        ? 440.0
+        : math
+              .min(
+                viewport.height - top - AppSpacing.sm,
+                78 + math.max(1, widget.sites.length) * _rowHeight,
+              )
+              .clamp(144.0, 440.0)
+              .toDouble();
+    final contents = SizedBox(
+      width: width,
+      height: height,
+      child: Padding(
+        padding: EdgeInsets.all(anchor == null ? AppSpacing.lg : AppSpacing.sm),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // 头部标题与关闭按钮
             Row(
               children: [
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: palette.raised,
-                    borderRadius: BorderRadius.circular(AppRadii.md),
-                  ),
-                  child: Icon(Icons.hub_rounded,
-                      color: palette.accentInk, size: 20),
-                ),
-                const SizedBox(width: 12),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
+                Expanded(
+                  child: Semantics(
+                    header: true,
+                    child: Text(
                       '切换点播站源',
                       style: TextStyle(
-                          fontSize: AppType.h2,
-                          fontWeight: FontWeight.bold,
-                          color: palette.textTitle),
+                        fontSize: anchor == null ? AppType.h2 : AppType.title,
+                        fontWeight: FontWeight.w600,
+                        color: palette.t1,
+                      ),
                     ),
-                    Text(
-                      '共 ${widget.sites.length} 个可用站点',
-                      style: TextStyle(fontSize: AppType.body, color: palette.textSub),
-                    ),
-                  ],
+                  ),
                 ),
-                const Spacer(),
-                IconButton(
-                  icon: Icon(Icons.close_rounded,
-                      color: palette.textSub, size: 22),
-                  onPressed: () => Navigator.of(context).pop(),
-                  tooltip: '关闭',
+                Text(
+                  '共 ${widget.sites.length} 个可用站点',
+                  style: TextStyle(
+                    fontSize: AppType.caption,
+                    color: palette.t3,
+                  ),
                 ),
+                if (anchor == null)
+                  IconButton(
+                    icon: const Icon(Icons.close_rounded, size: 18),
+                    tooltip: '关闭',
+                    onPressed: () => Navigator.of(context).pop(),
+                  ),
               ],
             ),
-            const SizedBox(height: 16),
-
-            // 搜索过滤栏
-            TextField(
-              controller: _searchController,
-              style: TextStyle(fontSize: AppType.label, color: palette.textMain),
-              onChanged: _updateFilter,
-              decoration: InputDecoration(
-                hintText: '搜索站源名称或关键字...',
-                hintStyle: TextStyle(fontSize: AppType.label, color: palette.textDim),
-                prefixIcon: Icon(Icons.search_rounded,
-                    size: 20, color: palette.textSub),
-                suffixIcon: _filterKeyword.isNotEmpty
-                    ? IconButton(
-                        tooltip: '清空搜索',
-                        icon: Icon(Icons.clear_rounded,
-                            size: 18, color: palette.textSub),
-                        onPressed: () {
-                          _searchController.clear();
-                          _updateFilter('');
-                        },
-                      )
-                    : null,
-                filled: true,
-                fillColor: palette.raised,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(AppRadii.md),
-                  borderSide: BorderSide(color: palette.pressed),
+            const SizedBox(height: AppSpacing.sm),
+            CallbackShortcuts(
+              bindings: {
+                if (sites.isNotEmpty &&
+                    _search.value.composing.isCollapsed) ...{
+                  const SingleActivator(LogicalKeyboardKey.arrowDown): () =>
+                      _focusRow(_cursor),
+                  const SingleActivator(LogicalKeyboardKey.arrowUp): () =>
+                      _focusRow(_cursor),
+                },
+              },
+              child: TextField(
+                controller: _search,
+                focusNode: _searchFocus,
+                autofocus: true,
+                style: TextStyle(fontSize: AppType.label, color: palette.t1),
+                textInputAction: TextInputAction.search,
+                onChanged: _filter,
+                onSubmitted: (_) {
+                  if (sites.isNotEmpty) _select(sites[_cursor]);
+                },
+                decoration: InputDecoration(
+                  hintText: '搜索站源名称或关键字...',
+                  hintStyle: TextStyle(color: palette.t3),
+                  prefixIcon: Icon(
+                    Icons.search_rounded,
+                    size: 18,
+                    color: palette.t2,
+                  ),
+                  suffixIcon: _search.text.isEmpty
+                      ? null
+                      : IconButton(
+                          tooltip: '清空搜索',
+                          icon: const Icon(Icons.clear_rounded, size: 18),
+                          onPressed: () {
+                            _search.clear();
+                            _filter('');
+                            _searchFocus.requestFocus();
+                          },
+                        ),
+                  isDense: true,
+                  filled: true,
+                  fillColor: palette.s2,
+                  border: border,
+                  enabledBorder: border,
+                  focusedBorder: border.copyWith(
+                    borderSide: BorderSide(
+                      color: palette.focus,
+                      width: AppFocus.ringWidth,
+                    ),
+                  ),
                 ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(AppRadii.md),
-                  borderSide: BorderSide(color: palette.pressed),
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(AppRadii.md),
-                  borderSide: BorderSide(color: palette.accentInk, width: 1.5),
-                ),
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
               ),
             ),
-            const SizedBox(height: 16),
-
-            // 站点列表网格
+            const SizedBox(height: AppSpacing.sm),
             Expanded(
-              child: filteredSites.isEmpty
+              child: sites.isEmpty
                   ? Center(
-                      child: Text(
-                        '未找到匹配的站源',
-                        style: TextStyle(color: palette.textDim, fontSize: AppType.title),
+                      child: Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          '未找到匹配的站源',
+                          style: TextStyle(color: palette.t3),
+                        ),
                       ),
                     )
-                  : LayoutBuilder(
-                      builder: (context, constraints) {
-                        _revealCurrentSite(filteredSites, constraints.maxWidth);
-                        return GridView.builder(
-                          controller: _scrollController,
-                          gridDelegate: _gridDelegate,
-                          itemCount: filteredSites.length,
-                          itemBuilder: (context, index) {
-                            final site = filteredSites[index];
-                            final isSelected = site.key == widget.currentSite?.key;
-                            return _SiteCard(
-                              site: site,
-                              isSelected: isSelected,
-                              onTap: () {
-                                Navigator.of(context).pop();
-                                widget.onSiteSelected(site);
-                              },
-                            );
-                          },
-                        );
-                      },
+                  : Focus(
+                      focusNode: _listFocus,
+                      includeSemantics: false,
+                      onFocusChange: (_) => setState(() {}),
+                      onKeyEvent: (_, event) => _listKey(event, sites),
+                      child: GridView.builder(
+                        controller: _scroll,
+                        primary: false,
+                        gridDelegate:
+                            const SliverGridDelegateWithFixedCrossAxisCount(
+                              crossAxisCount: 1,
+                              mainAxisExtent: _rowHeight,
+                            ),
+                        itemCount: sites.length,
+                        itemBuilder: (context, index) {
+                          final site = sites[index];
+                          return _SiteRow(
+                            key: ValueKey(site.key),
+                            site: site,
+                            current: site.key == widget.currentSite?.key,
+                            focused: _listFocus.hasFocus && index == _cursor,
+                            onTap: () => _select(site),
+                          );
+                        },
+                      ),
                     ),
             ),
           ],
         ),
       ),
     );
+    if (anchor == null) return CurtainDialogSurface(child: contents);
+    final radius = BorderRadius.circular(AppRadii.md);
+    final left = anchor.left.clamp(
+      AppSpacing.sm,
+      math.max(AppSpacing.sm, viewport.width - width - AppSpacing.sm),
+    );
+    return Stack(
+      children: [
+        Positioned(
+          left: left.toDouble(),
+          top: math.min(top, viewport.height - height - AppSpacing.sm),
+          child: DecoratedBox(
+            key: const ValueKey('curtain-anchored-site-picker'),
+            decoration: BoxDecoration(
+              borderRadius: radius,
+              boxShadow: AppShadows.level2(Theme.of(context).brightness),
+            ),
+            child: Material(
+              color: palette.pop,
+              shape: RoundedRectangleBorder(
+                borderRadius: radius,
+                side: BorderSide(color: palette.lineStrong),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: contents,
+            ),
+          ),
+        ),
+      ],
+    );
   }
 }
 
-class _SiteCard extends StatefulWidget {
-  final Site site;
-  final bool isSelected;
-  final VoidCallback onTap;
-
-  const _SiteCard({
+class _SiteRow extends StatefulWidget {
+  const _SiteRow({
+    super.key,
     required this.site,
-    required this.isSelected,
+    required this.current,
+    required this.focused,
     required this.onTap,
   });
+  final Site site;
+  final bool current;
+  final bool focused;
+  final VoidCallback onTap;
 
   @override
-  State<_SiteCard> createState() => _SiteCardState();
+  State<_SiteRow> createState() => _SiteRowState();
 }
 
-class _SiteCardState extends State<_SiteCard> {
-  bool _isHovered = false;
+class _SiteRowState extends State<_SiteRow> {
+  bool _hovered = false;
+
+  String get _tag {
+    final site = widget.site;
+    if (site.type == 0 || site.type == 1) {
+      return site.type == 0 ? 'CMS XML' : 'CMS JSON';
+    }
+    final http = [
+      site.api.trim(),
+      site.ext?.trim() ?? '',
+    ].any((url) => url.startsWith('http://') || url.startsWith('https://'));
+    return http ? 'HTTP 扩展' : 'Dex 插件 (Android)';
+  }
 
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    final site = widget.site;
-    final isSelected = widget.isSelected;
-
-    String tag;
-    Color tagColor = isSelected ? palette.danger : palette.textSub;
-    final rawApi = site.api.trim();
-    final rawExt = site.ext?.trim() ?? '';
-    if (site.type == 0 || site.type == 1) {
-      tag = site.type == 0 ? 'CMS XML' : 'CMS JSON';
-    } else if (rawApi.startsWith('http://') ||
-        rawApi.startsWith('https://') ||
-        rawExt.startsWith('http://') ||
-        rawExt.startsWith('https://')) {
-      tag = 'HTTP 扩展';
-    } else {
-      tag = 'Dex 插件 (Android)';
-      tagColor = palette.textDim;
-    }
-
-    return MouseRegion(
-      onEnter: (_) => setState(() => _isHovered = true),
-      onExit: (_) => setState(() => _isHovered = false),
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: AppMotion.base,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          decoration: BoxDecoration(
-            color: isSelected
-                ? palette.accentWash
-                : _isHovered
-                    ? palette.hover
-                    : palette.raised,
-            borderRadius: BorderRadius.circular(AppRadii.md),
-            border: Border.all(
-              color: isSelected
-                  ? palette.accentInk
-                  : _isHovered
-                      ? palette.borderStrong
-                      : palette.pressed,
-              width: isSelected ? 1.5 : 1,
+    final tag = _tag;
+    final radius = BorderRadius.circular(AppRadii.xs);
+    return Semantics(
+      button: true,
+      selected: widget.current,
+      focusable: true,
+      focused: widget.focused,
+      label: '${widget.site.name}，$tag',
+      onTap: widget.onTap,
+      excludeSemantics: true,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          onTap: widget.onTap,
+          behavior: HitTestBehavior.opaque,
+          child: AnimatedContainer(
+            duration: Duration.zero,
+            decoration: BoxDecoration(
+              borderRadius: radius,
+              color: widget.current
+                  ? palette.wash
+                  : _hovered
+                  ? palette.hover
+                  : Colors.transparent,
             ),
-          ),
-          child: Row(
-            children: [
-              Icon(
-                isSelected
-                    ? Icons.radio_button_checked_rounded
-                    : Icons.radio_button_unchecked_rounded,
-                size: 16,
-                color: isSelected ? palette.accentInk : palette.textDim,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      site.name,
-                      style: TextStyle(
-                        fontSize: AppType.label,
-                        fontWeight:
-                            isSelected ? FontWeight.bold : FontWeight.w500,
-                        color:
-                            isSelected ? palette.textTitle : palette.textBody,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+            foregroundDecoration: widget.focused
+                ? BoxDecoration(
+                    borderRadius: radius,
+                    border: Border.all(
+                      color: palette.focus,
+                      width: AppFocus.ringWidth,
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      tag,
-                      style: TextStyle(
-                        fontSize: AppType.caption,
-                        color: tagColor,
-                        fontWeight: FontWeight.w500,
-                      ),
+                  )
+                : null,
+            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    widget.site.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: AppType.label,
+                      fontWeight: FontWeight.w500,
+                      color: widget.current ? palette.ink : palette.t1,
                     ),
-                  ],
+                  ),
                 ),
-              ),
-            ],
+                const SizedBox(width: AppSpacing.sm),
+                Text(
+                  tag,
+                  style: TextStyle(
+                    fontSize: AppType.caption,
+                    color: palette.t3,
+                  ),
+                ),
+                const SizedBox(width: AppSpacing.sm),
+                SizedBox.square(
+                  dimension: 16,
+                  child: widget.current
+                      ? Icon(
+                          Icons.radio_button_checked_rounded,
+                          size: 16,
+                          color: palette.ink,
+                        )
+                      : null,
+                ),
+              ],
+            ),
           ),
         ),
       ),

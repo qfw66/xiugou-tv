@@ -182,22 +182,11 @@ class _WebDavBrowserDialogState extends State<WebDavBrowserDialog> {
   }
 
   Future<void> _remove(WebDavProfile profile) async {
-    final confirmed = await showAppDialog<bool>(
+    final confirmed = await confirmCurtainAction(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('删除已保存的连接？'),
-        content: const Text('只删除本机连接记录，不会删除服务器上的文件。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('删除'),
-          ),
-        ],
-      ),
+      title: '删除已保存的连接？',
+      message: '只删除本机连接记录，不会删除服务器上的文件。',
+      confirmLabel: '删除',
     );
     if (!mounted || _closing || confirmed != true || _busy) return;
     setState(() => _busy = true);
@@ -243,9 +232,7 @@ class _WebDavBrowserDialogState extends State<WebDavBrowserDialog> {
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) _didClose();
       },
-      child: Dialog(
-        backgroundColor: palette.panel,
-        insetPadding: const EdgeInsets.all(24),
+      child: CurtainDialogSurface(
         child: SizedBox(
           width: 800,
           height: 720,

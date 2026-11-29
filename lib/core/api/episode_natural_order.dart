@@ -2,7 +2,7 @@ import 'package:flutter/foundation.dart' show debugPrint;
 
 import '../danmaku/danmaku_matcher.dart' show EpisodeNumber;
 
-/// 选集「自然集序」整理。
+/// 显式按自然集序整理选集；站源详情解析不使用此规则。
 ///
 /// 网盘与部分站源按文件名 / 体积 / 时间列出文件，同一线路里的集号是乱的
 /// （如「[1.2GB]E11.mkv」排在「[1.1GB]E01.mkv」前面，「10.mp4」排在「2.mp4」前面）。
@@ -44,9 +44,8 @@ List<int>? naturalEpisodeOrder(List<String> names, {String? title}) {
 
 /// 按 [naturalEpisodeOrder] 整理 [episodes]；不需要重排时原样返回同一个列表。
 ///
-/// 只在解析出口调用一次（`VodDetail.fromJson` / `fromXml`），抽屉、详情页选集、
-/// 上一集 / 下一集、自动连播都用整理后的同一份列表。
-/// 实际重排时打一条 debug 日志（站点 key、片名、线路名、条数），方便实机核对。
+/// 仅在显式要求按集号整理时使用，不应用于详情或播放会话的默认列表。
+/// 实际重排时记录站点、片名、线路和集数。
 List<T> naturalEpisodeList<T>(
   List<T> episodes, {
   required String Function(T episode) nameOf,

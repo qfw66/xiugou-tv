@@ -118,23 +118,55 @@ class SegmentTrackShape extends RoundedRectSliderTrackShape {
     bool isEnabled = false,
     double additionalActiveTrackHeight = 2,
   }) {
-    super.paint(context, offset,
-        parentBox: parentBox,
-        sliderTheme: sliderTheme,
-        enableAnimation: enableAnimation,
-        textDirection: textDirection,
-        thumbCenter: thumbCenter,
-        secondaryOffset: secondaryOffset,
-        isDiscrete: isDiscrete,
-        isEnabled: isEnabled,
-        additionalActiveTrackHeight: additionalActiveTrackHeight);
-    if (marks.isEmpty) return;
     final rect = getPreferredRect(
-        parentBox: parentBox, offset: offset, sliderTheme: sliderTheme, isEnabled: isEnabled, isDiscrete: isDiscrete);
+      parentBox: parentBox, offset: offset, sliderTheme: sliderTheme,
+      isEnabled: isEnabled, isDiscrete: isDiscrete,
+    );
+    if (rect.isEmpty) return;
     final canvas = context.canvas;
+    final rtl = textDirection == TextDirection.rtl;
+    final radius = Radius.circular(rect.height / 2);
+    Color color(Color? disabled, Color? enabled) =>
+        Color.lerp(disabled, enabled, enableAnimation.value)!;
+    double at(double fraction) => rect.left + rect.width * (rtl ? 1 - fraction : fraction);
+    void layer(double edge, Color color) {
+      final fill = rtl
+          ? Rect.fromLTRB(edge, rect.top, rect.right, rect.bottom)
+          : Rect.fromLTRB(rect.left, rect.top, edge, rect.bottom);
+      if (!fill.isEmpty) {
+        canvas.drawRRect(RRect.fromRectAndRadius(fill, radius), Paint()..color = color);
+      }
+    }
+
+    canvas.drawRRect(RRect.fromRectAndRadius(rect, radius), Paint()..color =
+        color(sliderTheme.disabledInactiveTrackColor, sliderTheme.inactiveTrackColor));
+    if (secondaryOffset != null &&
+        (rtl ? secondaryOffset.dx < thumbCenter.dx : secondaryOffset.dx > thumbCenter.dx)) {
+      canvas.save();
+      canvas.clipRRect(RRect.fromRectAndRadius(rect, radius));
+      canvas.drawRect(
+        Rect.fromLTRB(
+          rtl ? secondaryOffset.dx : thumbCenter.dx,
+          rect.top,
+          rtl ? thumbCenter.dx : secondaryOffset.dx,
+          rect.bottom,
+        ),
+        Paint()..color = color(sliderTheme.disabledSecondaryActiveTrackColor,
+            sliderTheme.secondaryActiveTrackColor),
+      );
+      canvas.restore();
+    }
+    layer(thumbCenter.dx, color(sliderTheme.disabledActiveTrackColor, sliderTheme.activeTrackColor));
     for (final m in marks) {
-      final left = rect.left + rect.width * m.start;
-      final right = rect.left + rect.width * m.end;
+      final left = at(rtl ? m.end : m.start);
+      if (m.start == m.end) {
+        final tick = Rect.fromCenter(center: Offset(left, rect.center.dy),
+          width: 2, height: rect.height + 6);
+        canvas.drawRRect(RRect.fromRectAndRadius(tick, Radius.circular(tick.width / 2)),
+          Paint()..color = m.color);
+        continue;
+      }
+      final right = at(rtl ? m.start : m.end);
       canvas.drawRRect(
         RRect.fromLTRBR(left, rect.top, right < left + 2 ? left + 2 : right, rect.bottom,
             Radius.circular(rect.height / 2)),
@@ -182,6 +214,7 @@ class SegmentPanel extends StatefulWidget {
     required this.position,
     required this.duration,
     required this.onSeek,
+    this.inline = false,
   });
 
   final PlayerSegmentsNav nav;
@@ -190,6 +223,7 @@ class SegmentPanel extends StatefulWidget {
   final Duration Function() position;
   final Duration Function() duration;
   final ValueChanged<Duration> onSeek;
+  final bool inline;
 
   @override
   State<SegmentPanel> createState() => _SegmentPanelState();
@@ -248,12 +282,7 @@ class _SegmentPanelState extends State<SegmentPanel> {
 
   @override
   Widget build(BuildContext context) {
-    return PlayerSideDrawerFrame(
-      key: const ValueKey('segment-drawer'),
-      icon: Icons.content_cut_rounded,
-      title: '片段',
-      closeTooltip: '关闭片段',
-      child: ValueListenableBuilder<SegmentsState>(
+    final content = ValueListenableBuilder<SegmentsState>(
         valueListenable: widget.nav.state,
         builder: (context, state, _) => Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -269,7 +298,14 @@ class _SegmentPanelState extends State<SegmentPanel> {
             _autoApplyRow(),
           ],
         ),
-      ),
+    );
+    if (widget.inline) return content;
+    return PlayerSideDrawerFrame(
+      key: const ValueKey('segment-drawer'),
+      icon: Icons.content_cut_rounded,
+      title: '片段',
+      closeTooltip: '关闭片段',
+      child: content,
     );
   }
 

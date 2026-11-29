@@ -1,0 +1,658 @@
+part of 'settings_page.dart';
+
+class LiveSourcesPanel extends StatefulWidget {
+  final LiveRepository liveRepository;
+  final Future<String?> Function()? pickImportPath;
+
+  const LiveSourcesPanel({
+    super.key,
+    required this.liveRepository,
+    this.pickImportPath,
+  });
+
+  @override
+  State<LiveSourcesPanel> createState() => _LiveSourcesPanelState();
+}
+
+class _LiveSourcesPanelState extends State<LiveSourcesPanel> {
+  final TextEditingController _input = TextEditingController();
+
+  /// 正在执行的动作（'apply' / 'main' / 历史地址）；同一时间只允许一个
+  String? _busyKey;
+  String? _inputError;
+  String? _categoryFilter;
+  late final _categories = SourceCategoryController(
+    saveAssignment: (ids, category) =>
+        _repo.assignSourceCategory(ids, category),
+    saveCategory: (name) => _repo.createSourceCategory(name),
+    categories: () => _repo.sourceCategories,
+  );
+  StreamSubscription<void>? _historyChanges;
+  void _categoryChanged() {
+    if (mounted) setState(() {});
+  }
+
+  LiveRepository get _repo => widget.liveRepository;
+
+  /// 别处（直播频道列表「自定义源」菜单、播放器抽屉）改了直播源时同步刷新。
+  StreamSubscription<void>? _sourceChanges;
+
+  @override
+  void initState() {
+    super.initState();
+    _categories.addListener(_categoryChanged);
+    _listenSourceChanges();
+    unawaited(_loadHistory());
+  }
+
+  @override
+  void didUpdateWidget(covariant LiveSourcesPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.liveRepository != widget.liveRepository) {
+      _categories.clear();
+      _categoryFilter = null;
+      unawaited(_loadHistory());
+      _listenSourceChanges();
+    }
+  }
+
+  @override
+  void dispose() {
+    unawaited(_sourceChanges?.cancel());
+    unawaited(_historyChanges?.cancel());
+    _categories.dispose();
+    _input.dispose();
+    super.dispose();
+  }
+
+  void _listenSourceChanges() {
+    unawaited(_sourceChanges?.cancel());
+    unawaited(_historyChanges?.cancel());
+    _historyChanges = _repo.sourceHistoryChanges.listen(
+      (_) => _categoryChanged(),
+    );
+    _sourceChanges = _repo.sourceChanges.listen((_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  Future<void> _loadHistory() async {
+    await _repo.loadSourceHistory();
+    if (mounted) setState(() {});
+  }
+
+  void _toast(String message, {AppMessageType type = AppMessageType.info}) {
+    if (!mounted) return;
+    showAppMessage(message, type: type);
+  }
+
+  Future<void> _renameCategory(String from) async {
+    await showAppDialog<void>(
+      context: context,
+      builder: (_) => SourceCategoryDialog(
+        initialCategory: from,
+        categories: _repo.sourceCategories,
+        createOnly: true,
+        title: '重命名分类',
+        originalName: from,
+        onSave: (value) async {
+          await _repo.renameSourceCategory(from, value);
+          if (mounted && _categoryFilter == from) {
+            setState(() => _categoryFilter = value);
+          }
+        },
+      ),
+    );
+  }
+
+  Future<void> _deleteCategory(String name) async {
+    final count = _repo.sourceHistory.entries
+        .where((entry) => entry.category == name)
+        .length;
+    if (!await _confirmDeleteCategory(context, name, count)) return;
+    try {
+      await _repo.deleteSourceCategory(name);
+      if (!mounted) return;
+      if (_categoryFilter == name) setState(() => _categoryFilter = null);
+      _toast('已删除分类“$name”');
+    } catch (error) {
+      _toast('删除分类失败：$error', type: AppMessageType.error);
+    }
+  }
+
+  Future<void> _run(String key, Future<void> Function() task) async {
+    if (_busyKey != null) return;
+    setState(() => _busyKey = key);
+    try {
+      await task();
+    } finally {
+      if (mounted) setState(() => _busyKey = null);
+    }
+  }
+
+  Future<void> _apply() => _run('apply', () async {
+    setState(() => _inputError = null);
+    final repository = _repo;
+    try {
+      final result = await repository.applySourceInput(_input.text);
+      if (!mounted || !identical(repository, _repo)) return;
+      _input.clear();
+      if (result.source case final source?) {
+        _toast(
+          '已切换直播源：${source.displayName}（${source.channelCount} 个频道）',
+          type: AppMessageType.success,
+        );
+      } else if (result.channel case final channel?) {
+        // 单个地址不替换当前直播源：明确告诉用户频道去了哪里、在哪管理。
+        _toast(
+          result.updated
+              ? '已更新直播频道列表「${LiveRepository.manualSourceName}」分组里的频道：${channel.name}'
+              : '已添加到直播频道列表的「${LiveRepository.manualSourceName}」分组：${channel.name}（当前直播源未替换，可在下方「手动添加的频道」删除）',
+          type: AppMessageType.success,
+        );
+      }
+    } on DataRestorePendingRestartException catch (error) {
+      _toast(error.message, type: AppMessageType.warning);
+    } catch (error) {
+      if (mounted) {
+        setState(() => _inputError = '${_errorText(error)}（当前直播源未改变）');
+      }
+    }
+  });
+
+  Future<String?> _defaultPickImportPath() async {
+    final file = await openFile(
+      acceptedTypeGroups: const [
+        XTypeGroup(label: '直播频道清单', extensions: ['txt', 'm3u', 'm3u8', 'json']),
+      ],
+    );
+    return file?.path;
+  }
+
+  Future<void> _importFile() => _run('import', () async {
+    final repository = _repo;
+    try {
+      final path = await (widget.pickImportPath ?? _defaultPickImportPath)();
+      if (path == null || !mounted || !identical(repository, _repo)) return;
+      setState(() => _inputError = null);
+      final source = await repository.useSourceEntry(
+        File(path).absolute.uri.toString(),
+      );
+      if (!mounted || !identical(repository, _repo)) return;
+      _toast(
+        '已导入直播源：${source.displayName}（${source.channelCount} 个频道）',
+        type: AppMessageType.success,
+      );
+    } catch (error) {
+      if (mounted && identical(repository, _repo)) {
+        setState(() => _inputError = '${_errorText(error)}（当前直播源未改变）');
+      }
+    }
+  });
+
+  Future<void> _editNote(LiveSourceEntry entry) =>
+      _run('note:${entry.location}', () async {
+        final repository = _repo;
+        await showAppDialog<void>(
+          context: context,
+          barrierDismissible: false,
+          builder: (_) => _SourceNoteDialog(
+            initialNote: entry.note,
+            onSave: (note) => repository.updateSourceNote(entry.location, note),
+          ),
+        );
+      });
+
+  Future<void> _use(LiveSourceEntry entry) => _run(entry.location, () async {
+    try {
+      final used = await _repo.useSourceEntry(entry.location);
+      _toast(
+        '已切换直播源：${used.displayName}（${used.channelCount} 个频道）',
+        type: AppMessageType.success,
+      );
+    } catch (error) {
+      _toast('切换失败：${_errorText(error)}（当前直播源未改变）', type: AppMessageType.error);
+    }
+  });
+
+  Future<void> _followMain() => _run('main', () async {
+    try {
+      await _repo.clearActiveSource();
+      _toast('直播已改用主配置源', type: AppMessageType.success);
+    } catch (error) {
+      _toast('操作失败：${_errorText(error)}', type: AppMessageType.error);
+    }
+  });
+
+  Future<void> _remove(LiveSourceEntry entry) async {
+    if (_busyKey != null) return;
+    final isActive = _repo.sourceHistory.active == entry.location;
+    final confirmed = await confirmSettingsAction(
+      context,
+      title: '删除直播源',
+      message: isActive
+          ? '从历史中删除「${entry.displayName}」？\n它是当前直播源，删除后直播改用主配置源。'
+          : '从历史中删除「${entry.displayName}」？',
+      confirmLabel: '删除',
+    );
+    if (!confirmed || !mounted) return;
+    await _run(entry.location, () async {
+      try {
+        await _repo.removeSourceEntry(entry.location);
+        _toast(
+          isActive ? '已删除，直播已改用主配置源' : '已从历史中删除',
+          type: AppMessageType.success,
+        );
+      } catch (error) {
+        _toast('删除失败：${_errorText(error)}', type: AppMessageType.error);
+      }
+    });
+  }
+
+  /// 删除「手动添加」里的一个频道（确认后）；删空后该分组自动消失。
+  Future<void> _removeManual(Live channel) async {
+    if (_busyKey != null) return;
+    final confirmed = await confirmSettingsAction(
+      context,
+      title: '删除频道',
+      message:
+          '从「${LiveRepository.manualSourceName}」删除「${channel.name}」？\n${channel.url}',
+      confirmLabel: '删除',
+    );
+    if (!confirmed || !mounted) return;
+    await _run('manual:${channel.url}', () async {
+      try {
+        await _repo.removeManualChannel(channel.url);
+        _toast('已删除频道：${channel.name}', type: AppMessageType.success);
+      } on DataRestorePendingRestartException catch (error) {
+        _toast(error.message, type: AppMessageType.warning);
+      } catch (error) {
+        _toast('删除失败：${_errorText(error)}', type: AppMessageType.error);
+      }
+    });
+  }
+
+  ConfigRepository? _mainConfig;
+  Stream<VodConfig>? _mainConfigStream;
+
+  @override
+  Widget build(BuildContext context) {
+    final repo = context
+        .findAncestorWidgetOfExactType<SettingsPage>()
+        ?.configRepository;
+    if (!identical(repo, _mainConfig)) {
+      _mainConfig = repo;
+      _mainConfigStream = repo?.vodConfigStream;
+    }
+    return StreamBuilder<VodConfig>(
+      stream: _mainConfigStream,
+      initialData: repo?.currentVodConfig,
+      builder: (context, snapshot) =>
+          _buildContent(context, snapshot.data?.lives.length),
+    );
+  }
+
+  Widget _buildContent(BuildContext context, int? mainLiveCount) {
+    final p = context.palette;
+    final history = _repo.sourceHistory;
+    _categories.selected.retainAll(
+      history.entries.map((entry) => entry.location),
+    );
+    final visibleSources = history.entries
+        .where(
+          (entry) =>
+              _categoryFilter == null || entry.category == _categoryFilter,
+        )
+        .toList();
+    final active = history.activeEntry;
+    final manualChannels = _repo.manualChannels;
+
+    return _PanelScaffold(
+      title: '直播源',
+      subtitle: '单独指定直播的频道来源；只影响直播，点播始终使用主配置源',
+      sourceSection: true,
+      children: [
+        if (_repo.sourceHistoryWarning != null) ...[
+          _SourceNotice('直播源目录读取失败，已保护原文件。请修复后重启。', color: p.danger),
+          const SizedBox(height: 16),
+        ],
+        _SourceManagementLayout(
+          rail: SourceCategoryRail(
+            inline: true,
+            categories: history.entries.map((e) => e.category),
+            directory: _repo.sourceCategories,
+            controller: _categories,
+            selected: _categoryFilter,
+            onSelected: (category) =>
+                setState(() => _categoryFilter = category),
+            onRename: (name) => unawaited(_renameCategory(name)),
+            onDelete: (name) => unawaited(_deleteCategory(name)),
+          ),
+          collection: SourceCollectionCard(
+            title: '直播源历史（${history.entries.length}）',
+            toolbar: SourceCategoryToolbar(
+              controller: _categories,
+              visibleLocations: visibleSources.map((e) => e.location),
+            ),
+            body: visibleSources.isEmpty
+                ? SourceHistoryEmpty(
+                    title: history.entries.isEmpty ? '暂无记录' : '此分类暂无源',
+                    description: history.entries.isEmpty
+                        ? '成功设置的直播源会出现在这里，可随时切换或删除。'
+                        : '可选择其他分类中的源，再分配到这里。',
+                  )
+                : SourceHistoryTable(
+                    key: const ValueKey('live-source-table'),
+                    scrollKey: const ValueKey('live-source-table-scroll'),
+                    config: false,
+                    category: _categoryFilter,
+                    itemCount: visibleSources.length,
+                    itemBuilder: (context, index) {
+                      final entry = visibleSources[index];
+                      return _LiveSourceRow(
+                        key: ValueKey('live-source-row:${entry.location}'),
+                        controller: _categories,
+                        entry: entry,
+                        isCurrent: entry.location == history.active,
+                        busy: _busyKey == entry.location,
+                        disabled: _busyKey != null,
+                        onUse: () => unawaited(_use(entry)),
+                        onNote: () => unawaited(_editNote(entry)),
+                        onRemove: () => unawaited(_remove(entry)),
+                      );
+                    },
+                  ),
+          ),
+        ),
+        const SizedBox(height: 24),
+        _SourceGroup(
+          title: '当前直播源',
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 36),
+                child: _SourceInlineRow(
+                  label: _SourceLabel(
+                    name: active?.displayName ?? '跟随主配置源',
+                    description: active == null
+                        ? '使用主配置里的直播（lives）'
+                        : '${_liveSourceKindLabel(active.kind)} · ${active.location}',
+                    selectAddress: active != null,
+                  ),
+                  trailing: [
+                    if ((active?.channelCount ?? mainLiveCount)
+                        case final count?)
+                      _StatChip(label: '频道', value: count),
+                    if (active != null)
+                      CurtainButton(
+                        key: const ValueKey('live-source-follow-main'),
+                        label: '改用主配置源',
+                        variant: CurtainButtonVariant.secondary,
+                        loading: _busyKey == 'main',
+                        onPressed: _busyKey == null ? _followMain : null,
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 24),
+        _buildInput(context),
+        const SizedBox(height: 24),
+        _SourceGroup(
+          title: '手动添加的频道（${manualChannels.length}）',
+          children: [
+            if (manualChannels.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 14,
+                ),
+                child: Text(
+                  '暂无。在上方填写单个播放地址（如 .m3u8 / rtmp 地址），或「名称,地址」即可添加。',
+                  style: TextStyle(fontSize: AppType.caption, color: p.t3),
+                ),
+              )
+            else
+              for (final channel in manualChannels)
+                _ManualChannelRow(
+                  channel: channel,
+                  busy: _busyKey == 'manual:${channel.url}',
+                  disabled: _busyKey != null,
+                  onRemove: () => unawaited(_removeManual(channel)),
+                ),
+            const _SourceGroupNote(
+              '单个播放地址加入直播频道列表的「${LiveRepository.manualSourceName}」分组，和当前直播源的频道一起显示。',
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildInput(BuildContext context) {
+    final p = context.palette;
+    final error = _inputError;
+    OutlineInputBorder border(Color color) => OutlineInputBorder(
+      borderRadius: BorderRadius.circular(AppRadii.sm),
+      borderSide: BorderSide(color: color),
+    );
+    final field = Semantics(
+      label: '直播源地址',
+      child: TextField(
+        key: const ValueKey('live-source-input'),
+        controller: _input,
+        readOnly: _busyKey != null,
+        style: TextStyle(fontSize: AppType.label, color: p.t1),
+        textInputAction: TextInputAction.done,
+        decoration: InputDecoration(
+          isDense: true,
+          hintText: '频道清单地址、本地路径或播放地址',
+          hintStyle: TextStyle(fontSize: AppType.label, color: p.t3),
+          prefixIcon: Icon(Icons.link_rounded, size: 16, color: p.t3),
+          prefixIconConstraints: const BoxConstraints(
+            minWidth: 36,
+            minHeight: 34,
+          ),
+          contentPadding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+          filled: true,
+          fillColor: p.s2,
+          enabledBorder: border(error == null ? p.lineStrong : p.danger),
+          focusedBorder: border(error == null ? p.focus : p.danger),
+        ),
+        onChanged: (_) {
+          if (_inputError != null) setState(() => _inputError = null);
+        },
+        onSubmitted: (_) => unawaited(_apply()),
+      ),
+    );
+    final apply = CurtainButton(
+      key: const ValueKey('live-source-apply'),
+      label: '应用',
+      loading: _busyKey == 'apply',
+      onPressed: _busyKey == null ? _apply : null,
+    );
+    final import = CurtainButton(
+      key: const ValueKey('live-source-import'),
+      label: '导入本地文件',
+      icon: Icons.folder_open_outlined,
+      variant: CurtainButtonVariant.secondary,
+      loading: _busyKey == 'import',
+      onPressed: _busyKey == null ? _importFile : null,
+    );
+
+    return _SourceGroup(
+      title: '设置直播源',
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                '填写 txt / m3u / m3u8 频道清单地址，或完整配置 JSON 地址（只读取其中的直播）；也可以填本地文件路径。'
+                '单个播放地址会加入「${LiveRepository.manualSourceName}」分组，不替换当前直播源。',
+                style: TextStyle(
+                  fontSize: AppType.caption,
+                  height: 1.5,
+                  color: p.t3,
+                ),
+              ),
+              const SizedBox(height: 12),
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  if (constraints.maxWidth >=
+                      440 * SourceTableColumns.scale(context)) {
+                    return Row(
+                      children: [
+                        Expanded(child: field),
+                        const SizedBox(width: 10),
+                        apply,
+                        const SizedBox(width: 10),
+                        import,
+                      ],
+                    );
+                  }
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      field,
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 8,
+                        children: [apply, import],
+                      ),
+                    ],
+                  );
+                },
+              ),
+              if (error != null) ...[
+                const SizedBox(height: 8),
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    error,
+                    style: TextStyle(
+                      fontSize: AppType.caption,
+                      color: p.danger,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+String _liveSourceKindLabel(LiveSourceKind kind) =>
+    kind == LiveSourceKind.config ? '配置 JSON' : '频道清单';
+
+class _ManualChannelRow extends StatelessWidget {
+  const _ManualChannelRow({
+    required this.channel,
+    required this.busy,
+    required this.disabled,
+    required this.onRemove,
+  });
+
+  final Live channel;
+  final bool busy, disabled;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) => ConstrainedBox(
+    constraints: const BoxConstraints(minHeight: 52),
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(16, 6, 12, 6),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _sourceTextCell(context, channel.name, strong: true),
+                const SizedBox(height: 2),
+                _sourceTextCell(context, channel.url),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          if (busy)
+            const SizedBox.square(
+              dimension: 28,
+              child: Center(child: _SourceSpinner()),
+            )
+          else
+            SourceIconButton(
+              key: ValueKey('live-manual-remove:${channel.url}'),
+              tooltip: '删除频道 ${channel.name}',
+              onPressed: disabled ? null : onRemove,
+              icon: Icons.delete_outline,
+            ),
+        ],
+      ),
+    ),
+  );
+}
+
+class _LiveSourceRow extends StatelessWidget {
+  const _LiveSourceRow({
+    super.key,
+    required this.controller,
+    required this.entry,
+    required this.isCurrent,
+    required this.busy,
+    required this.disabled,
+    required this.onUse,
+    required this.onNote,
+    required this.onRemove,
+  });
+
+  final SourceCategoryController controller;
+  final LiveSourceEntry entry;
+  final bool isCurrent, busy, disabled;
+  final VoidCallback onUse, onNote, onRemove;
+
+  @override
+  Widget build(BuildContext context) => SourceCategoryRow(
+    controller: controller,
+    location: entry.location,
+    label: entry.displayName,
+    category: entry.category,
+    child: _SourceHistoryLabel(
+      name: entry.displayName,
+      current: isCurrent,
+      note: entry.note.trim(),
+      detail:
+          '${_liveSourceKindLabel(entry.kind)} · ${entry.channelCount} 个频道 · 上次使用 ${_formatTime(entry.lastUsedAt)}',
+      tooltip: entry.location,
+    ),
+    actions: [
+      _SourceUseButton(
+        key: ValueKey('live-source-use:${entry.location}'),
+        label: isCurrent ? '重新加载' : '使用',
+        busy: busy,
+        onPressed: disabled ? null : onUse,
+      ),
+      SourceIconButton(
+        key: ValueKey('live-source-note:${entry.location}'),
+        tooltip: '编辑备注',
+        icon: Icons.chat_bubble_outline_rounded,
+        onPressed: disabled ? null : onNote,
+      ),
+      SourceIconButton(
+        key: ValueKey('live-source-remove:${entry.location}'),
+        tooltip: '删除',
+        icon: Icons.delete_outline,
+        onPressed: disabled ? null : onRemove,
+      ),
+    ],
+  );
+}

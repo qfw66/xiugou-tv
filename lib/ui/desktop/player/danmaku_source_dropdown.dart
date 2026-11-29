@@ -20,7 +20,11 @@ class DanmakuSourceDropdown extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final configured = configuredDanmakuSources;
-    final sources = configured.isEmpty ? [DanmakuSource.primary] : configured;
+    final sources = configured.length > 1
+        ? [DanmakuSource.automatic, ...configured]
+        : configured.isNotEmpty
+            ? configured
+            : [DanmakuSource.primary];
     final selected = sources.contains(source) ? source : sources.first;
     return DropdownButtonHideUnderline(
       child: DropdownButton<DanmakuSource>(

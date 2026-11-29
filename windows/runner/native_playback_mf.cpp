@@ -195,6 +195,13 @@ class Session {
     url_ = SysAllocString(source.c_str());
     if (!url_) return false;
     if (_wcsnicmp(url_, L"http://", 7) == 0 || _wcsnicmp(url_, L"https://", 8) == 0) {
+      const auto end = source.find_first_of(L"?#");
+      const auto path = source.substr(0, end);
+      if (_wcsnicmp(url_, L"https://", 8) == 0 && path.size() >= 5 &&
+          _wcsicmp(path.c_str() + path.size() - 5, L".m3u8") == 0) {
+        // HLS 由系统清单处理器读取；把清单当普通文件字节流会丢失分片解析。
+        return SUCCEEDED(engine->SetSource(url_));
+      }
       http_ = Microsoft::WRL::Make<HttpOpen>();
       return http_ && SUCCEEDED(http_->Begin(url_, &cookie_));
     }

@@ -12,7 +12,14 @@ class StartupPreferences {
   /// 「上次入口」记录；只允许点播 / 直播，缺失或非法时为 null
   final StartupEntry? lastEntry;
 
-  const StartupPreferences({this.nextEntry = StartupEntry.vod, this.lastEntry});
+  /// 进入直播时自动预览；旧偏好文件未记录时默认开启。
+  final bool autoPreviewLive;
+
+  const StartupPreferences({
+    this.nextEntry = StartupEntry.vod,
+    this.lastEntry,
+    this.autoPreviewLive = true,
+  });
 
   /// 本次启动的有效主入口：「上次入口」无有效记录时回退点播首页
   StartupEntry get effectiveEntry {
@@ -23,14 +30,22 @@ class StartupPreferences {
 
   /// 归一化：[lastEntry] 仅保留点播 / 直播记录
   StartupPreferences normalized() => StartupPreferences(
-        nextEntry: nextEntry,
-        lastEntry: (lastEntry == StartupEntry.vod || lastEntry == StartupEntry.live) ? lastEntry : null,
-      );
+    nextEntry: nextEntry,
+    lastEntry: (lastEntry == StartupEntry.vod || lastEntry == StartupEntry.live)
+        ? lastEntry
+        : null,
+    autoPreviewLive: autoPreviewLive,
+  );
 
-  StartupPreferences copyWith({StartupEntry? nextEntry, StartupEntry? lastEntry}) => StartupPreferences(
-        nextEntry: nextEntry ?? this.nextEntry,
-        lastEntry: lastEntry ?? this.lastEntry,
-      );
+  StartupPreferences copyWith({
+    StartupEntry? nextEntry,
+    StartupEntry? lastEntry,
+    bool? autoPreviewLive,
+  }) => StartupPreferences(
+    nextEntry: nextEntry ?? this.nextEntry,
+    lastEntry: lastEntry ?? this.lastEntry,
+    autoPreviewLive: autoPreviewLive ?? this.autoPreviewLive,
+  );
 
   /// 严格解析：结构 / 版本 / 字段类型非法时抛出 [FormatException]；未知枚举值归一化为默认值。
   static StartupPreferences fromJson(Map<String, dynamic> json) {
@@ -45,29 +60,42 @@ class StartupPreferences {
     if (rawLast != null && rawLast is! String) {
       throw const FormatException('启动偏好格式无效');
     }
+    final rawAutoPreviewLive = json['autoPreviewLive'];
+    if (rawAutoPreviewLive != null && rawAutoPreviewLive is! bool) {
+      throw const FormatException('启动偏好格式无效');
+    }
     final parsedLast = StartupEntry.tryParse(rawLast);
     return StartupPreferences(
       nextEntry: StartupEntry.tryParse(rawNext) ?? StartupEntry.vod,
       lastEntry: (parsedLast == StartupEntry.vod || parsedLast == StartupEntry.live) ? parsedLast : null,
+      autoPreviewLive: rawAutoPreviewLive as bool? ?? true,
     );
   }
 
   Map<String, dynamic> toJson() => {
-        'version': formatVersion,
-        'nextEntry': nextEntry.value,
-        'lastEntry':
-            (lastEntry == StartupEntry.vod || lastEntry == StartupEntry.live) ? lastEntry!.value : null,
-      };
+    'version': formatVersion,
+    'nextEntry': nextEntry.value,
+    'lastEntry':
+        (lastEntry == StartupEntry.vod || lastEntry == StartupEntry.live)
+        ? lastEntry!.value
+        : null,
+    'autoPreviewLive': autoPreviewLive,
+  };
 
   @override
   bool operator ==(Object other) =>
-      other is StartupPreferences && other.nextEntry == nextEntry && other.lastEntry == lastEntry;
+      other is StartupPreferences &&
+      other.nextEntry == nextEntry &&
+      other.lastEntry == lastEntry &&
+      other.autoPreviewLive == autoPreviewLive;
 
   @override
-  int get hashCode => Object.hash(nextEntry, lastEntry);
+  int get hashCode => Object.hash(nextEntry, lastEntry, autoPreviewLive);
 
   @override
-  String toString() => 'StartupPreferences(nextEntry: ${nextEntry.value}, lastEntry: ${lastEntry?.value})';
+  String toString() =>
+      'StartupPreferences(nextEntry: ${nextEntry.value}, '
+      'lastEntry: ${lastEntry?.value}, autoPreviewLive: $autoPreviewLive)';
 }
 
 /// 可恢复的主入口类型

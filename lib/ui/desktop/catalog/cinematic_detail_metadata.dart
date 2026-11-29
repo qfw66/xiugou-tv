@@ -2,72 +2,140 @@ part of 'vod_detail_dialog.dart';
 
 /// 每个详情页独立取消资料和背景请求；播放与选集不依赖这两项。
 class _DetailEnrichment extends ChangeNotifier {
-  _DetailEnrichment(this._subjectLoader, this._artLoader);
+  _DetailEnrichment(this._subjectLoader, this._tmdbScope);
 
   final Future<DoubanDetailMetadata?> Function(CancelToken)? _subjectLoader;
-  final Future<List<String>> Function(DoubanDetailMetadata, CancelToken)?
-  _artLoader;
-  final _cancel = CancelToken();
+  final TmdbRouteScope? _tmdbScope;
+  var _cancel = CancelToken();
+  _DetailImageProbe? _pendingScene;
+  ImageInfo? _artwork;
+  ImageInfo? get artwork => _artwork;
+  String? artworkUrl;
+  _DetailLogo? logo;
   TmdbMovie? primary;
   DoubanDetailMetadata? supplement;
   Future<DoubanDetailMetadata?>? _subject;
-  bool waitingForPrimary = true;
-  bool usingDoubanArt = false;
-  bool _waitingForArt = false;
-  List<String> wideArt = const [];
+  bool waitingForPrimary = false;
   final _failedPortraits = <(String, String)>{};
 
-  bool get _active => !_cancel.isCancelled;
-  bool get reserveArtwork =>
-      waitingForPrimary ||
-      (usingDoubanArt
-          ? _waitingForArt || wideArt.isNotEmpty
-          : primaryArt.isNotEmpty || primary?.backdropPreview != null);
-  List<String> get primaryArt => [
-    if (primary?.backdrop case final url? when url.isNotEmpty) url,
-    ...?primary?.backdropFallbacks,
-  ];
+  ValueChanged<TmdbMovie> get episodeMatchReceiver {
+    final request = _cancel;
+    return (movie) {
+      if (!request.isCancelled && primary == null) {
+        unawaited(start(null, cachedMetadata: movie));
+      }
+    };
+  }
 
-  Future<void> start(Future<TmdbMovie?> Function(CancelToken) load) async {
-    TmdbMovie? movie;
-    try {
-      movie = await Future.sync(() => load(_cancel));
-    } catch (_) {
-      // 资料可选，仍保留站源内容和播放入口。
+  Future<void> start(
+    Future<TmdbMovie?> Function(CancelToken)? load, {
+    TmdbMovie? cachedMetadata,
+    bool refresh = false,
+  }) async {
+    _cancel.cancel();
+    _pendingScene?.cancel();
+    _pendingScene = null;
+    final cancel = _cancel = CancelToken();
+    _subject = null;
+    waitingForPrimary = cachedMetadata == null && load != null;
+    var movie = cachedMetadata;
+    if (movie == null && load != null) {
+      notifyListeners();
+      try {
+        movie = await Future.sync(() => load(cancel));
+      } catch (_) {
+        // 资料可选，仍保留站源内容和播放入口。
+      }
     }
-    if (!_active) return;
-    primary = movie;
+    if (cancel.isCancelled) return;
     waitingForPrimary = false;
+    if (movie != null) {
+      primary = movie;
+      _failedPortraits.clear();
+      if (supplement case final extra? when !_matchesPrimary(extra)) {
+        supplement = null;
+      }
+      final markUrl = _artworkUrl(movie.logo);
+      if (markUrl == null) {
+        logo = null;
+      } else if (refresh) {
+        unawaited(_reloadLogo(_DetailLogo(markUrl, _tmdbScope), cancel));
+      } else if (logo?.url != markUrl) {
+        logo = _DetailLogo(markUrl, _tmdbScope);
+      }
+      final urls = <String>{
+        ?_artworkUrl(movie.backdrop),
+        for (final url in movie.backdropFallbacks) ?_artworkUrl(url),
+        ?_artworkUrl(movie.backdropPreview),
+      };
+      if (urls.isEmpty) {
+        _artwork?.dispose();
+        _artwork = null;
+        artworkUrl = null;
+      } else {
+        unawaited(_loadPrimaryArt(urls, cancel));
+      }
+    }
     notifyListeners();
-    if (primaryArt.isEmpty &&
-        primary?.backdropPreview == null &&
-        _artLoader != null) {
-      primaryArtUnavailable();
-    } else if (movie == null ||
-        movie.overview.trim().isEmpty ||
-        movie.year.isEmpty ||
-        movie.kind.isEmpty ||
-        movie.genres.isEmpty ||
-        movie.countries.isEmpty ||
-        movie.rating == null ||
-        movie.cast.isEmpty ||
-        movie.cast.any((a) => a.portrait == null || a.role.isEmpty)) {
-      unawaited(_readSubject());
+    final current = primary;
+    if (current == null ||
+        current.overview.trim().isEmpty ||
+        current.year.isEmpty ||
+        current.kind.isEmpty ||
+        current.genres.isEmpty ||
+        current.countries.isEmpty ||
+        current.rating == null ||
+        current.cast.isEmpty ||
+        current.cast.any((a) => a.portrait == null || a.role.isEmpty)) {
+      unawaited(_readSubject(cancel));
     }
   }
 
-  Future<DoubanDetailMetadata?> _readSubject() => _subject ??= _fetchSubject();
+  Future<void> _reloadLogo(_DetailLogo next, CancelToken cancel) async {
+    // Drop the playback pin and invalidate just this resized image key.
+    await next.evict();
+    if (cancel.isCancelled) return;
+    logo = next;
+    notifyListeners();
+  }
 
-  Future<DoubanDetailMetadata?> _fetchSubject() async {
+  Future<void> _loadPrimaryArt(Set<String> urls, CancelToken cancel) async {
+    for (final url in urls) {
+      final probe = _pendingScene = _DetailImageProbe(
+        url, landscape: true, scope: _tmdbScope,
+      );
+      final scene = await probe.frame;
+      if (cancel.isCancelled) {
+        scene?.dispose();
+        return;
+      }
+      if (scene == null) continue;
+      _pendingScene = null;
+      final previous = _artwork;
+      _artwork = scene;
+      artworkUrl = url;
+      previous?.dispose();
+      notifyListeners();
+      return;
+    }
+    _pendingScene = null;
+  }
+
+  Future<DoubanDetailMetadata?> _readSubject(CancelToken cancel) =>
+      _subject ??= _fetchSubject(cancel);
+
+  bool _matchesPrimary(DoubanDetailMetadata film) {
+    final movie = primary;
+    return movie == null ||
+        ((movie.year.isEmpty || movie.year == film.year) &&
+            (movie.kind != '电影' || film.kind == 'movie') &&
+            (movie.kind != '剧集' || film.kind == 'tv'));
+  }
+
+  Future<DoubanDetailMetadata?> _fetchSubject(CancelToken cancel) async {
     try {
-      final film = await _subjectLoader?.call(_cancel);
-      if (!_active || film == null) return null;
-      // TMDB 有时能从片源文件名认出版本，不能混入豆瓣的另一年或另一类型。
-      final movie = primary;
-      if (movie != null &&
-          ((movie.year.isNotEmpty && movie.year != film.year) ||
-              (movie.kind == '电影' && film.kind != 'movie') ||
-              (movie.kind == '剧集' && film.kind != 'tv'))) {
+      final film = await _subjectLoader?.call(cancel);
+      if (cancel.isCancelled || film == null || !_matchesPrimary(film)) {
         return null;
       }
       supplement = film;
@@ -78,37 +146,8 @@ class _DetailEnrichment extends ChangeNotifier {
     }
   }
 
-  void primaryArtUnavailable() {
-    if (!_active || usingDoubanArt) return;
-    usingDoubanArt = true;
-    _waitingForArt = _subjectLoader != null && _artLoader != null;
-    notifyListeners();
-    if (_waitingForArt) unawaited(_loadWideArt());
-  }
-
-  Future<void> _loadWideArt() async {
-    final film = await _readSubject();
-    if (!_active) return;
-    try {
-      if (film != null) wideArt = await _artLoader!(film, _cancel);
-    } catch (_) {
-      wideArt = const [];
-    } finally {
-      if (_active) {
-        _waitingForArt = false;
-        notifyListeners();
-      }
-    }
-  }
-
-  void doubanArtUnavailable() {
-    if (!_active || wideArt.isEmpty) return;
-    wideArt = const [];
-    notifyListeners();
-  }
-
   void actorPortraitUnavailable(String name, String url) {
-    if (!_active ||
+    if (_cancel.isCancelled ||
         primary?.cast.any((a) => a.name == name && a.portrait == url) != true ||
         !_failedPortraits.add((name, url))) {
       return;
@@ -116,7 +155,7 @@ class _DetailEnrichment extends ChangeNotifier {
     if (supplement != null) {
       notifyListeners();
     } else {
-      unawaited(_readSubject());
+      unawaited(_readSubject(_cancel));
     }
   }
 
@@ -130,7 +169,9 @@ class _DetailEnrichment extends ChangeNotifier {
 
   TmdbActor _fillActor(TmdbActor person, List<TmdbActor> extra) {
     final failed = _failedPortraits.contains((person.name, person.portrait));
-    if (!failed && person.portrait != null && person.role.isNotEmpty) return person;
+    if (!failed && person.portrait != null && person.role.isNotEmpty) {
+      return person;
+    }
     final match = extra.where((a) => a.name == person.name).singleOrNull;
     if (match == null) return person;
     return (
@@ -145,6 +186,8 @@ class _DetailEnrichment extends ChangeNotifier {
   @override
   void dispose() {
     _cancel.cancel();
+    _pendingScene?.cancel();
+    _artwork?.dispose();
     super.dispose();
   }
 }

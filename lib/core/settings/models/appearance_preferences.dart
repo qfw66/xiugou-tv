@@ -22,7 +22,7 @@ enum AppThemeMode {
 /// 外观偏好：主题 + 壁纸（SET-08 / 主题）。
 ///
 /// 持久化于应用数据目录的 `appearance_preferences.json`。
-/// **version 2** 起新增 `themeMode`；读取时兼容 version 1（视为深色），
+/// **version 2** 起新增 `themeMode`；缺省跟随系统，兼容 version 1，
 /// 写入一律为 version 2。
 ///
 /// 壁纸只存**文件名**（形如 `current.jpg`）：图片本体由 `WallpaperStore`
@@ -33,7 +33,7 @@ enum AppThemeMode {
 class AppearancePreferences {
   static const int formatVersion = 2;
 
-  /// 可读取的历史版本：1 没有主题字段（按深色处理）。
+  /// 可读取的历史版本：1 没有主题字段。
   static const Set<int> readableVersions = {1, 2};
 
   /// 文件名允许的字符集：不含路径分隔符，配合 `WallpaperStore` 的目录约束。
@@ -42,14 +42,14 @@ class AppearancePreferences {
   /// 当前壁纸副本的文件名（相对 `wallpaper/` 目录）；null 表示使用默认背景。
   final String? wallpaperFileName;
 
-  /// 主题模式；默认深色（与改造前一致）。
+  /// 主题模式；未选择时跟随系统。
   final AppThemeMode themeMode;
   final bool sidebarCollapsed;
   final TmdbPreferences tmdb;
 
   const AppearancePreferences({
     this.wallpaperFileName,
-    this.themeMode = AppThemeMode.dark,
+    this.themeMode = AppThemeMode.system,
     this.sidebarCollapsed = false,
     this.tmdb = const TmdbPreferences(),
   });
@@ -97,10 +97,9 @@ class AppearancePreferences {
     if (rawMode != null && rawMode is! String) {
       throw const FormatException('外观偏好格式无效');
     }
-    // version 1 没有该字段：按深色处理，保证旧文件无损
     AppThemeMode themeMode;
     if (rawMode == null) {
-      themeMode = AppThemeMode.dark;
+      themeMode = AppThemeMode.system;
     } else {
       final parsed = AppThemeMode.tryParse(rawMode);
       if (parsed == null) throw const FormatException('外观偏好格式无效');

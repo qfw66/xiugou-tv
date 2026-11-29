@@ -80,18 +80,31 @@ class ConfigSourceSwitcher {
   Future<ConfigSwitchResult> switchTo({
     required ConfigSourceEntry entry,
     required LiveSwitchRuntime? previousRuntime,
-    Future<int?> Function(List<DepotEntry> entries)? selectDepot,
+    DepotSelector? selectDepot,
+    DepotNavigator? navigateDepot,
+    bool Function()? tryBeginCommit,
+    CancelToken? cancelToken,
   }) async {
+    assert(selectDepot == null || navigateDepot == null);
+    assert(tryBeginCommit == null || navigateDepot != null);
     if (_running) return const ConfigSwitchResult(ignored: true);
     _running = true;
     try {
       final VodConfig config;
       try {
-        config = entry.kind == ConfigSourceKind.file
-            ? await configRepository.loadFromFile(entry.location,
-                selectDepot: selectDepot)
-            : await configRepository.loadFromInput(entry.location,
-                selectDepot: selectDepot);
+        config = navigateDepot != null
+            ? await configRepository.loadSourceInteractively(
+                kind: entry.kind,
+                location: entry.location,
+                navigateDepot: navigateDepot,
+                tryBeginCommit: tryBeginCommit,
+                cancelToken: cancelToken,
+              )
+            : entry.kind == ConfigSourceKind.file
+                ? await configRepository.loadFromFile(entry.location,
+                    selectDepot: selectDepot)
+                : await configRepository.loadFromInput(entry.location,
+                    selectDepot: selectDepot);
       } on DepotSelectionCancelled {
         return const ConfigSwitchResult(
           message: '已取消切换配置源',
@@ -100,6 +113,9 @@ class ConfigSourceSwitcher {
       } on ConfigLoadSuperseded {
         return const ConfigSwitchResult();
       } catch (error) {
+        if (error is DioException && CancelToken.isCancel(error)) {
+          return const ConfigSwitchResult();
+        }
         return ConfigSwitchResult(
           message: '切换配置源失败：${configSwitchErrorText(error)}；当前配置未改变',
           level: ConfigSwitchMessageLevel.error,

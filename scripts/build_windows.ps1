@@ -179,40 +179,38 @@ if (-not (Test-Path -LiteralPath "$BuildOutputDir/xiugou_tv.exe" -PathType Leaf)
 }
 Assert-PackageClientConfig $clientConfig (Join-Path $BuildOutputDir 'data/app.so')
 
+# A cached CMake SDK can enable MDK even without -IncludeMdk. Keep that requirement if the DLLs are lost after install.
+if (-not $IncludeMdk) {
+    $CMakeReleaseRoot = [IO.Path]::GetFullPath($BuildOutputDir).Replace('\', '/')
+    $CMakeInstalled = Get-Content -Encoding UTF8 -LiteralPath (Join-Path $ProjectRoot 'build/windows/x64/install_manifest.txt')
+    if ($CMakeInstalled -notcontains "$CMakeReleaseRoot/flutter_windows.dll") {
+        throw 'CMake install manifest does not describe this Windows x64 Release; cannot determine the required MDK runtime.'
+    }
+    $IncludeMdk = $CMakeInstalled -contains "$CMakeReleaseRoot/mdk/mdk.dll"
+}
+
 # 3.2 Icon font subset gate
-# release 构建默认 --tree-shake-icons，增量构建可能复用过期子集，导致新增图标运行时空白
-# （2026-10-18 实机事故：7 个图标缺失）。此处强制校验，缺失即失败。
-Write-Host "[3.2/5] Verifying icon font subset..." -ForegroundColor Yellow
-$IconFont = Join-Path $BuildOutputDir "data/flutter_assets/fonts/MaterialIcons-Regular.otf"
-$SourceRoot = Join-Path $ProjectRoot "lib"
-$IconChecker = Join-Path $ProjectRoot "scripts/check_icon_subset.py"
-if (-not (Test-Path -LiteralPath $SourceRoot -PathType Container)) {
-    Write-Host "  [i] No lib/ source directory; skipping icon subset gate." -ForegroundColor DarkGray
-} elseif (-not (Test-Path -LiteralPath $IconFont -PathType Leaf)) {
-    throw "Icon font asset is missing: $IconFont"
-} else {
-    $IconChecked = $false
-    $PythonCmd = Get-Command "python" -ErrorAction SilentlyContinue
-    if ($PythonCmd -and (Test-Path -LiteralPath $IconChecker -PathType Leaf)) {
-        & $PythonCmd.Source $IconChecker "--project-root" $ProjectRoot
-        if ($LASTEXITCODE -eq 0) {
-            $IconChecked = $true
-            Write-Host "  [+] Icon font subset covers every referenced icon." -ForegroundColor Green
-        } elseif ($LASTEXITCODE -eq 1) {
-            throw "Icon font subset is stale: referenced icons are missing from $IconFont. Delete that file and rebuild."
-        } else {
-            Write-Host "  [!] Icon checker could not run (Flutter SDK icons.dart not found); using timestamp fallback." -ForegroundColor Yellow
-        }
-    }
-    if (-not $IconChecked) {
-        $FontTime = (Get-Item -LiteralPath $IconFont).LastWriteTimeUtc
-        $NewestSource = Get-ChildItem -LiteralPath $SourceRoot -Recurse -Filter "*.dart" -File |
-            Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
-        if ($NewestSource -and ($NewestSource.LastWriteTimeUtc -gt $FontTime)) {
-            throw "Icon font subset is stale: $($NewestSource.Name) is newer than $IconFont. Delete that file and rebuild."
-        }
-        Write-Host "  [+] Icon font timestamp is newer than every lib/*.dart (fallback check)." -ForegroundColor Green
-    }
+Write-Host "[3.2/5] Verifying Release MaterialIcons..." -ForegroundColor Yellow
+$IconChecker = Join-Path $ScriptDir 'check_icon_subset.py'
+if (-not (Test-Path -LiteralPath $IconChecker -PathType Leaf)) {
+    throw "Required icon checker not found: $IconChecker"
+}
+$IconPython = Join-Path $ProjectRoot 'companion/pyruntime/python.exe'
+if (-not (Test-Path -LiteralPath $IconPython -PathType Leaf)) {
+    $IconPython = (Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue).Source
+    if (-not $IconPython) { throw 'Python 3 is required to verify the Release icon font.' }
+}
+# pub get records the actual SDK root even when flutter was invoked through a PATH shim.
+$PackageConfig = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $ProjectRoot '.dart_tool/package_config.json') | ConvertFrom-Json
+$SdkUri = [uri]$PackageConfig.flutterRoot
+if (-not $SdkUri -or -not $SdkUri.IsAbsoluteUri -or -not $SdkUri.IsFile) {
+    throw 'Cannot identify the Flutter SDK for this build from .dart_tool/package_config.json.'
+}
+& $IconPython -B $IconChecker --project-root $ProjectRoot --release-dir $BuildOutputDir --flutter-root $SdkUri.LocalPath
+if ($LASTEXITCODE -eq 1) {
+    throw 'A MaterialIcons glyph required by the Release kernel is missing from the packaged font (see ICON_SUBSET_MISSING).'
+} elseif ($LASTEXITCODE -ne 0) {
+    throw "Cannot verify the Release icon font (checker exit $LASTEXITCODE). Packaging stopped."
 }
 
 # 3.1 Bundle Companion Service and Embedded Minimal JRE

@@ -49,7 +49,7 @@ class Site {
 
   bool get supportsSearch => searchable != 0 && api.trim().isNotEmpty;
 
-  bool get isPythonSource => type != 4 && api.contains('.py');
+  bool get isPythonSource => type != 4 && api.toLowerCase().contains('.py');
 
   bool get isJarSource => type != 4 && api.startsWith('csp_');
 
@@ -59,6 +59,16 @@ class Site {
 
   /// 当前桌面端无法执行的站源（缺少 Chaquopy 等运行时）。
   bool get isUnsupportedSource => isPythonSource;
+
+  /// 聚合配置允许在 sites 中列出订阅；没有 api/type 的 url 条目不是站点。
+  static bool isConfigReference(Map<dynamic, dynamic> json) {
+    final url = json['url'];
+    final api = json['api'];
+    return url is String &&
+        url.trim().isNotEmpty &&
+        json['type'] == null &&
+        (api == null || (api is String && api.trim().isEmpty));
+  }
 
   factory Site.fromJson(Map<String, dynamic> json, {String? defaultSpider}) {
     Map<String, String>? parsedHeader;
@@ -506,7 +516,10 @@ class VodConfig {
     final rawAds = json['ads'] as List<dynamic>? ?? [];
 
     // NowShowTime 订阅（{websites:[{id,name,jsUrl}]}）没有 sites，映射成 XPTV 脚本站交给 companion。
-    final siteMaps = rawSites.whereType<Map<String, dynamic>>().toList();
+    final siteMaps = rawSites
+        .whereType<Map<String, dynamic>>()
+        .where((site) => !Site.isConfigReference(site))
+        .toList();
     final effectiveSites =
         siteMaps.isEmpty ? _websitesAsSites(json['websites']) : siteMaps;
 
@@ -531,28 +544,36 @@ class VodConfig {
     );
   }
 
-  /// XPTV 配置里的站点普遍不写 key；空 key 会让选站、缓存与 companion 的 spider 实例全部串台。
-  /// 以 api（其次 name）生成 key，重复时追加 `_2`、`_3`…，并避开显式声明的 key。
+  /// 缺失或重复的 key 都会让选站、缓存与 companion 的实例串台。
+  /// 保留第一个显式 key，其余以 key（其次 api/name）补序号，避开全部显式 key。
   static List<Site> _withUniqueKeys(List<Site> sites) {
-    if (sites.every((site) => site.key.isNotEmpty)) return sites;
-    final used = {
+    final reserved = {
       for (final site in sites)
         if (site.key.isNotEmpty) site.key,
     };
+    if (reserved.length == sites.length) return sites;
+    final used = <String>{};
     String claim(Site site) {
       final api = site.api.trim();
       final name = site.name.trim();
-      final base = api.isNotEmpty ? api : (name.isNotEmpty ? name : 'site');
+      final base = site.key.isNotEmpty
+          ? site.key
+          : (api.isNotEmpty ? api : (name.isNotEmpty ? name : 'site'));
       var candidate = base;
-      for (var n = 2; !used.add(candidate); n++) {
+      for (var n = 2;
+          used.contains(candidate) || reserved.contains(candidate);
+          n++) {
         candidate = '${base}_$n';
       }
+      used.add(candidate);
       return candidate;
     }
 
     return [
       for (final site in sites)
-        site.key.isNotEmpty ? site : site.copyWith(key: claim(site)),
+        site.key.isNotEmpty && used.add(site.key)
+            ? site
+            : site.copyWith(key: claim(site)),
     ];
   }
 

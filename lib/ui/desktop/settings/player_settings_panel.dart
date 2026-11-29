@@ -1,0 +1,780 @@
+part of 'settings_page.dart';
+
+/// 播放器与解码设置：分别展示保存状态与播放器参数确认结果
+class PlayerSettingsPanel extends StatefulWidget {
+  final SettingsRepository settingsRepository;
+
+  final PlayerSettingsApplication? application;
+
+  /// §43 是否显示「弹幕」分组（null = 跟随 [danmakuServiceConfigured]）
+  final bool? danmakuAvailable;
+
+  /// 第三方播放器程序选择器；缺省使用系统 .exe 文件选择框。
+  final Future<String?> Function()? pickExternalPlayerExecutable;
+
+  const PlayerSettingsPanel({
+    super.key,
+    required this.settingsRepository,
+    this.application,
+    this.danmakuAvailable,
+    this.pickExternalPlayerExecutable,
+  });
+
+  static const List<double> rateOptions = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
+
+  @override
+  State<PlayerSettingsPanel> createState() => _PlayerSettingsPanelState();
+}
+
+class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
+  static const List<double> rateOptions = PlayerSettingsPanel.rateOptions;
+
+  SettingsRepository get settingsRepository => widget.settingsRepository;
+  late final Stream<PlayerSettings> _stream =
+      settingsRepository.playerSettingsStream;
+
+  /// 片头片尾偏好：本面板持有一条订阅（避免 StreamBuilder 在懒加载列表中重复监听同一流）
+  PlaySkipPreferences _playSkip = const PlaySkipPreferences();
+  bool _playSkipReadFailed = false;
+  StreamSubscription<PlaySkipPreferences>? _playSkipSubscription;
+
+  @override
+  void initState() {
+    super.initState();
+    _playSkip = settingsRepository.playSkipPreferences;
+    _playSkipReadFailed = settingsRepository.playSkipReadFailed;
+    _playSkipSubscription = settingsRepository.playSkipPreferencesStream.listen(
+      (next) {
+        if (!mounted) return;
+        setState(() {
+          _playSkip = next;
+          _playSkipReadFailed = settingsRepository.playSkipReadFailed;
+        });
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    unawaited(_playSkipSubscription?.cancel());
+    super.dispose();
+  }
+
+  void _update(PlayerSettings next) {
+    unawaited(_saveWithStatus(settingsRepository.updatePlayerSettings(next)));
+  }
+
+  /// 切换「片头片尾跳过」总开关（先落盘，失败走统一状态提示）。
+  Future<void> _setPlaySkipEnabled(bool enabled) {
+    final repository = settingsRepository;
+    return _saveWithStatus(
+      repository.updatePlaySkipPreferences(
+        repository.playSkipPreferences.copyWith(enabled: enabled),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<PlayerSettings>(
+      stream: _stream,
+      initialData: settingsRepository.playerSettings,
+      builder: (context, snapshot) {
+        final s = snapshot.data ?? settingsRepository.playerSettings;
+        final preloadOptionsEnabled =
+            s.autoPlayNextEpisode && s.preloadNextEpisode;
+        final danmakuSources = configuredDanmakuSources;
+        return _PanelScaffold(
+          title: '播放器与解码',
+          subtitle: '修改后自动保存；即时参数的播放器确认结果见下方，保存与应用相互独立',
+          actions: [
+            CurtainButton(
+              onPressed: s == PlayerSettings.defaults
+                  ? null
+                  : () => unawaited(
+                      _saveWithStatus(settingsRepository.resetPlayerSettings()),
+                    ),
+              icon: Icons.restart_alt_rounded,
+              label: '恢复默认',
+              variant: CurtainButtonVariant.secondary,
+            ),
+          ],
+          children: [
+            _PlayerApplicationStatus(application: widget.application),
+            SettingsGroup(
+              title: '解码',
+              children: [
+                SettingsRow(
+                  title: '解码方式',
+                  description: '自动模式优先硬解并在失败时回退软解；画面异常或黑屏时可改用「拷回模式」或软件解码',
+                  trailing: _OptionDropdown(
+                    key: const ValueKey('setting-hwdec'),
+                    options: PlayerSettings.hwdecOptions,
+                    value: s.hwdec,
+                    onChanged: (v) => _update(s.copyWith(hwdec: v)),
+                  ),
+                ),
+                SettingsRow(
+                  title: '网络缓冲时长',
+                  description: '预读的最大秒数；网络不稳定时适当调大',
+                  trailing: _SliderControl(
+                    key: const ValueKey('setting-cache'),
+                    value: s.cacheSecs.toDouble(),
+                    min: PlayerSettings.minCacheSecs.toDouble(),
+                    max: PlayerSettings.maxCacheSecs.toDouble(),
+                    divisions:
+                        (PlayerSettings.maxCacheSecs -
+                            PlayerSettings.minCacheSecs) ~/
+                        5,
+                    format: (v) => '${v.round()} 秒',
+                    onCommit: (v) => _update(s.copyWith(cacheSecs: v.round())),
+                  ),
+                ),
+              ],
+            ),
+            SettingsGroup(
+              title: '音频',
+              children: [
+                SettingsRow(
+                  title: '声道输出',
+                  description: '双声道混音适合耳机与普通音箱；5.1 / 7.1 需要对应的音响设备',
+                  trailing: _OptionDropdown(
+                    key: const ValueKey('setting-audio-channels'),
+                    options: PlayerSettings.audioChannelOptions,
+                    value: s.audioChannels,
+                    onChanged: (v) => _update(s.copyWith(audioChannels: v)),
+                  ),
+                ),
+                SettingsRow(
+                  title: '音画同步偏置',
+                  description: '正值让声音延后，负值让声音提前',
+                  trailing: _SliderControl(
+                    key: const ValueKey('setting-audio-delay'),
+                    value: s.audioDelayMs.toDouble(),
+                    min: PlayerSettings.minAudioDelayMs.toDouble(),
+                    max: PlayerSettings.maxAudioDelayMs.toDouble(),
+                    divisions:
+                        (PlayerSettings.maxAudioDelayMs -
+                            PlayerSettings.minAudioDelayMs) ~/
+                        100,
+                    format: (v) =>
+                        '${v >= 0 ? '+' : ''}${(v / 1000).toStringAsFixed(1)} 秒',
+                    onCommit: (v) =>
+                        _update(s.copyWith(audioDelayMs: v.round())),
+                  ),
+                ),
+                SettingsRow(
+                  title: '默认音量',
+                  description: '下次启动时的初始音量',
+                  trailing: _SliderControl(
+                    key: const ValueKey('setting-volume'),
+                    value: s.defaultVolume,
+                    min: 0,
+                    max: 100,
+                    divisions: 20,
+                    format: (v) => '${v.round()}%',
+                    onCommit: (v) =>
+                        _update(s.copyWith(defaultVolume: v.roundToDouble())),
+                  ),
+                ),
+                SettingsRow(
+                  title: '默认倍速',
+                  description: '每次起播时的播放倍速（直播固定 1x）',
+                  trailing: _OptionDropdown(
+                    key: const ValueKey('setting-rate'),
+                    options: [
+                      for (final r in rateOptions) PlayerOption('$r', '${r}x'),
+                    ],
+                    value:
+                        '${rateOptions.contains(s.defaultRate) ? s.defaultRate : 1.0}',
+                    onChanged: (v) =>
+                        _update(s.copyWith(defaultRate: double.parse(v))),
+                  ),
+                ),
+                SettingsRow(
+                  title: '长按倍速倍率',
+                  description:
+                      '播放页按住 ${s.shortcuts.primarySeekForward.label} 超过 0.4 秒临时加速，松开恢复原倍速；'
+                      '短按仍是快进 10 秒，直播不生效',
+                  trailing: _OptionDropdown(
+                    key: const ValueKey('setting-hold-rate'),
+                    options: [
+                      for (final r in PlayerSettings.holdRateOptions)
+                        PlayerOption(
+                          '$r',
+                          '${r.toInt()}x${r == PlayerSettings.defaultHoldRate ? '（默认）' : ''}',
+                        ),
+                    ],
+                    value: '${s.holdRate}',
+                    onChanged: (v) =>
+                        _update(s.copyWith(holdRate: double.parse(v))),
+                  ),
+                ),
+              ],
+            ),
+            SettingsGroup(
+              title: '播放页',
+              children: [
+                SettingsRow(
+                  title: '播放时隐藏标题栏',
+                  description:
+                      '开启后播放页顶到窗口上沿（无边框观感）；'
+                      '鼠标移到窗口顶部会临时滑出标题栏，可用于拖动 / 最小化 / 关闭',
+                  trailing: Switch(
+                    key: const ValueKey('setting-hide-window-title-bar'),
+                    value: s.hideWindowTitleBar,
+                    onChanged: (value) =>
+                        _update(s.copyWith(hideWindowTitleBar: value)),
+                  ),
+                ),
+                SettingsRow(
+                  title: '底部细进度条',
+                  description:
+                      '控制条收起后，在画面最下方显示一条细进度线；'
+                      '关闭后画面底部保持干净',
+                  trailing: Switch(
+                    key: const ValueKey('setting-show-mini-progress'),
+                    value: s.showMiniProgress,
+                    onChanged: (value) =>
+                        _update(s.copyWith(showMiniProgress: value)),
+                  ),
+                ),
+                SettingsRow(
+                  title: '显示片名标识',
+                  trailing: Switch(
+                    key: const ValueKey('setting-show-playback-title-logo'),
+                    value: s.showPlaybackTitleLogo,
+                    onChanged: (value) =>
+                        _update(s.copyWith(showPlaybackTitleLogo: value)),
+                  ),
+                ),
+                SettingsRow(
+                  title: '显示视频分辨率',
+                  description: '在播放器左上角显示实际视频宽高；默认关闭，播放中即时生效',
+                  trailing: Switch(
+                    key: const ValueKey('setting-show-resolution'),
+                    value: s.showResolution,
+                    onChanged: (value) =>
+                        _update(s.copyWith(showResolution: value)),
+                  ),
+                ),
+                SettingsRow(
+                  title: '播放时自动隐藏鼠标',
+                  description:
+                      '播放中鼠标静止 5 秒后隐藏光标，一动立即出现；'
+                      '关闭后光标始终可见',
+                  trailing: Switch(
+                    key: const ValueKey('setting-auto-hide-cursor'),
+                    value: s.autoHideCursor,
+                    onChanged: (value) =>
+                        _update(s.copyWith(autoHideCursor: value)),
+                  ),
+                ),
+                SettingsRow(
+                  title: '播放时补浏览器请求头',
+                  description:
+                      '站点没给 UA/Referer 时补浏览器默认值；'
+                      '有些源按 UA 拦截非浏览器请求（清单读一半就断）可开启。'
+                      '个别源若反而播不了，关掉即可回到原始请求头',
+                  trailing: Switch(
+                    key: const ValueKey('setting-browser-headers'),
+                    value: s.browserHeaders,
+                    onChanged: (value) =>
+                        _update(s.copyWith(browserHeaders: value)),
+                  ),
+                ),
+                SettingsRow(
+                  title: '直链自动识别播放方式',
+                  description:
+                      '播放直链时先只读清单（最多 4 秒）判定点播 / 直播：'
+                      '识别为点播就启用进度条并按点播参数播放。'
+                      '识别失败按直播播放；播放中可在直播页左上角「播放方式」改成「按点播 / 按直播」',
+                  trailing: Switch(
+                    key: const ValueKey('setting-auto-detect-direct-mode'),
+                    value: s.autoDetectLiveDirectMode,
+                    onChanged: (value) =>
+                        _update(s.copyWith(autoDetectLiveDirectMode: value)),
+                  ),
+                ),
+                MergeSemantics(
+                  child: SettingsRow(
+                    title: '自动播放下一集',
+                    description: '点播剧集',
+                    trailing: Switch(
+                      key: const ValueKey('setting-auto-play-next-episode'),
+                      value: s.autoPlayNextEpisode,
+                      onChanged: (value) =>
+                          _update(s.copyWith(autoPlayNextEpisode: value)),
+                    ),
+                  ),
+                ),
+                MergeSemantics(
+                  child: SettingsRow(
+                    title: '预加载下一集',
+                    description: s.autoPlayNextEpisode ? '' : '自动播放下一集已关闭',
+                    trailing: Switch(
+                      key: const ValueKey('setting-preload-next-episode'),
+                      value: s.preloadNextEpisode,
+                      onChanged: s.autoPlayNextEpisode
+                          ? (value) => _update(
+                              settingsRepository.playerSettings.copyWith(
+                                preloadNextEpisode: value,
+                              ),
+                            )
+                          : null,
+                    ),
+                  ),
+                ),
+                SettingsRow(
+                  title: '预加载触发进度',
+                  trailing: _SliderControl(
+                    key: const ValueKey('setting-next-episode-preload-progress'),
+                    semanticLabel: '预加载触发进度',
+                    value: s.nextEpisodePreloadProgressPercent.toDouble(),
+                    min: PlayerSettings.minNextEpisodePreloadProgressPercent
+                        .toDouble(),
+                    max: PlayerSettings.maxNextEpisodePreloadProgressPercent
+                        .toDouble(),
+                    divisions:
+                        PlayerSettings.maxNextEpisodePreloadProgressPercent -
+                        PlayerSettings.minNextEpisodePreloadProgressPercent,
+                    format: (v) => '${v.round()}%',
+                    onCommit: preloadOptionsEnabled
+                        ? (v) => _update(
+                            settingsRepository.playerSettings.copyWith(
+                              nextEpisodePreloadProgressPercent: v.round(),
+                            ),
+                          )
+                        : null,
+                  ),
+                ),
+                SettingsRow(
+                  title: '预加载缓冲上限',
+                  trailing: _SliderControl(
+                    key: const ValueKey('setting-next-episode-preload-buffer'),
+                    semanticLabel: '预加载缓冲上限',
+                    value: s.nextEpisodePreloadBufferMiB.toDouble(),
+                    min: PlayerSettings.minNextEpisodePreloadBufferMiB.toDouble(),
+                    max: PlayerSettings.maxNextEpisodePreloadBufferMiB.toDouble(),
+                    divisions:
+                        PlayerSettings.maxNextEpisodePreloadBufferMiB -
+                        PlayerSettings.minNextEpisodePreloadBufferMiB,
+                    format: (v) => '${v.round()} MiB',
+                    onCommit: preloadOptionsEnabled
+                        ? (v) => _update(
+                            settingsRepository.playerSettings.copyWith(
+                              nextEpisodePreloadBufferMiB: v.round(),
+                            ),
+                          )
+                        : null,
+                  ),
+                ),
+                SettingsRow(
+                  title: '自动换线路',
+                  description:
+                      '起播早期出错时自动尝试同一集的其他线路；'
+                      '关闭后只提示错误，可在播放器「选集 / 线路」抽屉里手动换',
+                  trailing: Switch(
+                    key: const ValueKey('setting-auto-line-switch'),
+                    value: s.autoLineSwitch,
+                    onChanged: (value) =>
+                        _update(s.copyWith(autoLineSwitch: value)),
+                  ),
+                ),
+                SettingsRow(
+                  title: '同站线路耗尽后自动换站',
+                  trailing: Switch(
+                    key: const ValueKey('setting-auto-cross-site-switch'),
+                    value: s.autoLineSwitch && s.autoCrossSiteSwitch,
+                    onChanged: s.autoLineSwitch
+                        ? (value) =>
+                              _update(s.copyWith(autoCrossSiteSwitch: value))
+                        : null,
+                  ),
+                ),
+              ],
+            ),
+            // §43 弹幕是可选功能：本次构建没配置弹幕服务时整组不出现
+            if (widget.danmakuAvailable ?? danmakuServiceConfigured) ...[
+              SettingsGroup(
+                title: '弹幕',
+                action: CurtainButton(
+                  key: const ValueKey('setting-danmaku-reset'),
+                  onPressed: s.danmaku == DanmakuSettings.defaults
+                      ? null
+                      : () => _update(
+                          s.copyWith(danmaku: DanmakuSettings.defaults),
+                        ),
+                  label: '恢复弹幕默认设置',
+                  variant: CurtainButtonVariant.text,
+                  size: CurtainButtonSize.small,
+                ),
+                children: [
+                  if (danmakuSources.length > 1)
+                    SettingsRow(
+                      title: '弹幕接口',
+                      description: '手动选择自动匹配与搜索使用的接口；与播放弹窗同步，切换后重新匹配当前集',
+                      trailing: SettingsSelect<DanmakuSource>(
+                        controlKey: const ValueKey('setting-danmaku-source'),
+                        label: '弹幕接口',
+                        width: 210,
+                        value: danmakuSources.contains(s.danmaku.source)
+                            ? s.danmaku.source
+                            : DanmakuSource.automatic,
+                        options: {
+                          DanmakuSource.automatic: DanmakuSource.automatic.label,
+                          for (final source in danmakuSources) source: source.label,
+                        },
+                        onChanged: (source) {
+                          final current = settingsRepository.playerSettings;
+                          _update(current.copyWith(
+                            danmaku: current.danmaku.copyWith(source: source),
+                          ));
+                        },
+                      ),
+                    ),
+                  SettingsRow(
+                    title: '播放时显示弹幕',
+                    description:
+                        '点播起播时自动匹配并显示弹幕（直播不显示）；'
+                        '播放中可用控制条「弹幕」按钮或 D 键临时开关，不影响这里的默认值',
+                    trailing: Switch(
+                      key: const ValueKey('setting-danmaku-enabled'),
+                      value: s.danmakuEnabled,
+                      onChanged: (value) =>
+                          _update(s.copyWith(danmakuEnabled: value)),
+                    ),
+                  ),
+                  _DanmakuSettingsRows(
+                    value: s.danmaku,
+                    onChanged: (d) => _update(s.copyWith(danmaku: d)),
+                  ),
+                ],
+              ),
+            ],
+            SettingsGroup(
+              title: '第三方播放器',
+              note: const Text(
+                '在播放页打开第三方播放器，启动成功后暂停内置播放器。'
+                '外部播放进度不会回传；使用本地代理地址时，请保持本应用运行。',
+              ),
+              children: [
+                _ExternalPlayerSettingsCard(
+                  value: s.externalPlayer,
+                  pickExecutable: widget.pickExternalPlayerExecutable,
+                  onChanged: (value) => _update(
+                    settingsRepository.playerSettings.copyWith(
+                      externalPlayer: value,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            SettingsGroup(
+              title: '片头片尾',
+              children: [
+                SettingsRow(
+                  title: '片头片尾跳过',
+                  description: _playSkipReadFailed
+                      ? '片头片尾偏好读取失败，修复文件后可重新读取'
+                      : s.autoPlayNextEpisode
+                      ? '开启后：起播跳过片头，到达片尾点自动进入下一集（按影片记忆、跨集共享；播放器内可设置时间点）'
+                      : '自动播放下一集已关闭，仅跳过片头',
+                  descriptionColor: _playSkipReadFailed
+                      ? context.palette.warning
+                      : null,
+                  trailing: Switch(
+                    key: const ValueKey('setting-play-skip'),
+                    value: _playSkip.enabled,
+                    onChanged: _playSkipReadFailed
+                        ? null
+                        : (value) => unawaited(_setPlaySkipEnabled(value)),
+                  ),
+                  footer: _playSkipReadFailed
+                      ? Align(
+                          alignment: Alignment.centerLeft,
+                          child: TextButton(
+                            onPressed: () => unawaited(
+                              _saveWithStatus(
+                                settingsRepository.reloadPlaySkipPreferences(),
+                              ),
+                            ),
+                            child: const Text('重新读取片头片尾偏好'),
+                          ),
+                        )
+                      : null,
+                ),
+              ],
+            ),
+            SettingsGroup(
+              title: '画面',
+              children: [
+                SettingsRow(
+                  title: '画面缩放',
+                  description: '画面在窗口中的适配方式，播放中即时生效；「填充」会拉伸、「裁剪」会裁边，均不改变片源',
+                  trailing: _OptionDropdown(
+                    key: const ValueKey('setting-scale'),
+                    options: PlayerSettings.scaleOptions,
+                    value: s.scale,
+                    onChanged: (v) => _update(s.copyWith(scale: v)),
+                  ),
+                ),
+                SettingsRow(
+                  title: 'HDR 色调映射',
+                  description: 'HDR 片源在 SDR 显示器上的映射算法',
+                  trailing: _OptionDropdown(
+                    key: const ValueKey('setting-tone-mapping'),
+                    options: PlayerSettings.toneMappingOptions,
+                    value: s.toneMapping,
+                    onChanged: (v) => _update(s.copyWith(toneMapping: v)),
+                  ),
+                ),
+                for (final item in [
+                  ('亮度', s.brightness, (int v) => s.copyWith(brightness: v)),
+                  ('对比度', s.contrast, (int v) => s.copyWith(contrast: v)),
+                  ('饱和度', s.saturation, (int v) => s.copyWith(saturation: v)),
+                  ('伽马', s.gamma, (int v) => s.copyWith(gamma: v)),
+                ]) ...[
+                  SettingsRow(
+                    title: item.$1,
+                    description: '色彩补偿，0 为原始画面',
+                    trailing: _SliderControl(
+                      key: ValueKey('setting-picture-${item.$1}'),
+                      value: item.$2.toDouble(),
+                      min: PlayerSettings.minPicture.toDouble(),
+                      max: PlayerSettings.maxPicture.toDouble(),
+                      divisions: 40,
+                      format: (v) => '${v >= 0 ? '+' : ''}${v.round()}',
+                      onCommit: (v) => _update(item.$3(v.round())),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _OptionDropdown extends StatelessWidget {
+  final List<PlayerOption> options;
+  final String value;
+  final ValueChanged<String>? onChanged;
+
+  const _OptionDropdown({
+    super.key,
+    required this.options,
+    required this.value,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final selected = options.any((o) => o.value == value)
+        ? value
+        : options.first.value;
+    return SettingsSelect<String>(
+      value: selected,
+      options: {for (final option in options) option.value: option.label},
+      onChanged: onChanged == null
+          ? null
+          : (next) {
+              if (next != selected) onChanged!(next);
+            },
+    );
+  }
+}
+
+/// 拖动过程中只更新本地显示，松手后才提交（避免拖动期间高频写盘与频繁设置 mpv 属性）
+class _SliderControl extends StatefulWidget {
+  final double value;
+  final double min;
+  final double max;
+  final int divisions;
+  final String Function(double) format;
+  final ValueChanged<double>? onCommit;
+  final String? semanticLabel;
+
+  const _SliderControl({
+    super.key,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.divisions,
+    required this.format,
+    required this.onCommit,
+    this.semanticLabel,
+  });
+
+  @override
+  State<_SliderControl> createState() => _SliderControlState();
+}
+
+class _SliderControlState extends State<_SliderControl> {
+  /// 拖动中 / 已提交但外部值尚未更新时显示的本地值
+  double? _dragValue;
+
+  @override
+  void didUpdateWidget(covariant _SliderControl oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.value != widget.value || widget.onCommit == null) {
+      _dragValue = null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final value = (_dragValue ?? widget.value)
+        .clamp(widget.min, widget.max)
+        .toDouble();
+    final onCommit = widget.onCommit;
+    final slider = Slider(
+      value: value,
+      min: widget.min,
+      max: widget.max,
+      divisions: widget.divisions,
+      semanticFormatterCallback: widget.format,
+      onChanged: onCommit == null ? null : (v) => setState(() => _dragValue = v),
+      onChangeEnd: onCommit == null
+          ? null
+          : (v) {
+              if (v == widget.value) {
+                setState(() => _dragValue = null);
+              } else {
+                onCommit(v);
+              }
+            },
+    );
+    return SizedBox(
+      width: _kSliderWidth,
+      child: Row(
+        children: [
+          Expanded(
+            // 滚出视口时，滑块及其浮层必须一起移出语义树。
+            child: Overlay.wrap(
+              alwaysSizeToContent: true,
+              clipBehavior: Clip.none,
+              child: SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                  activeTrackColor: context.palette.ink,
+                  inactiveTrackColor: context.palette.ctl,
+                  thumbColor: context.palette.t1,
+                  overlayShape: SliderComponentShape.noOverlay,
+                  tickMarkShape: SliderTickMarkShape.noTickMark,
+                  trackHeight: 3,
+                ),
+                child: widget.semanticLabel == null
+                    ? slider
+                    : MergeSemantics(
+                        child: Semantics(
+                          label: widget.semanticLabel,
+                          child: slider,
+                        ),
+                      ),
+              ),
+            ),
+          ),
+          SizedBox(
+            width:
+                64 *
+                (MediaQuery.textScalerOf(context).scale(AppType.label) /
+                        AppType.label)
+                    .clamp(1, 2),
+            child: Text(
+              widget.format(value),
+              textAlign: TextAlign.right,
+              style: TextStyle(
+                fontSize: AppType.label,
+                color: context.palette.t2,
+                fontFeatures: AppType.numbers,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PlayerApplicationStatus extends StatelessWidget {
+  final PlayerSettingsApplication? application;
+  const _PlayerApplicationStatus({this.application});
+
+  @override
+  Widget build(BuildContext context) {
+    final app = application;
+    if (app == null) {
+      return const SettingsInfo(
+        icon: Icons.info_outline_rounded,
+        child: Text('尚未连接播放器，不能确认参数应用状态。'),
+      );
+    }
+    return StreamBuilder<SettingsApplicationState>(
+      stream: app.states,
+      initialData: app.state,
+      builder: (context, snapshot) {
+        final state = snapshot.data ?? app.state;
+        final message = switch (state.phase) {
+          SettingsApplicationPhase.waiting => '等待播放器初始化，参数尚未确认。',
+          SettingsApplicationPhase.applying => '正在应用并确认播放器参数…',
+          SettingsApplicationPhase.confirmed => '播放器已回读确认即时参数。',
+          SettingsApplicationPhase.failed => '部分播放器参数未确认，请查看失败项。',
+          SettingsApplicationPhase.closed => '播放器已关闭，参数不再应用。',
+        };
+        final failed = state.failures.isNotEmpty;
+        return SettingsInfo(
+          icon: failed
+              ? Icons.warning_amber_rounded
+              : Icons.info_outline_rounded,
+          color: failed ? context.palette.warning : null,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                message,
+                style: TextStyle(
+                  fontSize: AppType.label,
+                  fontWeight: FontWeight.w600,
+                  color: failed ? context.palette.warning : context.palette.t1,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                '参数确认不代表正在使用硬解；实际解码与画面效果需播放验证。默认音量仅在初始化时应用，默认倍速每次起播应用。',
+                style: TextStyle(
+                  fontSize: AppType.body,
+                  color: context.palette.textSub,
+                ),
+              ),
+              if (state.defaultsPending)
+                Text(
+                  '默认音量已修改，下次初始化播放器时应用，不改变当前播放。',
+                  style: TextStyle(
+                    fontSize: AppType.body,
+                    color: context.palette.textSub,
+                  ),
+                ),
+              for (final failure in state.failures.entries)
+                Text(
+                  '${failure.key}：${failure.value}',
+                  style: TextStyle(
+                    fontSize: AppType.body,
+                    color: context.palette.warning,
+                  ),
+                ),
+              if (state.failures.isNotEmpty)
+                TextButton(
+                  onPressed: state.canRetry
+                      ? () => unawaited(app.retry())
+                      : null,
+                  child: const Text('重试应用'),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}

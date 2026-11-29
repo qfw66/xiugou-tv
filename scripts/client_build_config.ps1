@@ -1,6 +1,13 @@
 function Get-PackageClientConfig([string]$Path) {
     $keys = @('XIUGOU_TMDB_API_KEY', 'XIUGOU_DANMAKU_URL', 'XIUGOU_DANMAKU_TOKEN', 'XIUGOU_SEGMENTS_URL', 'XIUGOU_SEGMENTS_TOKEN')
-    $optionalKeys = @('XIUGOU_DANMAKU_SECONDARY_URL')
+    $optionalKeys = @(
+        'XIUGOU_TMDB_PUBLIC_API_KEY_ONE',
+        'XIUGOU_TMDB_PUBLIC_API_KEY_TWO',
+        'XIUGOU_DANMAKU_SECONDARY_URL',
+        'XIUGOU_DANMAKU_BACKUP_TWO_URL',
+        'XIUGOU_DANMAKU_BACKUP_THREE_URL',
+        'XIUGOU_DANMAKU_BACKUP_FOUR_URL'
+    )
     if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { throw 'Missing client build configuration file.' }
     $values = @{}
     foreach ($line in [IO.File]::ReadAllLines($Path)) {
@@ -18,6 +25,11 @@ function Get-PackageClientConfig([string]$Path) {
     if ($values.XIUGOU_TMDB_API_KEY -notmatch '^[0-9a-f]{32}$') { throw 'Invalid client configuration: XIUGOU_TMDB_API_KEY' }
     foreach ($key in $optionalKeys) {
         if ([string]::IsNullOrWhiteSpace($values[$key])) { $values.Remove($key) }
+    }
+    foreach ($key in @('XIUGOU_TMDB_PUBLIC_API_KEY_ONE', 'XIUGOU_TMDB_PUBLIC_API_KEY_TWO')) {
+        if ($values.ContainsKey($key) -and $values[$key] -notmatch '^[0-9a-f]{32}$') {
+            throw "Invalid client configuration: $key"
+        }
     }
     return $values
 }

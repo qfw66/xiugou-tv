@@ -2,13 +2,30 @@ package android.content;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Minimal android.content.ContentValues stub for standard JVM environment.
  */
 public class ContentValues {
 
-    private final Map<String, Object> values = new HashMap<>();
+    private final HashMap<String, Object> values;
+
+    public ContentValues() {
+        values = new HashMap<>();
+    }
+
+    public ContentValues(int size) {
+        values = new HashMap<>(size);
+    }
+
+    public ContentValues(ContentValues from) {
+        values = new HashMap<>(from.values);
+    }
+
+    public Set<Map.Entry<String, Object>> valueSet() {
+        return values.entrySet();
+    }
 
     public void put(String key, String value) {
         values.put(key, value);

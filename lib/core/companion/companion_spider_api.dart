@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show debugPrint;
 import '../api/models/vod_models.dart';
+import '../api/playback_resolution.dart';
 import '../api/search_cancel_token.dart';
 import '../config/models/vod_config.dart';
 import '../net/http_client_factory.dart';
@@ -39,13 +40,17 @@ class CompanionSpiderApi {
     Dio? dio,
   })  : processManager = processManager ?? CompanionProcessManager(),
         _dio = dio ??
-            HttpClientFactory.createDio(BaseOptions(
+            HttpClientFactory.createDirectDio(BaseOptions(
               connectTimeout: const Duration(seconds: 15),
               receiveTimeout: const Duration(seconds: 20),
             ));
 
   /// 导入猫源校验入口，返回可持久化的站点描述（不含临时Node端口）。
   Future<String> importCatSource(String url, String md5) async {
+    final uri = Uri.tryParse(url);
+    if (uri == null || !(uri.isScheme('http') || uri.isScheme('https'))) {
+      throw const FormatException('猫源仅接受 HTTP(S) 校验入口；本地包未获运行授权');
+    }
     if (!await processManager.start()) {
       throw StateError('猫源运行服务启动失败：${processManager.lastError}');
     }
@@ -298,16 +303,18 @@ class CompanionSpiderApi {
 
   /// 获取 Spider 播放结果；不将空响应或影片标识伪装成媒体地址。
   Future<SpiderPlayResult> fetchPlayResult(Site site,
-      {required String flag, required String id}) async {
+      {required String flag, required String id, PlaybackResolveRequest? request}) async {
     final raw = await _callSpiderWithRetry(
       site: site,
       method: 'playerContent',
       params: {'flag': flag, 'id': id},
+      request: request,
     );
+    request?.check();
     if (raw.trim().isEmpty) {
       debugPrint(
           '--> [播放地址为空] ${describeEmptyPlayResult(site.key, flag, id, raw)}');
-      throw const FormatException('Spider 未返回播放地址');
+      throw const PlaybackAddressMissing('Spider 未返回播放地址');
     }
     dynamic decoded;
     try {
@@ -329,7 +336,7 @@ class CompanionSpiderApi {
         throw SpiderCallException(hint,
             stage: 'player', siteKey: site.key, method: 'playerContent');
       }
-      throw const FormatException('Spider 未返回播放地址');
+      throw const PlaybackAddressMissing('Spider 未返回播放地址');
     }
     return SpiderPlayResult.fromJson(
       decoded,
@@ -390,13 +397,19 @@ class CompanionSpiderApi {
     required Site site,
     required String method,
     required Map<String, String> params,
+    PlaybackResolveRequest? request,
   }) async {
     for (var attempt = 0; attempt < 2; attempt++) {
+      request?.check();
       try {
-        final raw =
-            await _callSpider(site: site, method: method, params: params);
+        final raw = await _callSpider(
+            site: site, method: method, params: params,
+            cancelToken: request?.cancelToken, playbackRequest: request);
+        request?.check();
         if (raw.trim().isNotEmpty || attempt == 1) return raw;
+        if (request?.background == true) return raw;
       } on SpiderCallException catch (error) {
+        if (request?.background == true) rethrow;
         // Only transient service faults are worth a second attempt; timeouts and payload/upstream
         // failures would just double the user's wait. transport / service 已经在
         // `_callSpider` 里走过「健康探测 + 重启一次 + 重放一次」，这里不再重来，
@@ -423,21 +436,29 @@ class CompanionSpiderApi {
     SearchCancelToken? cancelToken,
     Duration? receiveTimeout,
     Duration? serverTimeout,
+    PlaybackResolveRequest? playbackRequest,
   }) async {
     if (cancelToken?.isCancelled ?? false) return '';
     CompanionRecoveryOutcome? recovery;
     while (true) {
+      playbackRequest?.check();
+      final remaining = playbackRequest?.remaining;
       try {
         return await _callSpiderOnce(
           site: site,
           method: method,
           params: params,
           cancelToken: cancelToken,
-          receiveTimeout: receiveTimeout,
-          serverTimeout: serverTimeout,
+          receiveTimeout: remaining ?? receiveTimeout,
+          serverTimeout: remaining == null
+              ? serverTimeout
+              : Duration(milliseconds: remaining.inMilliseconds
+                  .clamp(1, rpcServerTimeout.inMilliseconds)),
+          interactive: playbackRequest?.background != true,
         );
       } on SpiderCallException catch (error) {
         if (cancelToken?.isCancelled ?? false) return '';
+        if (playbackRequest?.background == true) rethrow;
         if (!_isRecoverableStage(error.stage)) rethrow;
         _logCompanion(
             '[rpc] ${error.stage} 失败：$method@${site.key} ${error.message}');
@@ -490,6 +511,7 @@ class CompanionSpiderApi {
     SearchCancelToken? cancelToken,
     Duration? receiveTimeout,
     Duration? serverTimeout,
+    bool interactive = true,
   }) async {
     if (cancelToken?.isCancelled ?? false) return '';
     if (!processManager.isRunning) {
@@ -504,9 +526,7 @@ class CompanionSpiderApi {
     // 线程仍卡在 jar 里 OkHttp 的同步请求上，继续占着 callPool 的槽（上限 64，
     // 满了直接 503）。所以必须用同一个 rpcId 让 companion 把那次请求真正 cancel()。
     final rpcId = '$method@${site.key}#${++_rpcSeq}';
-    var finished = false;
-    cancelToken?.onCancel(() {
-      if (finished) return;
+    final removeCancellation = cancelToken?.onCancel(() {
       dioCancelToken.cancel('请求已取消');
       unawaited(_cancelRemote(rpcId));
     });
@@ -540,7 +560,7 @@ class CompanionSpiderApi {
       if (res.statusCode != 200 || data['code'] != 0) {
         final stage = data['stage']?.toString() ??
             (res.statusCode == 504 ? 'timeout' : null);
-        if (stage == 'browser' && res.statusCode == 428) {
+        if (interactive && stage == 'browser' && res.statusCode == 428) {
           browserVerification.record(
               site, method, data['browserChallenge'], verificationGeneration);
         }
@@ -555,6 +575,8 @@ class CompanionSpiderApi {
           'class' =>
             '站点插件加载失败，请重试或更换站源',
           'timeout' => '站源请求超时，请稍后重试',
+          'runtime_unsupported' =>
+            data['detail']?.toString() ?? '此站点插件不支持当前平台',
           'empty' ||
           'upstream' ||
           'interaction' =>
@@ -597,7 +619,7 @@ class CompanionSpiderApi {
           method: method,
           rpcId: rpcId);
     } finally {
-      finished = true;
+      removeCancellation?.call();
     }
   }
 
@@ -890,7 +912,8 @@ class SpiderPlayResult {
     final qualities = selection.qualities;
     if (qualities.isEmpty) {
       final hint = playResultHint(decoded);
-      throw FormatException('$sourceLabel 未返回播放地址${hint == null ? '' : '：$hint'}');
+      if (hint == null) throw PlaybackAddressMissing('$sourceLabel 未返回播放地址');
+      throw FormatException('$sourceLabel 未返回播放地址：$hint');
     }
     final parse = int.tryParse('${decoded['parse'] ?? 0}');
     final jx = int.tryParse('${decoded['jx'] ?? 0}');

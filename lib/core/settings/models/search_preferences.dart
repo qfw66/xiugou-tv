@@ -7,7 +7,7 @@ import 'package:flutter/foundation.dart' show setEquals;
 /// 未知取值归一化为默认（海报模式 / 聚合开）。
 ///
 /// 同文件还存分类页的浏览偏好 `filterBarExpanded`（v1.0.5 新增，仍为 version 1：
-/// 旧文件缺该字段按默认收起读取，旧版本读到新文件会忽略多出的字段）。
+/// 旧文件缺该字段按默认展开读取，显式保存的收起偏好不变）。
 class SearchPreferences {
   static const int formatVersion = 1;
 
@@ -17,7 +17,7 @@ class SearchPreferences {
   /// 聚合搜索开关；默认开启（与现状一致）
   final bool aggregate;
 
-  /// 分类页筛选条进入时是否默认展开；默认收起（筛选行多时会挤占海报区）。
+  /// 分类页筛选条进入时是否默认展开。
   /// 页面上的展开 / 收起只在本次运行内有效，不改这里。
   final bool filterBarExpanded;
 
@@ -26,7 +26,7 @@ class SearchPreferences {
   const SearchPreferences({
     this.display = SearchDisplay.poster,
     this.aggregate = true,
-    this.filterBarExpanded = false,
+    this.filterBarExpanded = true,
   }) : _sitesByConfig = const {};
 
   const SearchPreferences._(
@@ -97,7 +97,7 @@ class SearchPreferences {
     return SearchPreferences._(
       SearchDisplay.tryParse(rawDisplay) ?? SearchDisplay.poster,
       rawAggregate as bool? ?? true,
-      rawFilterBar as bool? ?? false,
+      rawFilterBar as bool? ?? true,
       scopes,
     );
   }

@@ -1,8 +1,9 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/config/config_credentials.dart';
-import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
+import '../components/curtain_button.dart';
+import 'app_dialog.dart';
 
 /// 配置源要求认证时出现的账号密码弹窗。
 ///
@@ -36,14 +37,15 @@ class ConfigAuthDialog extends StatefulWidget {
 class _ConfigAuthDialogState extends State<ConfigAuthDialog> {
   late final TextEditingController _username;
   late final TextEditingController _password;
-  String? _error;
+  String? _usernameError;
 
   @override
   void initState() {
     super.initState();
     final username = widget.initialUsername?.trim();
-    _username =
-        TextEditingController(text: (username == null || username.isEmpty) ? 'guest' : username);
+    _username = TextEditingController(
+      text: (username == null || username.isEmpty) ? 'guest' : username,
+    );
     _password = TextEditingController(text: widget.initialPassword ?? '');
   }
 
@@ -57,99 +59,66 @@ class _ConfigAuthDialogState extends State<ConfigAuthDialog> {
   void _submit() {
     final username = _username.text.trim();
     if (username.isEmpty) {
-      setState(() => _error = '请输入用户名');
+      setState(() => _usernameError = '请输入用户名');
       return;
     }
-    Navigator.of(context).pop(ConfigCredentials(
-      host: widget.host,
-      username: username,
-      password: _password.text,
-    ));
+    Navigator.of(context).pop(
+      ConfigCredentials(
+        host: widget.host,
+        username: username,
+        password: _password.text,
+      ),
+    );
   }
-
-  InputDecoration _decoration(String hint) => InputDecoration(
-        hintText: hint,
-        hintStyle: TextStyle(color: context.palette.textDim),
-        filled: true,
-        fillColor: context.palette.raised,
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(AppRadii.sm),
-          borderSide: BorderSide(color: context.palette.borderStrong),
-        ),
-        contentPadding:
-            const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      );
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      backgroundColor: context.palette.raised,
-      shape:
-          RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadii.lg)),
-      title: Text(
-        widget.rejected ? '账号或密码错误' : '需要账号密码',
-        style: TextStyle(
-            fontSize: AppType.heading,
-            color: context.palette.textTitle,
-            fontWeight: FontWeight.bold),
-      ),
-      content: SizedBox(
-        width: 420,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              '${widget.host} 返回 401，需要 HTTP 认证。'
-              '小雅可用的用户名是 dav 或 guest，密码见 guestpass.txt（默认 guest_Api789）。',
-              style: TextStyle(
-                  fontSize: AppType.label,
-                  height: 1.4,
-                  color: context.palette.textBody),
+    return CurtainDialog(
+      title: widget.rejected ? '账号或密码错误' : '需要账号密码',
+      onClose: () => Navigator.of(context).maybePop(),
+      body: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            '${widget.host} 返回 401，需要 HTTP 认证。'
+            '小雅可用的用户名是 dav 或 guest，密码见 guestpass.txt（默认 guest_Api789）。',
+          ),
+          const SizedBox(height: AppSpacing.lg),
+          TextField(
+            controller: _username,
+            autofocus: true,
+            decoration: InputDecoration(
+              labelText: '用户名',
+              floatingLabelBehavior: FloatingLabelBehavior.always,
+              errorText: _usernameError,
             ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _username,
-              autofocus: true,
-              style: TextStyle(
-                  fontSize: AppType.label, color: context.palette.textMain),
-              decoration: _decoration('用户名'),
-              onSubmitted: (_) => _submit(),
+            onChanged: (text) {
+              if (_usernameError != null && text.trim().isNotEmpty) {
+                setState(() => _usernameError = null);
+              }
+            },
+            onSubmitted: (_) => _submit(),
+          ),
+          const SizedBox(height: AppSpacing.lg),
+          TextField(
+            controller: _password,
+            obscureText: true,
+            decoration: const InputDecoration(
+              labelText: '密码',
+              floatingLabelBehavior: FloatingLabelBehavior.always,
             ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _password,
-              obscureText: true,
-              style: TextStyle(
-                  fontSize: AppType.label, color: context.palette.textMain),
-              decoration: _decoration('密码'),
-              onSubmitted: (_) => _submit(),
-            ),
-            if (_error != null) ...[
-              const SizedBox(height: 10),
-              Text(_error!,
-                  style: TextStyle(
-                      fontSize: AppType.body, color: context.palette.danger)),
-            ],
-          ],
-        ),
+            onSubmitted: (_) => _submit(),
+          ),
+        ],
       ),
       actions: [
-        TextButton(
+        CurtainButton(
+          label: '取消',
+          variant: CurtainButtonVariant.secondary,
           onPressed: () => Navigator.of(context).pop(),
-          child: Text('取消', style: TextStyle(color: context.palette.textSub)),
         ),
-        ElevatedButton(
-          style: ElevatedButton.styleFrom(
-            backgroundColor: context.palette.accent,
-            foregroundColor: Theme.of(context).colorScheme.onPrimary,
-            shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(AppRadii.sm)),
-          ),
-          onPressed: _submit,
-          child: const Text('连接',
-              style: TextStyle(fontWeight: FontWeight.bold)),
-        ),
+        CurtainButton(label: '连接', onPressed: _submit),
       ],
     );
   }

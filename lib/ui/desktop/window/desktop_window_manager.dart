@@ -45,6 +45,8 @@ class DesktopWindowManager with WindowListener {
   bool _pipRestoreFullScreen = false;
   bool _pipRestoreAlwaysOnTop = false;
   bool _pipBusy = false;
+  bool _fullScreenBusy = false;
+  Future<void>? _fullScreenTransition;
   Future<void>? _closing;
   Timer? _debounceSaveTimer;
   StreamSubscription<DesktopWindowConfig>? _configSubscription;
@@ -171,17 +173,35 @@ class DesktopWindowManager with WindowListener {
     }
   }
 
-  /// 切换全屏播放状态
-  Future<void> toggleFullScreen() async {
-    await _setFullScreen(!isFullScreenNotifier.value);
-    _schedulePersistWindowGeometry();
+  Future<void> toggleFullScreen() {
+    if (_fullScreenBusy || _pipBusy || isPipNotifier.value) return Future.value();
+    return _changeFullScreen(!isFullScreenNotifier.value);
+  }
+
+  Future<bool> restoreForNavigation() async {
+    final transition = _fullScreenTransition;
+    if (transition != null) await transition;
+    if (_pipBusy) return false;
+    if (isPipNotifier.value) await exitPip();
+    if (isFullScreenNotifier.value) await _changeFullScreen(false);
+    return !isFullScreenNotifier.value && !isPipNotifier.value;
+  }
+
+  Future<void> _changeFullScreen(bool value) {
+    _fullScreenBusy = true;
+    _debounceSaveTimer?.cancel();
+    return _fullScreenTransition = _setFullScreen(value).whenComplete(() {
+      _fullScreenTransition = null;
+      _fullScreenBusy = false;
+      _schedulePersistWindowGeometry();
+    });
   }
 
   /// 原生侧回传实际生效的状态（取不到显示器信息时保持原状）。
   Future<void> _setFullScreen(bool value) async {
     final applied = await fullScreenChannel
         .invokeMethod<bool>('setFullScreen', {'isFullScreen': value});
-    isFullScreenNotifier.value = applied ?? value;
+    if (applied != null) isFullScreenNotifier.value = applied;
   }
 
   /// 切换置顶状态
@@ -197,13 +217,14 @@ class DesktopWindowManager with WindowListener {
   /// 标题栏（无边框）。小窗保持可缩放：可拖四边 / 四角自由拉伸，退出时仍按
   /// 进入前快照全量还原。PiP 期间窗口几何不写入配置（见 [_flushPersistWindowGeometry]）。
   Future<void> enterPip() async {
-    if (_pipBusy || isPipNotifier.value) return;
+    if (_pipBusy || _fullScreenBusy || isPipNotifier.value) return;
     _pipBusy = true;
     _debounceSaveTimer?.cancel();
     try {
       _pipRestoreFullScreen = isFullScreenNotifier.value;
       if (_pipRestoreFullScreen) {
         await _setFullScreen(false);
+        if (isFullScreenNotifier.value) return;
       }
       _pipRestoreMaximized = await windowManager.isMaximized();
       if (_pipRestoreMaximized) {
@@ -266,15 +287,20 @@ class DesktopWindowManager with WindowListener {
         await _setFullScreen(true);
       }
       isPipNotifier.value = false;
-      _schedulePersistWindowGeometry();
     } finally {
       _pipBusy = false;
     }
+    _schedulePersistWindowGeometry();
   }
+
+  bool get _ordinaryWindowCommandsBlocked =>
+      _fullScreenBusy || _pipBusy || isFullScreenNotifier.value;
 
   /// 切换窗口最大化 / 还原
   Future<void> toggleMaximize() async {
+    if (_ordinaryWindowCommandsBlocked || isPipNotifier.value) return;
     final isMax = await windowManager.isMaximized();
+    if (_ordinaryWindowCommandsBlocked || isPipNotifier.value) return;
     if (isMax) {
       await windowManager.unmaximize();
       isMaximizedNotifier.value = false;
@@ -293,6 +319,7 @@ class DesktopWindowManager with WindowListener {
 
   /// 开始拖拽移动窗口
   Future<void> startDragging() async {
+    if (_ordinaryWindowCommandsBlocked) return;
     await windowManager.startDragging();
   }
 
@@ -371,7 +398,12 @@ class DesktopWindowManager with WindowListener {
   /// 防抖保存窗口几何参数至持久化配置，避免高频拖拽导致频繁磁盘 I/O
   void _schedulePersistWindowGeometry() {
     // PiP 期间的小窗移动 / 缩放不入队落盘（关闭时由 _flush 用快照兜底）。
-    if (_closing != null || isPipNotifier.value) return;
+    if (_closing != null ||
+        _fullScreenBusy ||
+        _pipBusy ||
+        isPipNotifier.value) {
+      return;
+    }
     _debounceSaveTimer?.cancel();
     _debounceSaveTimer = Timer(_debounceDuration, () {
       _flushPersistWindowGeometry();

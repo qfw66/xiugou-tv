@@ -1,17 +1,32 @@
 package com.github.catvod;
 
+import com.fongmi.companion.GuardProxyServer;
+
 /**
- * FongMi 系宿主壳里的 {@code com.github.catvod.Proxy}：{@code getHostPort()} 是壳内本地消息服务的
- * {@code host:port}，载荷的 {@code Util.notify} 往它 POST 提示文字。
- *
- * <p>桌面版没有这个消息服务，返回空串：载荷自己的实现在地址为空时直接跳过发送
- * （提示内容仍会经 SpiderDebug 进调试日志）。不要返回 companion 的 RPC 端口——那不是同一个协议。
+ * FongMi 宿主的本地代理接口。播放端口只归属于当前调用载荷的 ClassLoader。
+ * {@code getHostPort()} 属于独立的消息协议，桌面端不提供该服务，不能返回 RPC 或媒体端口。
  */
 public final class Proxy {
+    private static final StackWalker CALLER = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
+
     private Proxy() {
     }
 
     public static String getHostPort() {
         return "";
+    }
+
+    public static int getPort() {
+        return playbackPort(CALLER.getCallerClass().getClassLoader());
+    }
+
+    public static String getUrl(boolean allowLoopback) {
+        if (!allowLoopback) return "";
+        int port = playbackPort(CALLER.getCallerClass().getClassLoader());
+        return port > 0 ? "http://127.0.0.1:" + port + "/proxy" : "";
+    }
+
+    private static int playbackPort(ClassLoader loader) {
+        return loader == null ? 0 : Math.max(0, GuardProxyServer.portOf(loader));
     }
 }

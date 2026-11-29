@@ -7,7 +7,7 @@ import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
 import '../catalog/poster_image.dart';
 import 'playback_source_nav.dart';
-import 'player_source_switch_actions.dart';
+import 'playback_error_panel.dart';
 
 /// 播放页的「起播准备」覆盖层：解析播放地址期间盖在播放器上。
 ///
@@ -88,7 +88,8 @@ class _PlaybackPreparingOverlayState extends State<PlaybackPreparingOverlay> {
   Widget build(BuildContext context) {
     final palette = context.palette;
     final intent = widget.intent;
-    final reduceMotion = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    final reduceMotion =
+        MediaQuery.maybeOf(context)?.disableAnimations ?? false;
 
     return Positioned(
       top: widget.topInset,
@@ -98,9 +99,7 @@ class _PlaybackPreparingOverlayState extends State<PlaybackPreparingOverlay> {
       child: Semantics(
         container: true,
         liveRegion: true,
-        label: intent.isFailed
-            ? '播放准备失败：${intent.error ?? ''}'
-            : '正在准备播放：${intent.title}',
+        label: intent.isFailed ? '播放准备失败' : '正在准备播放：${intent.title}',
         child: ColoredBox(
           color: palette.background.withValues(alpha: 0.94),
           child: Center(
@@ -124,7 +123,8 @@ class _PlaybackPreparingOverlayState extends State<PlaybackPreparingOverlay> {
                         color: palette.textTitle,
                       ),
                     ),
-                    if (intent.subtitle != null && intent.subtitle!.isNotEmpty) ...[
+                    if (intent.subtitle != null &&
+                        intent.subtitle!.isNotEmpty) ...[
                       const SizedBox(height: AppSpacing.xs),
                       Text(
                         intent.subtitle!,
@@ -139,7 +139,14 @@ class _PlaybackPreparingOverlayState extends State<PlaybackPreparingOverlay> {
                     ],
                     const SizedBox(height: AppSpacing.xl),
                     if (intent.isFailed)
-                      _failed(palette, intent.error ?? '播放解析失败，请稍后重试')
+                      PlaybackErrorPanel(
+                        rawError: intent.error,
+                        spec: null,
+                        engineLogs: const [],
+                        onRetry: widget.onRetry,
+                        onCancel: widget.onCancel,
+                        sourceSwitchNav: widget.sourceSwitchNav,
+                      )
                     else
                       _preparing(palette, reduceMotion),
                     // §39：加载中也必须能退出 —— 曾经只有失败态才有「返回」，
@@ -174,7 +181,8 @@ class _PlaybackPreparingOverlayState extends State<PlaybackPreparingOverlay> {
             ? ColoredBox(color: palette.raised)
             : Image(
                 // 显示框只有 96 宽：按约 3 倍像素解码，避免按原图分辨率（数 MB）进 ImageCache
-                image: posterImageProvider(cover, targetWidth: 288) ??
+                image:
+                    posterImageProvider(cover, targetWidth: 288) ??
                     NetworkImage(cover),
                 fit: BoxFit.cover,
                 errorBuilder: (_, __, ___) => ColoredBox(color: palette.raised),
@@ -216,43 +224,6 @@ class _PlaybackPreparingOverlayState extends State<PlaybackPreparingOverlay> {
           '正在准备播放…',
           style: TextStyle(fontSize: AppType.label, color: palette.textSub),
         ),
-      ],
-    );
-  }
-
-  Widget _failed(AppPalette palette, String error) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(Icons.error_outline_rounded, size: 28, color: palette.danger),
-        const SizedBox(height: AppSpacing.sm),
-        Text(
-          error,
-          textAlign: TextAlign.center,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(fontSize: AppType.body, color: palette.textMain),
-        ),
-        const SizedBox(height: AppSpacing.lg),
-        Wrap(
-          spacing: AppSpacing.sm,
-          runSpacing: AppSpacing.xs,
-          alignment: WrapAlignment.center,
-          children: [
-            if (widget.onRetry != null)
-              OutlinedButton(
-                onPressed: widget.onRetry,
-                child: const Text('重试'),
-              ),
-            if (widget.onCancel != null)
-              TextButton(
-                onPressed: widget.onCancel,
-                child: const Text('返回'),
-              ),
-          ],
-        ),
-        if (widget.sourceSwitchNav != null)
-          PlayerSourceSwitchActions(nav: widget.sourceSwitchNav!),
       ],
     );
   }

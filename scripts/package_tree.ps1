@@ -18,6 +18,11 @@ function Get-MdkEntries {
     'mdk/mdk.dll', 'mdk/ffmpeg-9.dll', 'mdk/Xiugou-MDK-SDK-notice.txt'
 }
 
+function Test-PackageRequiresMdk($Selection, [switch]$IncludeMdk) {
+    # A non-MDK CMake install can leave an empty mdk/ directory behind.
+    return $IncludeMdk -or [bool]($Selection.Files -like 'mdk/*')
+}
+
 function Get-PackageRequiredEntries([Alias('LocalMdkPreview')][switch]$IncludeMdk) {
     @(
         'xiugou_tv.exe', 'flutter_windows.dll', 'libmpv-2.dll',
@@ -116,7 +121,7 @@ function Get-PackageSelection {
 function Assert-PackageRuntimeFiles($Selection, [Alias('LocalMdkPreview')][switch]$IncludeMdk) {
     $present = @{}
     foreach ($rel in $Selection.Files) { $present[$rel] = $true }
-    $requireMdk = $IncludeMdk -or (Test-Path -LiteralPath (Join-Path $Selection.Root 'mdk') -PathType Container)
+    $requireMdk = Test-PackageRequiresMdk $Selection -IncludeMdk:$IncludeMdk
     foreach ($rel in (Get-PackageRequiredEntries -IncludeMdk:$requireMdk)) {
         if (-not $present.ContainsKey($rel)) { throw "Required package runtime missing: $rel" }
         if ((Get-Item -LiteralPath (Join-Path $Selection.Root $rel)).Length -eq 0) { throw "Required package runtime empty: $rel" }

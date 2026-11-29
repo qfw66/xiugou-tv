@@ -12,6 +12,7 @@ import org.json.JSONObject;
 
 import java.io.IOException;
 import java.net.URLEncoder;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 
@@ -26,6 +27,19 @@ public class Bili extends Spider {
 
     private String jsonUrl = "";
     private String catalog;
+
+    public static boolean hasStandaloneCatalog(String extend) {
+        if (extend == null || !extend.stripLeading().startsWith("{")) return false;
+        try {
+            JSONObject options = new JSONObject(extend);
+            if (options.length() != 1 || !(options.opt("json") instanceof String address)) return false;
+            URI url = URI.create(address.trim());
+            return ("https".equals(url.getScheme()) || "http".equals(url.getScheme()))
+                    && url.getHost() != null && url.getUserInfo() == null;
+        } catch (org.json.JSONException | IllegalArgumentException invalid) {
+            return false;
+        }
+    }
 
     @Override
     public synchronized void init(Context context, String extend) throws Exception {

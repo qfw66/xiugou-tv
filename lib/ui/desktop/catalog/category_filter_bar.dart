@@ -8,7 +8,7 @@
 /// 排序类叫「默认」，其余叫「全部」。默认项高亮即表示该 key 不下发。
 ///
 /// 组件本身无业务状态：选择与折叠由调用方持有，这里只负责呈现与回调。
-/// 筛选行默认收起，进入时是否展开由设置「分类页筛选条默认展开」决定。
+/// 展开状态由调用方的浏览偏好与本次操作决定。
 library;
 
 import 'dart:convert';
@@ -18,6 +18,7 @@ import 'package:flutter/material.dart';
 import '../../../core/api/models/vod_models.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
+import '../components/curtain_button.dart';
 import '../widgets/filter_pill.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/horizontal_scroll_area.dart';
@@ -39,8 +40,10 @@ class FilterRowModel {
     final label = isSortFilter(filter) ? '默认' : '全部';
     return FilterRowModel._(
       filter,
-      List.unmodifiable(
-          [VodFilterOption(name: label, value: ''), ...filter.options]),
+      List.unmodifiable([
+        VodFilterOption(name: label, value: ''),
+        ...filter.options,
+      ]),
       0,
     );
   }
@@ -82,9 +85,7 @@ Map<String, String> applyFilterSelection(
   final option = row.options[index];
   final alreadySelected =
       index != row.defaultIndex && row.selectedIndex(selection) == index;
-  if (index == row.defaultIndex ||
-      option.value.isEmpty ||
-      alreadySelected) {
+  if (index == row.defaultIndex || option.value.isEmpty || alreadySelected) {
     next.remove(row.filter.key);
   } else {
     next[row.filter.key] = option.value;
@@ -156,8 +157,10 @@ class _CategoryFilterToggleState extends State<CategoryFilterToggle> {
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
-    final count =
-        sanitizeFilterSelection(widget.selection, widget.filters).length;
+    final count = sanitizeFilterSelection(
+      widget.selection,
+      widget.filters,
+    ).length;
     final summary = filterSelectionSummary(widget.filters, widget.selection);
     final label = StringBuffer('筛选');
     if (count > 0) label.write(' $count');
@@ -180,25 +183,27 @@ class _CategoryFilterToggleState extends State<CategoryFilterToggle> {
               color: _hovered
                   ? palette.hover
                   : active
-                      ? palette.accentWash
-                      : palette.card,
+                  ? palette.accentWash
+                  : palette.card,
               borderRadius: BorderRadius.circular(AppRadii.pill),
               border: Border.all(
                 color: _hovered
                     ? palette.accentInk
                     : active
-                        ? palette.accentInk.withValues(alpha: 0.45)
-                        : context.glassBorder,
+                    ? palette.accentInk.withValues(alpha: 0.45)
+                    : context.glassBorder,
               ),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(Icons.tune_rounded,
-                    size: 14,
-                    color: active || _hovered
-                        ? palette.accentInk
-                        : palette.textSub),
+                Icon(
+                  Icons.tune_rounded,
+                  size: 14,
+                  color: active || _hovered
+                      ? palette.accentInk
+                      : palette.textSub,
+                ),
                 const SizedBox(width: 6),
                 ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 260),
@@ -212,8 +217,8 @@ class _CategoryFilterToggleState extends State<CategoryFilterToggle> {
                       color: _hovered
                           ? palette.textTitle
                           : active
-                              ? palette.accentInk
-                              : palette.textBody,
+                          ? palette.accentInk
+                          : palette.textBody,
                     ),
                   ),
                 ),
@@ -241,30 +246,88 @@ class CategoryFilterBar extends StatelessWidget {
 
   /// 用户点了某行的某个选项；参数为点选后的完整新选择。
   final ValueChanged<Map<String, String>> onChanged;
+  final VoidCallback? onCollapse;
 
   const CategoryFilterBar({
     super.key,
     required this.filters,
     required this.selection,
     required this.onChanged,
+    this.onCollapse,
   });
 
   @override
   Widget build(BuildContext context) {
     if (filters.isEmpty) return const SizedBox.shrink();
-    return Column(
+    final p = context.palette;
+    final count = selection.length;
+    return DecoratedBox(
       key: const ValueKey('category-filter-bar'),
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        for (final filter in filters)
-          _FilterRow(
-            key: ValueKey('category-filter-row-${filter.key}'),
-            row: FilterRowModel.of(filter),
-            selection: selection,
-            onChanged: onChanged,
-          ),
-      ],
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: p.line)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.only(
+          top: AppSpacing.sm,
+          bottom: AppSpacing.md + 1,
+        ),
+        child: Column(
+          spacing: AppSpacing.xs,
+          children: [
+            for (final (index, filter) in filters.indexed)
+              _FilterRow(
+                key: ValueKey('category-filter-row-${filter.key}'),
+                row: FilterRowModel.of(filter),
+                selection: selection,
+                onChanged: onChanged,
+                trailing: index != 0
+                    ? null
+                    : Row(
+                        mainAxisSize: MainAxisSize.min,
+                        spacing: AppSpacing.xs,
+                        children: [
+                          Text(
+                            count == 0 ? '未筛选' : '已选 $count 项',
+                            style: TextStyle(
+                              color: p.t3,
+                              fontSize: AppType.caption,
+                            ),
+                          ),
+                          CurtainButton(
+                            label: '清除筛选',
+                            icon: Icons.close_rounded,
+                            onPressed: count > 0
+                                ? () => onChanged(const {})
+                                : null,
+                            variant: CurtainButtonVariant.text,
+                            size: CurtainButtonSize.small,
+                          ),
+                          if (onCollapse != null)
+                            FocusOutline(
+                              radius: AppRadii.pill,
+                              child: IconButton(
+                                key: const ValueKey('category-filter-toggle'),
+                                tooltip: '收起筛选',
+                                onPressed: onCollapse,
+                                icon: const Icon(
+                                  Icons.expand_less_rounded,
+                                  size: 16,
+                                ),
+                                style: IconButton.styleFrom(
+                                  minimumSize: const Size.square(28),
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                  padding: EdgeInsets.zero,
+                                  animationDuration: Duration.zero,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -273,12 +336,14 @@ class _FilterRow extends StatefulWidget {
   final FilterRowModel row;
   final Map<String, String> selection;
   final ValueChanged<Map<String, String>> onChanged;
+  final Widget? trailing;
 
   const _FilterRow({
     super.key,
     required this.row,
     required this.selection,
     required this.onChanged,
+    this.trailing,
   });
 
   @override
@@ -299,8 +364,9 @@ class _FilterRowState extends State<_FilterRow> {
     final row = widget.row;
     final selected = row.selectedIndex(widget.selection);
     return SizedBox(
-      height: 36,
+      height: 32,
       child: Row(
+        spacing: AppSpacing.xs,
         children: [
           SizedBox(
             width: 52,
@@ -309,9 +375,8 @@ class _FilterRowState extends State<_FilterRow> {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: AppType.body,
-                fontWeight: FontWeight.w600,
-                color: context.palette.textSub,
+                fontSize: AppType.label,
+                color: context.palette.t3,
               ),
             ),
           ),
@@ -321,19 +386,23 @@ class _FilterRowState extends State<_FilterRow> {
               child: ListView.separated(
                 controller: _controller,
                 scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(vertical: 3),
+                padding: const EdgeInsets.symmetric(vertical: 2),
                 itemCount: row.options.length,
-                separatorBuilder: (_, __) => const SizedBox(width: 6),
+                separatorBuilder: (_, _) =>
+                    const SizedBox(width: AppSpacing.sm),
                 itemBuilder: (context, index) => FilterPill(
                   key: ValueKey('category-filter-${row.filter.key}-$index'),
                   label: row.options[index].name,
                   isSelected: index == selected,
+                  subtle: true,
                   onTap: () => widget.onChanged(
-                      applyFilterSelection(widget.selection, row, index)),
+                    applyFilterSelection(widget.selection, row, index),
+                  ),
                 ),
               ),
             ),
           ),
+          if (widget.trailing != null) widget.trailing!,
         ],
       ),
     );

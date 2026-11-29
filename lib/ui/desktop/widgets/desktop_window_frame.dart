@@ -1,8 +1,16 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import '../../../core/settings/models/appearance_preferences.dart';
 import '../window/desktop_window_manager.dart';
 import '../../theme/app_palette.dart';
 import 'desktop_title_bar.dart';
-import 'media_title_bar.dart';
+
+/// The detail page measures its header; the frame owns the caption's palette.
+class DetailArtworkChanged extends Notification {
+  const DetailArtworkChanged(this.visible);
+
+  final bool visible;
+}
 
 class DesktopWindowFrame extends StatelessWidget {
   final DesktopWindowManager windowManager;
@@ -10,7 +18,10 @@ class DesktopWindowFrame extends StatelessWidget {
   final String? activeSiteName;
   final String? activeSiteIcon;
   final Map<String, String>? activeSiteHeaders;
+  final Widget? configSourceMenu;
   final VoidCallback? onSettingsPressed;
+  final AppThemeMode? themeMode;
+  final ValueChanged<AppThemeMode>? onThemeChanged;
   final VoidCallback? onSiteSelectorPressed;
   final Widget? searchBar;
   final VoidCallback? onRefresh;
@@ -18,6 +29,9 @@ class DesktopWindowFrame extends StatelessWidget {
   final bool sidebarCollapsed;
   final VoidCallback? onSidebarToggle;
   final VoidCallback? onDetailBack;
+  final Widget? navigation;
+  final VoidCallback? onPush, onSettingsBack, onFocusSearch;
+  final bool welcome, underlay, overArtwork;
 
   const DesktopWindowFrame({
     super.key,
@@ -26,7 +40,10 @@ class DesktopWindowFrame extends StatelessWidget {
     this.activeSiteName,
     this.activeSiteIcon,
     this.activeSiteHeaders,
+    this.configSourceMenu,
     this.onSettingsPressed,
+    this.themeMode,
+    this.onThemeChanged,
     this.onSiteSelectorPressed,
     this.searchBar,
     this.onRefresh,
@@ -34,46 +51,49 @@ class DesktopWindowFrame extends StatelessWidget {
     this.sidebarCollapsed = false,
     this.onSidebarToggle,
     this.onDetailBack,
+    this.navigation,
+    this.onPush,
+    this.onSettingsBack,
+    this.onFocusSearch,
+    this.welcome = false,
+    this.underlay = false,
+    this.overArtwork = false,
   });
 
   static bool hasDetailBackButton(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<_DetailBackScope>()?.active ??
       false;
 
-  Widget _titleBar() => DesktopTitleBar(
-        windowManager: windowManager,
-        activeSiteName: activeSiteName,
-        activeSiteIcon: activeSiteIcon,
-        activeSiteHeaders: activeSiteHeaders,
-        onSettingsPressed: onSettingsPressed,
-        onSiteSelectorPressed: onSiteSelectorPressed,
-        searchBar: searchBar,
-        onRefresh: onRefresh,
-        refreshBusy: refreshBusy,
-        sidebarCollapsed: sidebarCollapsed,
-        onSidebarToggle: onSidebarToggle,
-      );
+  /// Keep the obscured page at its usual viewport size while detail uses the full frame.
+  static double detailOriginInsetOf(BuildContext context) =>
+      context
+          .dependOnInheritedWidgetOfExactType<_DetailBackScope>()
+          ?.originInset ??
+      0;
 
-  Widget _detailBar(VoidCallback onBack) {
-    return MediaTitleBar(
-      key: const ValueKey('detail-top-bar'),
-      scope: 'detail',
-      onBack: onBack,
-      windowManager: windowManager,
-      onTitleDoubleTap: windowManager.toggleMaximize,
-      actions: [
-        ValueListenableBuilder<bool>(
-          valueListenable: windowManager.isAlwaysOnTopNotifier,
-          builder: (_, pinned, _) => IconButton(
-            tooltip: pinned ? '取消置顶' : '窗口置顶',
-            icon: Icon(pinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
-                size: 17, color: pinned ? AppPalette.dark.selectionInk : Colors.white),
-            onPressed: windowManager.toggleAlwaysOnTop,
-          ),
-        ),
-      ],
-    );
-  }
+  Widget _titleBar(VoidCallback? detailBack) => DesktopTitleBar(
+    key: detailBack == null ? null : const ValueKey('detail-top-bar'),
+    onDetailBack: detailBack,
+    windowManager: windowManager,
+    activeSiteName: activeSiteName,
+    activeSiteIcon: activeSiteIcon,
+    activeSiteHeaders: activeSiteHeaders,
+    configSourceMenu: configSourceMenu,
+    onSettingsPressed: onSettingsPressed,
+    themeMode: themeMode,
+    onThemeChanged: onThemeChanged,
+    onSiteSelectorPressed: onSiteSelectorPressed,
+    searchBar: searchBar,
+    onRefresh: onRefresh,
+    refreshBusy: refreshBusy,
+    sidebarCollapsed: sidebarCollapsed,
+    onSidebarToggle: onSidebarToggle,
+    navigation: navigation,
+    onPush: onPush,
+    onSettingsBack: onSettingsBack,
+    welcome: welcome,
+    overArtwork: overArtwork,
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -92,28 +112,50 @@ class DesktopWindowFrame extends StatelessWidget {
             // 现在标题栏彻底不渲染，窗口三键与拖动由播放页顶栏接管。
             final hideTitleBar = pip || immersive;
             final detailBack = hideTitleBar ? null : onDetailBack;
-            return Stack(
-              fit: StackFit.expand,
-              children: [
-                // 固定内容槽位，切换普通顶栏、悬浮顶栏或沉浸模式时不重新挂载页面。
-                Column(
+            return CallbackShortcuts(
+              bindings: {
+                if (detailBack != null)
+                  const SingleActivator(LogicalKeyboardKey.escape): detailBack,
+                if (!hideTitleBar && onFocusSearch != null)
+                  const SingleActivator(LogicalKeyboardKey.keyK, control: true):
+                      onFocusSearch!,
+              },
+              child: Focus(
+                autofocus: true,
+                skipTraversal: true,
+                child: Stack(
+                  fit: StackFit.expand,
                   children: [
-                    if (!hideTitleBar && detailBack == null)
-                      _titleBar()
-                    else
-                      const SizedBox.shrink(),
-                    Expanded(child: _DetailBackScope(
-                      active: detailBack != null, child: child,
-                    )),
+                    // 固定内容槽位，切换普通顶栏、悬浮顶栏或沉浸模式时不重新挂载页面。
+                    Column(
+                      children: [
+                        SizedBox(
+                          height: hideTitleBar || detailBack != null || underlay
+                              ? 0
+                              : kDesktopTitleBarHeight,
+                        ),
+                        Expanded(
+                          child: _DetailBackScope(
+                            active: detailBack != null,
+                            originInset: detailBack != null && !underlay
+                                ? kDesktopTitleBarHeight
+                                : 0,
+                            child: child,
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (!hideTitleBar)
+                      Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        child: _titleBar(detailBack),
+                      ),
+                    _WindowChromeSync(windowManager: windowManager),
                   ],
                 ),
-                if (detailBack != null)
-                  Positioned(
-                    top: 0, left: 0, right: 0,
-                    child: _detailBar(detailBack),
-                  ),
-                _WindowChromeSync(windowManager: windowManager),
-              ],
+              ),
             );
           },
         ),
@@ -124,11 +166,17 @@ class DesktopWindowFrame extends StatelessWidget {
 
 /// 正文只在窗口没有接管返回时显示自己的按钮，独立弹窗仍可退出。
 class _DetailBackScope extends InheritedWidget {
-  const _DetailBackScope({required this.active, required super.child});
+  const _DetailBackScope({
+    required this.active,
+    required this.originInset,
+    required super.child,
+  });
   final bool active;
+  final double originInset;
 
   @override
-  bool updateShouldNotify(_DetailBackScope oldWidget) => active != oldWidget.active;
+  bool updateShouldNotify(_DetailBackScope oldWidget) =>
+      active != oldWidget.active || originInset != oldWidget.originInset;
 }
 
 /// 把当前主题的窗口底色同步给原生窗口（避免浅色下缩放窗口时闪黑边）。

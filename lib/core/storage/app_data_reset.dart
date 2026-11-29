@@ -73,16 +73,20 @@ abstract final class AppDataReset {
     final activeRoot = active == null || active.trim().isEmpty
         ? defaultPath
         : p.normalize(p.absolute(active));
-    final profileName = DataDirectoryManager.companionDirectoryName;
+    const profileName = DataDirectoryManager.companionDirectoryName;
     final activeType = await FileSystemEntity.type(p.join(activeRoot, profileName), followLinks: false);
     for (final root in [activeRoot, if (!p.equals(activeRoot, defaultPath)) defaultPath]) {
       await _emptyDirectory(Directory(root));
       final profile = Directory(p.join(root, profileName));
-      final type = p.equals(root, activeRoot)
+      final isActive = p.equals(root, activeRoot);
+      final type = isActive
           ? activeType
           : await FileSystemEntity.type(profile.path, followLinks: false);
       if (type == FileSystemEntityType.directory) {
-        await _clearCompanionLoginState(profile.path);
+        await _clearCompanionLoginState(
+          profile.path,
+          includePrivateDirs: isActive,
+        );
         await _deleteQuietly(Directory(p.join(profile.path, 'tmp')));
       } else if (type == FileSystemEntityType.notFound && activeType == FileSystemEntityType.directory) {
         // 自定义目录指针已清除：默认目录也要保留空的便携账号，不能重新接上系统账号。
@@ -93,7 +97,7 @@ abstract final class AppDataReset {
     if (activeType == FileSystemEntityType.notFound) {
       final home = companionHome ?? (production ? _defaultCompanionHome() : null);
       if (home != null && await FileSystemEntity.type(home, followLinks: false) == FileSystemEntityType.directory) {
-        await _clearCompanionLoginState(home);
+        await _clearCompanionLoginState(home, includePrivateDirs: true);
       }
       final temp =
           tempDirectory ?? (production ? Directory.systemTemp.path : null);
@@ -124,9 +128,35 @@ abstract final class AppDataReset {
         : p.join(home, DataDirectoryManager.companionDirectoryName);
   }
 
-  static Future<void> _clearCompanionLoginState(String companionHome) async {
+  static final _invalidPrivateDirChar = RegExp(r'[<>:"/\\|?*\x00-\x1f]');
+
+  static Future<void> _clearCompanionLoginState(
+    String companionHome, {
+    required bool includePrivateDirs,
+  }) async {
     for (final name in companionLoginStateDirs) {
       await _deleteQuietly(Directory(p.join(companionHome, name)));
+    }
+    if (!includePrivateDirs) return;
+
+    // Context.getDir() creates ordinary app_<name> directories beside files/.
+    const prefix = 'app_';
+    final profile = Directory(companionHome);
+    try {
+      await for (final entry in profile.list(followLinks: false)) {
+        if (entry is! Directory) continue;
+        final name = p.basename(entry.path);
+        if (!name.startsWith(prefix) ||
+            name.length == prefix.length ||
+            name.endsWith('.') ||
+            name.endsWith(' ') ||
+            _invalidPrivateDirChar.hasMatch(name)) {
+          continue;
+        }
+        await _deleteQuietly(entry);
+      }
+    } on FileSystemException {
+      // An unavailable profile must not block startup.
     }
   }
 

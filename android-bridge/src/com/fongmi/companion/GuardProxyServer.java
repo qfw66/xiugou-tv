@@ -1,9 +1,14 @@
 package com.fongmi.companion;
 
+import com.github.catvod.net.Net;
 import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Field;
@@ -11,7 +16,6 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.net.BindException;
-import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -19,6 +23,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
@@ -30,33 +35,22 @@ import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 /**
- * 加固载荷（ftyguard/wexguard）与普通 TVBox jar 的本地代理宿主。
- *
- * <p>加固载荷的代理类是 {@code ProxyOrigin}；普通 jar（CatVodSpider 参考实现，如肥猫）叫
- * {@code Proxy}，两者协议相同（端口探测 do=ck、按 do= 分发），只是类名不同，优先 ProxyOrigin。
- *
- * 手机端由 TVBox 宿主在固定端口起 NanoHTTPD，并把 /proxy?do=... 交给
- * 载荷的 com.github.catvod.spider.ProxyOrigin#proxy(Map) 处理；载荷里的静态字段
- * ProxyOrigin.yq 就是该端口。桌面端没有这层宿主，yq 保持 -1，于是所有加固站点
- * 的播放地址都是 http://127.0.0.1:-1/proxy?...（糯米/T4 等实测）。
- *
- * 这里补上宿主行为：
- *   1) 在 6677-6999 里绑定一个空闲端口（与手机端 drivePort() 的探测区间一致）；
- *   2) 反射把该端口写进 ProxyOrigin.yq（drivePort() 见到区间内端口会直接复用）；
- *   3) 起 HttpServer，把 /proxy 的 query 参数交给 ProxyOrigin.proxy(Map)，
- *      按返回的 {code, contentType, InputStream} 原样回写。
- *
- * 每个 jar ClassLoader 各自持有独立的 ProxyOrigin 静态状态，因此按 loader 隔离。
+ * 载荷的 IPv4 回环代理。每个 ClassLoader 单独持有监听端口和载荷状态。
+ * <p>优先使用 {@code ProxyOrigin.proxy(Map)}；URL 构造与分发分离的载荷由 {@code Proxy.proxy(Map)} 处理。
+ * 旧载荷在 9978–9999 探测 {@code /proxy?do=ck}，新载荷可直接向宿主读取自己的端口。
  */
 public final class GuardProxyServer {
 
     private static final int PORT_MIN = 9978;
     private static final int PORT_MAX = 10000; // exclusive
-    /**
-     * 小响应整体缓冲上限：播放列表通常几十 KB~几百 KB，缓冲后可用 Content-Length 回复，
-     * 播放器才会把它当"可定位的普通资源"解析。超过该体量按 chunked 流式转发。
-     */
+    /** Legacy streams need EOF to establish length for small playlists and seekable media. */
     private static final int MAX_BUFFERED_BYTES = 16 * 1024 * 1024;
+    private static final int STREAM_BLOCK = 32 * 1024;
+    private static final Pattern SINGLE_RANGE = Pattern.compile("bytes=([0-9]*)-([0-9]*)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern MEDIA_CONTENT_RANGE = Pattern.compile("bytes ([0-9]+)-([0-9]+)/([0-9]+)");
+    private static final Pattern UNSATISFIED_CONTENT_RANGE = Pattern.compile("bytes \\*/([0-9]+)");
+    private static final Set<String> QUARK_PAN_FIELDS = Set.of("do", "type", "site", "shareId", "fileId", "fileToken");
+    private static final Pattern PAN_UPSTREAM_ERROR = Pattern.compile("response code: ([45][0-9]{2})");
 
     private static final Map<ClassLoader, HttpServer> SERVERS = new ConcurrentHashMap<>();
     private static final Map<ClassLoader, Integer> PORTS = new ConcurrentHashMap<>();
@@ -67,7 +61,7 @@ public final class GuardProxyServer {
     private static final Map<ClassLoader, ExecutorService> POOLS = new ConcurrentHashMap<>();
     /** 单个载荷代理的并发处理线程上限（播放器一般 1~4 路并发），超出排队。 */
     private static final int MAX_HANDLER_THREADS = 16;
-    /** 结构性失败（没有 ProxyOrigin.proxy(Map)）：不再重复 bind，避免端口泄漏。 */
+    /** 缓存无可用处理器或监听失败的载荷，避免反复占用端口。 */
     private static final Map<ClassLoader, String> BLOCKED = new ConcurrentHashMap<>();
     /** 端口注入失败原因：已知不可注入时不再反复尝试。 */
     private static final Map<ClassLoader, String> INJECT_FAILED = new ConcurrentHashMap<>();
@@ -82,10 +76,7 @@ public final class GuardProxyServer {
     private GuardProxyServer() {
     }
 
-    /**
-     * 若该 ClassLoader 里存在载荷 ProxyOrigin，则确保本地 /proxy 服务已就绪。
-     * 非加固 jar 会静默跳过（ClassNotFoundException）。
-     */
+    /** 启动该载荷自己的回环代理；没有可用处理器的载荷不占用端口。 */
     public static void ensureStarted(ClassLoader loader) {
         if (loader == null) return;
         if (SERVERS.containsKey(loader)) {
@@ -100,28 +91,19 @@ public final class GuardProxyServer {
                 return;
             }
             if (BLOCKED.containsKey(loader)) return;
-            Class<?> proxyClass;
-            try {
-                proxyClass = Class.forName("com.github.catvod.spider.ProxyOrigin", false, loader);
-            } catch (Throwable notGuardPayload) {
-                // 普通 TVBox jar（CatVodSpider 参考实现）的本地代理类叫 Proxy：同样靠 9978–9999 探测
-                // /proxy?do=ck，再把 do=bili / do=hxq / 网盘等分发给站点。桌面没有宿主服务时端口恒为 -1，
-                // 播放地址变成 http://127.0.0.1:-1/proxy?...（肥猫「韩圈」实测）。
-                proxyClass = standardProxyClass(loader);
-                if (proxyClass == null) return;   // 没有本地代理类：静默跳过，不绑定端口
-            }
-            Method proxy;
-            try {
-                proxy = proxyClass.getDeclaredMethod("proxy", Map.class);
-                proxy.setAccessible(true);
-            } catch (Throwable noProxy) {
-                // 没有 proxy(Map) 说明不是载荷：**不绑定端口**，避免白占一个 99xx
-                String why = "ProxyOrigin.proxy(Map) 不存在: " + noProxy;
-                BLOCKED.put(loader, why);
-                ParseStage.fail(ParseStage.PROXY, why);
-                System.err.println("[GuardProxy] skip（不绑定端口）: " + why);
+            Class<?> origin = loadProxyClass(loader, "ProxyOrigin");
+            Method preferred = proxyHandler(origin);
+            Method proxy = preferred != null ? preferred : proxyHandler(loadProxyClass(loader, "Proxy"));
+            if (proxy == null) {
+                if (origin != null) {
+                    String why = "载荷没有可用的静态 Object[] proxy(Map)";
+                    BLOCKED.put(loader, why);
+                    ParseStage.fail(ParseStage.PROXY, why);
+                    System.err.println("[GuardProxy] skip: " + why);
+                }
                 return;
             }
+            Class<?> proxyClass = proxy.getDeclaringClass();
             HttpServer server = null;
             ExecutorService pool = null;
             try {
@@ -139,8 +121,7 @@ public final class GuardProxyServer {
                 bounded.allowCoreThreadTimeOut(true);
                 pool = bounded;
                 server.setExecutor(pool);
-                final Class<?> handlerClass = proxyClass;
-                server.createContext("/", exchange -> handle(exchange, handlerClass, proxy));
+                server.createContext("/", exchange -> handle(exchange, proxy));
                 // ① 先把服务起起来：代理可用性**不依赖**端口注入是否成功。
                 //    历史实现先 setPort 再 start，一旦载荷的端口字段不叫 yq（wexguard 变体），
                 //    注入异常会把整个服务一起掐死，而端口已经 bind 占住且不释放。
@@ -169,6 +150,11 @@ public final class GuardProxyServer {
                             + injection.detail);
                 }
             } catch (Throwable t) {
+                PORTS.remove(loader);
+                SERVERS.remove(loader);
+                PROXY_METHODS.remove(loader);
+                PROXY_CLASSES.remove(loader);
+                POOLS.remove(loader);
                 // 起服务本身失败：释放已绑定的端口，避免每次调用泄漏一个；并缓存失败，避免反复 bind
                 if (server != null) {
                     try {
@@ -211,18 +197,22 @@ public final class GuardProxyServer {
         return p != null ? p : -1;
     }
 
-    /**
-     * 普通 jar 的 {@code com.github.catvod.spider.Proxy}：必须是**该 jar 自己定义的**类
-     * （防止父加载器里的同名类被误认），且有静态 {@code Object[] proxy(Map)}。不满足就当没有。
-     */
-    static Class<?> standardProxyClass(ClassLoader loader) {
+    private static Class<?> loadProxyClass(ClassLoader loader, String name) {
         try {
-            Class<?> c = Class.forName("com.github.catvod.spider.Proxy", false, loader);
-            if (c.getClassLoader() != loader) return null;
-            Method m = c.getDeclaredMethod("proxy", Map.class);
-            if (!Modifier.isStatic(m.getModifiers()) || m.getReturnType() != Object[].class) return null;
-            return c;
-        } catch (Throwable absent) {
+            Class<?> type = Class.forName("com.github.catvod.spider." + name, false, loader);
+            return type.getClassLoader() == loader ? type : null;
+        } catch (ClassNotFoundException | LinkageError | SecurityException absent) {
+            return null;
+        }
+    }
+
+    private static Method proxyHandler(Class<?> type) {
+        if (type == null) return null;
+        try {
+            Method method = type.getDeclaredMethod("proxy", Map.class);
+            return Modifier.isStatic(method.getModifiers()) && method.getReturnType() == Object[].class
+                    && method.trySetAccessible() ? method : null;
+        } catch (NoSuchMethodException | LinkageError | SecurityException unavailable) {
             return null;
         }
     }
@@ -231,7 +221,7 @@ public final class GuardProxyServer {
         Throwable last = null;
         for (int port = PORT_MIN; port < PORT_MAX; port++) {
             try {
-                return HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 64);
+                return HttpServer.create(new InetSocketAddress("127.0.0.1", port), 64);
             } catch (BindException busy) {
                 last = busy;
             }
@@ -319,6 +309,9 @@ public final class GuardProxyServer {
                 return Injection.ok(true, 0, "method " + name + "(int)");
             } catch (Throwable ignored) {
             }
+        }
+        if (Integer.valueOf(port).equals(readPort(proxyClass))) {
+            return Injection.ok(false, port, "getPort()");
         }
         return Injection.fail("没有可写的静态 int 字段或 setter; candidates=[" + seen + "]");
     }
@@ -411,6 +404,7 @@ public final class GuardProxyServer {
     /** 配置切换 / 加载器清理时释放所有本地代理，避免端口与线程泄漏。 */
     public static void releaseAll() {
         synchronized (GuardProxyServer.class) {
+            PORTS.clear();
             for (HttpServer server : SERVERS.values()) {
                 try {
                     server.stop(0);
@@ -422,12 +416,28 @@ public final class GuardProxyServer {
             }
             POOLS.clear();
             SERVERS.clear();
-            PORTS.clear();
             PROXY_METHODS.clear();
             PROXY_CLASSES.clear();
             BLOCKED.clear();
             INJECT_FAILED.clear();
             MEMBERS_LOGGED.clear();
+        }
+    }
+
+    static void release(ClassLoader loader) {
+        synchronized (GuardProxyServer.class) {
+            HttpServer server = SERVERS.remove(loader);
+            PORTS.remove(loader);
+            PROXY_METHODS.remove(loader);
+            Class<?> proxy = PROXY_CLASSES.remove(loader);
+            if (proxy != null) MEMBERS_LOGGED.remove(proxy);
+            BLOCKED.remove(loader);
+            INJECT_FAILED.remove(loader);
+            ExecutorService pool = POOLS.remove(loader);
+            if (server != null) {
+                try { server.stop(0); } catch (RuntimeException ignored) {}
+            }
+            if (pool != null) pool.shutdownNow();
         }
     }
 
@@ -508,7 +518,7 @@ public final class GuardProxyServer {
         }
     }
 
-    /** 调用载荷的 ProxyOrigin.proxy(Map)，并把反射异常还原成真实原因。 */
+    /** 调用载荷的代理处理器，并把反射异常还原成真实原因。 */
     private static Object[] invokeProxy(Method proxy, Map<String, String> params) throws Exception {
         try {
             return (Object[]) proxy.invoke(null, params);
@@ -519,7 +529,45 @@ public final class GuardProxyServer {
         }
     }
 
-    private static void handle(HttpExchange exchange, Class<?> proxyClass, Method proxy) {
+    private static boolean isQuarkPanPlayback(String path, Method proxy, Map<String, String> params) {
+        return path.startsWith(TOKEN_PREFIX) && "com.github.catvod.spider.Proxy".equals(proxy.getDeclaringClass().getName())
+                && params.keySet().equals(QUARK_PAN_FIELDS) && "pan".equals(params.get("do"))
+                && "2".equals(params.get("type")) && "quark".equals(params.get("site"))
+                && !params.get("shareId").isBlank() && !params.get("fileId").isBlank() && !params.get("fileToken").isBlank();
+    }
+
+    private static void addQuarkPanPlaybackHeaders(Map<String, String> params, Headers headers) {
+        // Pan.proxy uses this map for the CDN request; do not forward browser or unrelated loopback headers.
+        String referer = singleHeader(headers, "Referer");
+        String userAgent = singleHeader(headers, "User-Agent");
+        if ((!"https://pan.quark.cn/".equalsIgnoreCase(referer) && !"https://pan.quark.cn".equalsIgnoreCase(referer))
+                || userAgent == null || !userAgent.contains("quark-cloud-drive/")) return;
+        params.put("Referer", referer);
+        params.put("User-Agent", userAgent);
+        String cookie = singleHeader(headers, "Cookie");
+        if (cookie != null && !cookie.isBlank()) params.put("Cookie", cookie);
+        // The legacy downloader returns its request map, not verified response Range metadata.
+    }
+
+    private static String singleHeader(Headers headers, String name) {
+        List<String> values = headers.get(name);
+        return values != null && values.size() == 1 ? values.get(0) : null;
+    }
+
+    private static void failQuarkPanPlayback(HttpExchange exchange, Throwable error) {
+        int committed = exchange.getResponseCode();
+        String upstream = "";
+        if (error.getClass() == Exception.class && error.getMessage() != null) {
+            var status = PAN_UPSTREAM_ERROR.matcher(error.getMessage());
+            if (status.matches()) upstream = " upstream=" + status.group(1);
+        }
+        System.err.println("[GuardProxy] route=pan-quark-type2 port=" + exchange.getLocalAddress().getPort()
+                + " status=" + (committed == -1 ? 502 : committed) + " cause=" + error.getClass().getName()
+                + upstream + degradedNote(error));
+        if (committed == -1) sendText(exchange, 502, "Quark media proxy failed");
+    }
+
+    private static void handle(HttpExchange exchange, Method proxy) {
         String path = exchange.getRequestURI().getPath();
         String rawQuery = exchange.getRequestURI().getRawQuery();
         // 两种入口形态：
@@ -546,125 +594,286 @@ public final class GuardProxyServer {
             sendText(exchange, 200, "ok");
             return;
         }
-        InputStream in = null;
-        try {
-            Object[] arr = invokeProxy(proxy, params);
-            if (arr == null || arr.length < 3 || arr[2] == null) {
-                sendText(exchange, 404, "not found: " + path);
-                return;
-            }
-            int code = ((Number) arr[0]).intValue();
-            String contentType = arr[1] == null ? "" : String.valueOf(arr[1]);
-            in = (InputStream) arr[2];
-
-            Headers headers = exchange.getResponseHeaders();
-            headers.set("Access-Control-Allow-Origin", "*");
-            headers.set("Access-Control-Allow-Headers", "*");
-            headers.set("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
-            if (!contentType.isEmpty()) headers.set("Content-Type", contentType);
-
-            // 关键：不要用 chunked 回复播放器。
-            // 实测（mpv 0.36 / ffmpeg 6.0）：同一份 m3u8 由普通静态服务（带 Content-Length）
-            // 托管时能正常解析出时长，走本代理的 chunked 无长度响应则报
-            // "Failed to recognize file format."。播放器会把不可定位的流当成可流式容器去嗅探。
-            // 因此：小响应（播放列表）整体缓冲后带 Content-Length + Accept-Ranges 返回，
-            // 并支持 Range(206)；超大响应才退回 chunked 边读边写。
-            byte[] pending;
-            boolean complete;
-            {
-                Prefetch prefetched = prefetch(in, MAX_BUFFERED_BYTES);
-                pending = prefetched.bytes;
-                complete = prefetched.complete;
-            }
-            // 载荷偶发返回空流（实测：刚启动后的第一次 proxy 调用，返回 0 字节）。
-            // 播放器只发一次请求，拿到空体就报 "Failed to recognize file format."，
-            // 所以这里对"完整但为空"的响应重试一次。
-            if (complete && pending.length == 0) {
-                Thread.sleep(300);
-                Object[] retry = invokeProxy(proxy, params);
-                if (retry != null && retry.length >= 3 && retry[2] != null) {
-                    try (InputStream second = (InputStream) retry[2]) {
-                        Prefetch again = prefetch(second, MAX_BUFFERED_BYTES);
-                        if (again.bytes.length > 0) {
-                            pending = again.bytes;
-                            complete = again.complete;
-                            System.out.println("[GuardProxy] empty response retried ok: " + again.bytes.length + " bytes");
-                        }
-                    }
-                }
-            }
-
-            if (complete) {
-                byte[] body = pending;
-                long total = body.length;
-                headers.set("Accept-Ranges", "bytes");
-                String range = exchange.getRequestHeaders().getFirst("Range");
-                long[] span = parseRange(range, total);
-                boolean head = "HEAD".equalsIgnoreCase(exchange.getRequestMethod());
-                if (span != null) {
-                    int start = (int) span[0];
-                    int length = (int) (span[1] - span[0] + 1);
-                    headers.set("Content-Range", "bytes " + span[0] + "-" + span[1] + "/" + total);
-                    exchange.sendResponseHeaders(206, head ? -1 : length);
-                    if (!head) {
-                        try (OutputStream out = exchange.getResponseBody()) {
-                            out.write(body, start, length);
-                        }
-                    }
-                } else {
-                    exchange.sendResponseHeaders(code, head ? -1 : total);
-                    if (!head) {
-                        try (OutputStream out = exchange.getResponseBody()) {
-                            out.write(body);
-                        }
-                    }
-                }
-                log(path, params, code, contentType, total, range, t0, "buffered");
-                exchange.close();
-                return;
-            }
-
-            // 超大响应：先发头，再把已读部分与剩余部分顺序写出（chunked）
-            headers.set("Accept-Ranges", "none");
-            exchange.sendResponseHeaders(code, 0);
-            long written = 0;
-            try (InputStream src = in; OutputStream out = exchange.getResponseBody()) {
-                out.write(pending);
-                written += pending.length;
-                byte[] buf = new byte[32 * 1024];
-                int n;
-                while ((n = src.read(buf)) != -1) {
-                    out.write(buf, 0, n);
-                    written += n;
-                }
-                out.flush();
-            }
-            log(path, params, code, contentType, written,
-                    exchange.getRequestHeaders().getFirst("Range"), t0, "streamed");
-        } catch (InvocationTargetException ite) {
-            Throwable cause = ite.getCause() != null ? ite.getCause() : ite;
-            // 兜底也要说人话：500 + 原始异常只会让用户看到一团栈。
-            // VerifyError 说明载荷里这个方法被 dex2jar 降级成了「抛异常的桩」，属转换产物问题，
-            // 不是用户的网络/CK 问题 —— 明确标出来，避免误导排查方向。
-            String note = degradedNote(cause);
-            System.err.println("[GuardProxy] proxy error: " + cause + note);
-            cause.printStackTrace();
-            sendText(exchange, 502, "proxy error: " + cause + note);
-        } catch (Throwable t) {
-            // 载荷常把 VerifyError 再包一层 RuntimeException 抛出，同样要标出降级桩
-            String note = degradedNote(t);
-            System.err.println("[GuardProxy] handle error: " + t + note);
-            if (!note.isEmpty()) t.printStackTrace();
-            sendText(exchange, 502, "error: " + t + note);
-        } finally {
-            // 缓冲分支与异常分支同样要关闭上游流（流式分支的 try-with-resources 已关过，重复关闭无害）。
-            if (in != null) {
-                try {
-                    in.close();
-                } catch (Throwable ignored) {
-                }
+        boolean head = "HEAD".equalsIgnoreCase(exchange.getRequestMethod());
+        boolean quarkPan = isQuarkPanPlayback(path, proxy, params);
+        if (quarkPan && (head || "GET".equalsIgnoreCase(exchange.getRequestMethod()))) {
+            addQuarkPanPlaybackHeaders(params, exchange.getRequestHeaders());
+        }
+        List<String> ranges = exchange.getRequestHeaders().get("Range");
+        // Range applies to GET. Without a validator we cannot honor If-Range.
+        String range = "GET".equalsIgnoreCase(exchange.getRequestMethod()) && ranges != null && ranges.size() == 1
+                && !exchange.getRequestHeaders().containsKey("If-Range") ? ranges.get(0) : null;
+        boolean fishMedia = (head || "GET".equalsIgnoreCase(exchange.getRequestMethod()))
+                && "proxy".equals(params.get("do")) && params.getOrDefault("key", "").startsWith("java_quark_vip_");
+        boolean suffix = false;
+        if (fishMedia) {
+            // Only the player's validated Range may replace the downloader's range input.
+            params.keySet().removeIf("range"::equalsIgnoreCase);
+            if (parseRange(range, Long.MAX_VALUE) == null) range = null;
+            suffix = range != null && range.trim().regionMatches(true, 0, "bytes=-", 0, 7);
+            if (head || suffix || "bytes=0-0".equalsIgnoreCase(range == null ? "" : range.trim())) {
+                params.put("range", "bytes=0-1");
+            } else if (range != null) {
+                params.put("range", range.trim().toLowerCase(Locale.ROOT));
             }
         }
+        try {
+            String emptyType = null;
+            long probedTotal = -1;
+            for (int attempt = 0; attempt < 2; attempt++) {
+                Object[] arr = invokeProxy(proxy, params);
+                if (arr == null || arr.length < 3 || arr[2] == null) break;
+                if (!(arr[2] instanceof InputStream in)) throw new IOException("Invalid proxy body");
+                try {
+                    if (!(arr[0] instanceof Number status) || status.intValue() < 200 || status.intValue() > 599) {
+                        throw new IOException("Invalid proxy status");
+                    }
+                    int code = status.intValue();
+                    String type = arr[1] == null ? "" : String.valueOf(arr[1]);
+                    Transfer sent;
+                    if (code == 206) {
+                        if (!fishMedia) throw invalidPartial();
+                        MediaRange media = fishMediaRange(arr, type);
+                        if (probedTotal >= 0 && media.total != probedTotal) throw invalidPartial();
+                        Span wanted = parseRange(range, media.total);
+                        if (suffix && attempt == 0 && wanted != Span.UNSATISFIABLE) {
+                            if (wanted == null || media.span.start != 0) throw invalidPartial();
+                            probedTotal = media.total;
+                            params.put("range", "bytes=" + wanted.start + "-" + wanted.end);
+                            continue; // Close the probe body before opening the final range.
+                        }
+                        sent = sendFishMedia(exchange, in, type, head, wanted, media);
+                    } else {
+                        long unsatisfied = fishMedia && code == 416 ? unsatisfiedLength(arr) : -1;
+                        if (unsatisfied >= 0 && parseRange(range, unsatisfied) == Span.UNSATISFIABLE) {
+                            sent = sendUnsatisfiable(exchange, type, unsatisfied);
+                        } else {
+                            sent = sendPayload(exchange, in, code, type, head, range);
+                        }
+                    }
+                    if (sent != null) {
+                        log(quarkPan ? "/proxy/pan-quark-type2" : path, params, exchange.getResponseCode(),
+                                type, sent.bytes, quarkPan ? null : range, t0, sent.mode);
+                        return;
+                    }
+                    if (emptyType == null) emptyType = type;
+                } finally {
+                    try { in.close(); } catch (Throwable ignored) {}
+                }
+                // A successful but empty stream can occur on the first call after startup. Only
+                // retry before committing; the next attempt owns both its metadata and its body.
+                if (attempt == 0) Thread.sleep(300);
+            }
+            if (emptyType != null) {
+                sendBuffered(exchange, 200, emptyType, new byte[0], 0, range);
+            } else {
+                sendText(exchange, 404, quarkPan ? "Quark media not found" : "not found: " + path);
+            }
+        } catch (Throwable t) {
+            if (t instanceof InterruptedException) Thread.currentThread().interrupt();
+            if (quarkPan) {
+                failQuarkPanPlayback(exchange, t);
+            } else {
+                // A VerifyError can be wrapped by the payload; keep the conversion diagnostic.
+                String note = degradedNote(t);
+                System.err.println("[GuardProxy] handle error: " + t + note);
+                if (!note.isEmpty()) t.printStackTrace();
+                if (exchange.getResponseCode() == -1) sendText(exchange, 502, "error: " + t + note);
+            }
+        } finally {
+            exchange.close();
+        }
+    }
+
+    private record MediaRange(Span span, long total) {}
+
+    private static IOException invalidPartial() {
+        return new IOException("Unverified partial proxy response");
+    }
+
+    private static MediaRange fishMediaRange(Object[] response, String type) throws IOException {
+        String mime = mediaType(type);
+        if (!mime.matches("(?:video|audio)/[a-z0-9.+_-]+|application/(?:octet-stream|mp4)")
+                || mime.endsWith("mpegurl") || type.indexOf('\r') >= 0 || type.indexOf('\n') >= 0) throw invalidPartial();
+        String encoding = mediaHeader(response, "Content-Encoding");
+        if (encoding != null && !encoding.equalsIgnoreCase("identity")) throw invalidPartial();
+        String contentRange = mediaHeader(response, "Content-Range");
+        if (contentRange == null) throw invalidPartial();
+        var match = MEDIA_CONTENT_RANGE.matcher(contentRange);
+        if (!match.matches()) throw invalidPartial();
+        try {
+            long start = Long.parseLong(match.group(1));
+            long end = Long.parseLong(match.group(2));
+            long total = Long.parseLong(match.group(3));
+            if (start > end || end >= total) throw invalidPartial();
+            Span span = new Span(start, end);
+            String declared = mediaHeader(response, "Content-Length");
+            if (declared != null && (!declared.matches("[0-9]+") || Long.parseLong(declared) != span.length())) {
+                throw invalidPartial();
+            }
+            return new MediaRange(span, total);
+        } catch (NumberFormatException invalid) {
+            throw invalidPartial();
+        }
+    }
+
+    private static long unsatisfiedLength(Object[] response) throws IOException {
+        String header = mediaHeader(response, "Content-Range");
+        if (header == null) return -1;
+        var match = UNSATISFIED_CONTENT_RANGE.matcher(header);
+        if (!match.matches()) return -1;
+        try { return Long.parseLong(match.group(1)); }
+        catch (NumberFormatException invalid) { return -1; }
+    }
+
+    private static String mediaHeader(Object[] response, String name) throws IOException {
+        if (response.length < 4 || !(response[3] instanceof Map<?, ?> headers)) return null;
+        String result = null;
+        for (Map.Entry<?, ?> entry : headers.entrySet()) {
+            if (!(entry.getKey() instanceof String key) || !key.equalsIgnoreCase(name)) continue;
+            if (result != null || !(entry.getValue() instanceof String value)) throw invalidPartial();
+            result = value.trim();
+        }
+        return result;
+    }
+
+    private static Transfer sendFishMedia(HttpExchange exchange, InputStream in, String type, boolean head,
+                                          Span wanted, MediaRange media) throws IOException {
+        if (wanted == Span.UNSATISFIABLE) return sendUnsatisfiable(exchange, type, media.total);
+        Span actual = media.span;
+        if (head) {
+            if (actual.start != 0) throw invalidPartial();
+            Headers headers = responseHeaders(exchange, type);
+            headers.set("Content-Length", Long.toString(media.total));
+            headers.set("Accept-Ranges", "bytes");
+            exchange.sendResponseHeaders(200, -1);
+            return new Transfer(0, "fish-head");
+        }
+        Span output = wanted == null ? new Span(0, media.total - 1) : wanted;
+        // A downloader may overfetch a one-byte probe, but must start at the exact requested offset.
+        if (actual.start != output.start || actual.end < output.end) throw invalidPartial();
+        long length = output.length();
+        byte[] block = new byte[STREAM_BLOCK];
+        int first = readBlock(in, block, (int) Math.min(length, block.length));
+        if (first < 0) throw new EOFException("Incomplete proxy body");
+        setRangeHeaders(responseHeaders(exchange, type), 200, wanted, media.total);
+        return new Transfer(relay(exchange, wanted == null ? 200 : 206, in, block, first, length), "fish-range");
+    }
+
+    private static Transfer sendPayload(HttpExchange exchange, InputStream in, int code, String type,
+                                        boolean head, String range) throws IOException {
+        long length = code == 200 ? verifiedLength(in, type) : -1;
+        if (head || code == 204 || code == 205 || code == 304) {
+            Headers headers = responseHeaders(exchange, type);
+            if (length >= 0) {
+                headers.set("Content-Length", Long.toString(length));
+                headers.set("Accept-Ranges", "bytes");
+            } else if (code == 205) {
+                headers.set("Content-Length", "0");
+            }
+            exchange.sendResponseHeaders(code, -1);
+            return new Transfer(0, "bodyless");
+        }
+        if (length >= 0) {
+            if (length == 0) return null;
+            Span span = parseRange(range, length);
+            if (span == Span.UNSATISFIABLE) return sendUnsatisfiable(exchange, type, length);
+            int status = span == null ? code : 206;
+            long count = span == null ? length : span.length();
+            if (span != null) in.skipNBytes(span.start);
+            byte[] block = new byte[STREAM_BLOCK];
+            // Do not commit a successful transfer until at least one byte is available.
+            int first = readBlock(in, block, (int) Math.min(count, block.length));
+            if (first < 0) throw new EOFException("Incomplete proxy body");
+            setRangeHeaders(responseHeaders(exchange, type), code, span, length);
+            return new Transfer(relay(exchange, status, in, block, first, count), "fixed-stream");
+        }
+        // Unknown legacy length cannot be inferred from MIME, path, available(), or extra tuple
+        // fields. Keep the bounded EOF check: a small manifest or media file must stay seekable.
+        Prefetch prefetched = prefetch(in, MAX_BUFFERED_BYTES);
+        if (prefetched.complete) {
+            if (code == 200 && prefetched.count == 0) return null;
+            return sendBuffered(exchange, code, type, prefetched.bytes, prefetched.count, range);
+        }
+        if (code == 200) responseHeaders(exchange, type).set("Accept-Ranges", "none");
+        else responseHeaders(exchange, type);
+        return new Transfer(relay(exchange, code, in, prefetched.bytes, prefetched.count, -1), "chunked");
+    }
+
+    private static long verifiedLength(InputStream in, String type) {
+        // Only the non-overridden JDK implementation promises remaining bytes via available().
+        if (in.getClass() == ByteArrayInputStream.class) return ((ByteArrayInputStream) in).available();
+        // Use the host SDK's typed HTTP response (not arbitrary payload response-array fields).
+        // Require a complete, identity-coded representation with a matching media MIME.
+        if (!(in instanceof Net.StreamResult response) || response.code != 200) return -1;
+        String mime = mediaType(type);
+        if ((!mime.startsWith("audio/") && !mime.startsWith("video/") && !mime.equals("application/mp4"))
+                || mime.endsWith("mpegurl") || !mime.equals(mediaType(response.contentType))) return -1;
+        Map<String, String> headers = response.headers;
+        if (headers.containsKey("content-range") || headers.containsKey("transfer-encoding")
+                || headers.containsKey("content-encoding")) return -1;
+        String connection = headers.get("connection");
+        if (connection != null) {
+            for (String token : connection.split(",")) {
+                if (token.trim().equalsIgnoreCase("content-length")) return -1;
+            }
+        }
+        String value = headers.get("content-length");
+        if (value == null || !value.matches("[0-9]+")) return -1;
+        try { return Long.parseLong(value); }
+        catch (NumberFormatException invalid) { return -1; }
+    }
+
+    private static String mediaType(String value) {
+        int semicolon = value.indexOf(';');
+        return (semicolon < 0 ? value : value.substring(0, semicolon)).trim().toLowerCase(Locale.ROOT);
+    }
+
+    private static Headers responseHeaders(HttpExchange exchange, String type) {
+        Headers headers = exchange.getResponseHeaders();
+        headers.set("Access-Control-Allow-Origin", "*");
+        headers.set("Access-Control-Allow-Headers", "*");
+        headers.set("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+        if (!type.isEmpty()) headers.set("Content-Type", type);
+        return headers;
+    }
+
+    private static Transfer sendBuffered(HttpExchange exchange, int code, String type, byte[] body, int size,
+                                         String range) throws IOException {
+        Span span = code == 200 ? parseRange(range, size) : null;
+        if (span == Span.UNSATISFIABLE) return sendUnsatisfiable(exchange, type, size);
+        Headers headers = responseHeaders(exchange, type);
+        setRangeHeaders(headers, code, span, size);
+        int count = span == null ? size : (int) span.length();
+        if (count == 0) {
+            headers.set("Content-Length", "0");
+            exchange.sendResponseHeaders(code, -1);
+        } else {
+            exchange.sendResponseHeaders(span == null ? code : 206, count);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(body, span == null ? 0 : (int) span.start, count);
+            }
+        }
+        return new Transfer(count, "buffered");
+    }
+
+    private static void setRangeHeaders(Headers headers, int code, Span span, long total) {
+        if (code == 200) headers.set("Accept-Ranges", "bytes");
+        if (span != null) headers.set("Content-Range", "bytes " + span.start + "-" + span.end + "/" + total);
+    }
+
+    private static Transfer sendUnsatisfiable(HttpExchange exchange, String type, long total) throws IOException {
+        Headers headers = responseHeaders(exchange, type);
+        headers.set("Accept-Ranges", "bytes");
+        headers.set("Content-Range", "bytes */" + total);
+        exchange.sendResponseHeaders(416, -1);
+        return new Transfer(0, "unsatisfiable");
+    }
+
+    private record Transfer(long bytes, String mode) {}
+    private record Span(long start, long end) {
+        private static final Span UNSATISFIABLE = new Span(-1, -1);
+        long length() { return end - start + 1; }
     }
 
     /** 异常链里有 VerifyError 时返回降级桩说明，否则空串。 */
@@ -678,10 +887,17 @@ public final class GuardProxyServer {
     private static void sendText(HttpExchange exchange, int code, String body) {
         try {
             byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-            exchange.getResponseHeaders().set("Content-Type", "text/plain; charset=utf-8");
-            exchange.sendResponseHeaders(code, bytes.length);
-            try (OutputStream out = exchange.getResponseBody()) {
-                out.write(bytes);
+            Headers headers = exchange.getResponseHeaders();
+            headers.remove("Content-Range");
+            headers.remove("Accept-Ranges");
+            headers.set("Content-Type", "text/plain; charset=utf-8");
+            if ("HEAD".equalsIgnoreCase(exchange.getRequestMethod())) {
+                headers.set("Content-Length", Integer.toString(bytes.length));
+                exchange.sendResponseHeaders(code, -1);
+            } else {
+                headers.remove("Content-Length");
+                exchange.sendResponseHeaders(code, bytes.length);
+                try (OutputStream out = exchange.getResponseBody()) { out.write(bytes); }
             }
         } catch (Throwable ignored) {
         } finally {
@@ -689,71 +905,92 @@ public final class GuardProxyServer {
         }
     }
 
-    private static void copy(InputStream in, OutputStream out) throws java.io.IOException {
-        byte[] buf = new byte[16 * 1024];
-        int n;
-        while ((n = in.read(buf)) != -1) {
-            out.write(buf, 0, n);
+    /** Fixed length or unknown length (-1); never signal a successful EOF after a read failure. */
+    private static long relay(HttpExchange exchange, int code, InputStream in, byte[] prefix, int first, long length)
+            throws IOException {
+        boolean completed = false;
+        try {
+            exchange.sendResponseHeaders(code, Math.max(0, length));
+            OutputStream out = exchange.getResponseBody();
+            out.write(prefix, 0, first);
+            out.flush();
+            long sent = first;
+            byte[] block = prefix.length == STREAM_BLOCK ? prefix : new byte[STREAM_BLOCK];
+            while (length < 0 || sent < length) {
+                int count = readBlock(in, block, length < 0 ? block.length : (int) Math.min(block.length, length - sent));
+                if (count < 0) {
+                    if (length >= 0) throw new EOFException("Incomplete proxy body");
+                    break;
+                }
+                out.write(block, 0, count);
+                out.flush();
+                sent += count;
+            }
+            out.close();
+            completed = true;
+            return sent;
+        } finally {
+            if (!completed && exchange.getResponseCode() != -1) {
+                // As in JavaProxyHandler, interrupt the channel close so a failed chunked relay
+                // doesn't write a successful terminating chunk. Don't poison the next request.
+                boolean interrupted = Thread.currentThread().isInterrupted();
+                Thread.currentThread().interrupt();
+                try { exchange.close(); }
+                finally { if (!interrupted) Thread.interrupted(); }
+            }
         }
-        out.flush();
+    }
+
+    private static int readBlock(InputStream in, byte[] block, int limit) throws IOException {
+        int count = in.read(block, 0, limit);
+        if (count == 0) throw new IOException("Proxy stream made no progress");
+        return count;
     }
 
     /** 最多预读 [limit] 字节；读满窗口但未见 EOF 时 complete=false（转流式输出）。 */
-    private static Prefetch prefetch(InputStream in, int limit) throws java.io.IOException {
-        java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream(Math.min(limit, 64 * 1024));
+    private static Prefetch prefetch(InputStream in, int limit) throws IOException {
+        PrefetchBuffer buffer = new PrefetchBuffer(Math.min(limit, 64 * 1024));
         byte[] buf = new byte[16 * 1024];
         while (buffer.size() < limit) {
             int room = Math.min(buf.length, limit - buffer.size());
-            int n = in.read(buf, 0, room);
-            if (n < 0) return new Prefetch(buffer.toByteArray(), true);
+            int n = readBlock(in, buf, room);
+            if (n < 0) return buffer.finish(true);
             buffer.write(buf, 0, n);
         }
-        return new Prefetch(buffer.toByteArray(), false);
+        return buffer.finish(false);
     }
 
-    private static final class Prefetch {
-        final byte[] bytes;
-        final boolean complete;
+    private record Prefetch(byte[] bytes, int count, boolean complete) {}
 
-        Prefetch(byte[] bytes, boolean complete) {
-            this.bytes = bytes;
-            this.complete = complete;
+    private static final class PrefetchBuffer extends ByteArrayOutputStream {
+        PrefetchBuffer(int capacity) { super(capacity); }
+
+        Prefetch finish(boolean complete) {
+            // No writes after ownership passes to the response.
+            return new Prefetch(buf, count, complete);
         }
     }
 
-    /**
-     * 解析 `Range: bytes=a-b` / `bytes=a-` / `bytes=-n`。
-     * 返回 [start, endInclusive]，无法解析或不必要时返回 null（按整份返回）。
-     */
-    private static long[] parseRange(String header, long total) {
-        if (header == null || total <= 0) return null;
-        String value = header.trim();
-        if (!value.toLowerCase(java.util.Locale.ROOT).startsWith("bytes=")) return null;
-        value = value.substring(6).trim();
-        int comma = value.indexOf(',');
-        if (comma > 0) value = value.substring(0, comma).trim();
-        int dash = value.indexOf('-');
-        if (dash < 0) return null;
-        String startText = value.substring(0, dash).trim();
-        String endText = value.substring(dash + 1).trim();
+    /** Unsupported/malformed ranges may be ignored. A valid but unsatisfiable range needs 416. */
+    private static Span parseRange(String header, long total) {
+        if (header == null) return null;
+        var match = SINGLE_RANGE.matcher(header.trim());
+        if (!match.matches()) return null;
+        String first = match.group(1);
+        String last = match.group(2);
         try {
-            long start;
-            long end;
-            if (startText.isEmpty()) {
-                // 后缀区间：最后 n 字节
-                long suffix = Long.parseLong(endText);
-                if (suffix <= 0) return null;
-                start = Math.max(0, total - suffix);
-                end = total - 1;
-            } else {
-                start = Long.parseLong(startText);
-                end = endText.isEmpty() ? total - 1 : Long.parseLong(endText);
+            if (first.isEmpty()) {
+                if (last.isEmpty()) return null;
+                long suffix = Long.parseLong(last);
+                if (suffix == 0 || total == 0) return Span.UNSATISFIABLE;
+                return new Span(Math.max(0, total - suffix), total - 1);
             }
-            if (start < 0 || start >= total) return null;
-            if (end >= total) end = total - 1;
+            long start = Long.parseLong(first);
+            long end = last.isEmpty() ? Long.MAX_VALUE : Long.parseLong(last);
             if (end < start) return null;
-            return new long[]{start, end};
-        } catch (Throwable t) {
+            if (start >= total) return Span.UNSATISFIABLE;
+            return new Span(start, Math.min(end, total - 1));
+        } catch (NumberFormatException invalid) {
             return null;
         }
     }

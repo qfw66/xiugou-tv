@@ -110,10 +110,11 @@ class _PushStreamDialogState extends State<PushStreamDialog> {
     if (candidates.length == 1) return candidates.single;
     return showAppDialog<String>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('选择要播放的媒体'),
-        content: SizedBox(
-          width: 540,
+      builder: (dialogContext) => CurtainDialog(
+        title: '选择要播放的媒体',
+        width: 588,
+        scroll: false,
+        body: SizedBox(
           height: 330,
           child: ListView.separated(
             itemCount: candidates.length,
@@ -204,17 +205,11 @@ class _PushStreamDialogState extends State<PushStreamDialog> {
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) _closing = true;
       },
-      child: Dialog(
-        backgroundColor: palette.panel,
-        insetPadding: const EdgeInsets.all(24),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppRadii.lg),
-          side: BorderSide(color: palette.borderStrong),
-        ),
+      child: CurtainDialogSurface(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 680),
           child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
+            padding: const EdgeInsets.all(AppSpacing.xl),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,

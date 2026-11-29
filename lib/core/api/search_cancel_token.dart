@@ -26,12 +26,13 @@ class SearchCancelToken {
     }
   }
 
-  /// 注册取消回调；若已取消则立即执行一次。
-  void onCancel(void Function() listener) {
+  /// 注册一次性回调。返回解除函数，供短请求完成后释放监听。
+  void Function() onCancel(void Function() listener) {
     if (_cancelled) {
       listener();
-      return;
+      return () {};
     }
     _listeners.add(listener);
+    return () => _listeners.remove(listener);
   }
 }

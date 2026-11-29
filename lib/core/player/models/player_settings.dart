@@ -12,7 +12,7 @@ class PlayerOption {
 
 /// 播放器与解码首选项（持久化于 %APPDATA%/XiugouTV/player_settings.json）。
 ///
-/// 所有字段在反序列化时做白名单 / 范围校验，非法或缺失值回落默认值，
+/// 反序列化时做白名单 / 范围校验；缺失或无法解析的值回落默认值，
 /// 保证旧版本或手工编辑的文件不会导致崩溃。
 class PlayerSettings {
   /// mpv `hwdec` 取值
@@ -69,6 +69,9 @@ class PlayerSettings {
   /// 关闭后控制条收起时画面底部不再留任何线条。
   final bool showMiniProgress;
 
+  /// 控制条显示时在时间轴上方显示匹配到的片名标识。默认开启。
+  final bool showPlaybackTitleLogo;
+
   /// 在播放器左上角显示实际视频宽高。默认关闭；尺寸未知时不显示。
   final bool showResolution;
 
@@ -76,8 +79,20 @@ class PlayerSettings {
   /// 关闭后出错只提示，由用户在线路抽屉里手动换。
   final bool autoLineSwitch;
 
+  /// 同站备用线路耗尽时尝试其他站点，默认关闭。
+  final bool autoCrossSiteSwitch;
+
   /// 点播自然结束或到达自定义片尾点时，是否接着播放下一集。
   final bool autoPlayNextEpisode;
+
+  /// 自动播放下一集时，是否提前缓冲下一集的媒体数据。
+  final bool preloadNextEpisode;
+
+  /// 当前集达到此进度后开始预加载（百分比）。
+  final int nextEpisodePreloadProgressPercent;
+
+  /// 下一集预加载的缓冲上限（MiB）。
+  final int nextEpisodePreloadBufferMiB;
 
   /// 长按快进主快捷键的临时倍速；松开恢复原倍速。
   final double holdRate;
@@ -124,9 +139,15 @@ class PlayerSettings {
     this.danmaku = DanmakuSettings.defaults,
     this.segmentsAutoApply = true,
     this.showMiniProgress = true,
+    this.showPlaybackTitleLogo = true,
     this.showResolution = false,
     this.autoLineSwitch = true,
+    this.autoCrossSiteSwitch = false,
     this.autoPlayNextEpisode = true,
+    this.preloadNextEpisode = true,
+    this.nextEpisodePreloadProgressPercent =
+        defaultNextEpisodePreloadProgressPercent,
+    this.nextEpisodePreloadBufferMiB = defaultNextEpisodePreloadBufferMiB,
     this.holdRate = defaultHoldRate,
     this.shortcuts = PlayerShortcutBindings.defaults,
     this.externalPlayer = ExternalPlayerSettings.defaults,
@@ -188,6 +209,12 @@ class PlayerSettings {
   static const int maxCacheSecs = 300;
   static const int minPicture = -100;
   static const int maxPicture = 100;
+  static const int minNextEpisodePreloadProgressPercent = 1;
+  static const int maxNextEpisodePreloadProgressPercent = 99;
+  static const int defaultNextEpisodePreloadProgressPercent = 80;
+  static const int minNextEpisodePreloadBufferMiB = 4;
+  static const int maxNextEpisodePreloadBufferMiB = 128;
+  static const int defaultNextEpisodePreloadBufferMiB = 32;
 
   static bool _allowed(List<PlayerOption> options, String value) =>
       options.any((o) => o.value == value);
@@ -224,6 +251,12 @@ class PlayerSettings {
     int integer(String key, int fallback, int min, int max) =>
         number(key, fallback.toDouble(), min.toDouble(), max.toDouble()).round();
 
+    int preloadInteger(String key, int fallback, int min, int max) {
+      final raw = json[key];
+      if (raw is! num || !raw.isFinite) return fallback;
+      return raw.clamp(min, max).round();
+    }
+
     return PlayerSettings(
       hwdec: normalizeHwdec(json['hwdec']?.toString()),
       defaultVolume: number('defaultVolume', 100, 0, 100),
@@ -243,9 +276,24 @@ class PlayerSettings {
       danmaku: DanmakuSettings.fromJson(json['danmaku']),
       segmentsAutoApply: json['segmentsAutoApply'] != false,
       showMiniProgress: json['showMiniProgress'] != false,
+      showPlaybackTitleLogo: json['showPlaybackTitleLogo'] != false,
       showResolution: json['showResolution'] == true,
       autoLineSwitch: json['autoLineSwitch'] != false,
+      autoCrossSiteSwitch: json['autoCrossSiteSwitch'] == true,
       autoPlayNextEpisode: json['autoPlayNextEpisode'] != false,
+      preloadNextEpisode: json['preloadNextEpisode'] != false,
+      nextEpisodePreloadProgressPercent: preloadInteger(
+        'nextEpisodePreloadProgressPercent',
+        defaultNextEpisodePreloadProgressPercent,
+        minNextEpisodePreloadProgressPercent,
+        maxNextEpisodePreloadProgressPercent,
+      ),
+      nextEpisodePreloadBufferMiB: preloadInteger(
+        'nextEpisodePreloadBufferMiB',
+        defaultNextEpisodePreloadBufferMiB,
+        minNextEpisodePreloadBufferMiB,
+        maxNextEpisodePreloadBufferMiB,
+      ),
       holdRate: _pickHoldRate(json['holdRate']),
       shortcuts: PlayerShortcutBindings.fromJson(json['shortcuts']),
       externalPlayer: ExternalPlayerSettings.fromJson(json['externalPlayer']),
@@ -278,9 +326,14 @@ class PlayerSettings {
         'danmaku': danmaku.toJson(),
         'segmentsAutoApply': segmentsAutoApply,
         'showMiniProgress': showMiniProgress,
+        'showPlaybackTitleLogo': showPlaybackTitleLogo,
         'showResolution': showResolution,
         'autoLineSwitch': autoLineSwitch,
+        'autoCrossSiteSwitch': autoCrossSiteSwitch,
         'autoPlayNextEpisode': autoPlayNextEpisode,
+        'preloadNextEpisode': preloadNextEpisode,
+        'nextEpisodePreloadProgressPercent': nextEpisodePreloadProgressPercent,
+        'nextEpisodePreloadBufferMiB': nextEpisodePreloadBufferMiB,
         'holdRate': holdRate,
         'shortcuts': shortcuts.toJson(),
         'externalPlayer': externalPlayer.toJson(),
@@ -334,9 +387,14 @@ class PlayerSettings {
     DanmakuSettings? danmaku,
     bool? segmentsAutoApply,
     bool? showMiniProgress,
+    bool? showPlaybackTitleLogo,
     bool? showResolution,
     bool? autoLineSwitch,
+    bool? autoCrossSiteSwitch,
     bool? autoPlayNextEpisode,
+    bool? preloadNextEpisode,
+    int? nextEpisodePreloadProgressPercent,
+    int? nextEpisodePreloadBufferMiB,
     double? holdRate,
     PlayerShortcutBindings? shortcuts,
     ExternalPlayerSettings? externalPlayer,
@@ -362,9 +420,16 @@ class PlayerSettings {
       danmaku: danmaku ?? this.danmaku,
       segmentsAutoApply: segmentsAutoApply ?? this.segmentsAutoApply,
       showMiniProgress: showMiniProgress ?? this.showMiniProgress,
+      showPlaybackTitleLogo: showPlaybackTitleLogo ?? this.showPlaybackTitleLogo,
       showResolution: showResolution ?? this.showResolution,
       autoLineSwitch: autoLineSwitch ?? this.autoLineSwitch,
+      autoCrossSiteSwitch: autoCrossSiteSwitch ?? this.autoCrossSiteSwitch,
       autoPlayNextEpisode: autoPlayNextEpisode ?? this.autoPlayNextEpisode,
+      preloadNextEpisode: preloadNextEpisode ?? this.preloadNextEpisode,
+      nextEpisodePreloadProgressPercent:
+          nextEpisodePreloadProgressPercent ?? this.nextEpisodePreloadProgressPercent,
+      nextEpisodePreloadBufferMiB:
+          nextEpisodePreloadBufferMiB ?? this.nextEpisodePreloadBufferMiB,
       holdRate: holdRate ?? this.holdRate,
       shortcuts: shortcuts ?? this.shortcuts,
       externalPlayer: externalPlayer ?? this.externalPlayer,
@@ -395,9 +460,14 @@ class PlayerSettings {
       other.danmaku == danmaku &&
       other.segmentsAutoApply == segmentsAutoApply &&
       other.showMiniProgress == showMiniProgress &&
+      other.showPlaybackTitleLogo == showPlaybackTitleLogo &&
       other.showResolution == showResolution &&
       other.autoLineSwitch == autoLineSwitch &&
+      other.autoCrossSiteSwitch == autoCrossSiteSwitch &&
       other.autoPlayNextEpisode == autoPlayNextEpisode &&
+      other.preloadNextEpisode == preloadNextEpisode &&
+      other.nextEpisodePreloadProgressPercent == nextEpisodePreloadProgressPercent &&
+      other.nextEpisodePreloadBufferMiB == nextEpisodePreloadBufferMiB &&
       other.holdRate == holdRate &&
       other.shortcuts == shortcuts &&
       other.externalPlayer == externalPlayer &&
@@ -408,6 +478,8 @@ class PlayerSettings {
   @override
   int get hashCode => Object.hashAll([hwdec, defaultVolume, defaultRate, audioChannels, audioDelayMs,
       toneMapping, scale, brightness, contrast, saturation, gamma, cacheSecs, hideWindowTitleBar,
-      danmakuEnabled, danmaku, segmentsAutoApply, showMiniProgress, showResolution, autoLineSwitch, autoPlayNextEpisode, holdRate, shortcuts,
+      danmakuEnabled, danmaku, segmentsAutoApply, showMiniProgress, showPlaybackTitleLogo,
+      showResolution, autoLineSwitch, autoCrossSiteSwitch, autoPlayNextEpisode, preloadNextEpisode,
+      nextEpisodePreloadProgressPercent, nextEpisodePreloadBufferMiB, holdRate, shortcuts,
       externalPlayer, autoHideCursor, browserHeaders, autoDetectLiveDirectMode]);
 }

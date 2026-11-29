@@ -1,6 +1,7 @@
 package com.fongmi.companion;
 
 import com.fongmi.companion.agent.CallRegistry;
+import com.fongmi.companion.hardshell.FishNativeService;
 import com.github.catvod.crawler.Spider;
 import com.github.catvod.crawler.SpiderNull;
 import com.github.catvod.utils.DebugLog;
@@ -525,10 +526,14 @@ public class SpiderServer {
             cause.printStackTrace();
             DebugLog.line("RPC", "error " + tag + ": " + cause);
             // 响应分三层：error=面向用户的人话；stage=内部阶段；detail=技术细节（只在日志/探针用）
-            String stage = failure != null ? failure.stage : ParseStage.CALL;
-            String detail = failure != null ? failure.detail : String.valueOf(cause.getMessage());
-            sendJsonResponse(exchange, 500, "{\"code\":-1,\"error\":\"站点暂不可用\",\"stage\":\""
-                    + escapeJson(stage) + "\",\"detail\":\"" + escapeJson(detail) + "\"}");
+            FishNativeService.Failure fish = FishNativeService.SessionUnavailable.find(cause);
+            String stage = fish != null ? ParseStage.FISH_SESSION : failure != null ? failure.stage : ParseStage.CALL;
+            String detail = fish != null ? fish.reason() : failure != null ? failure.detail : String.valueOf(cause.getMessage());
+            String message = ParseStage.FISH_SESSION.equals(stage)
+                    ? "Fish 原生会话已中断，请稍后重试当前站点"
+                    : cause instanceof PgPlaybackRoute.Unavailable ? PgPlaybackRoute.Unavailable.USER_MESSAGE : "站点暂不可用";
+            sendJsonResponse(exchange, 500, JsonCodec.stringify(Map.of("code", -1, "error", message,
+                    "stage", stage, "detail", detail)));
             return null;
         } catch (CancellationException cancelled) {
             sendJsonResponse(exchange, 499, "{\"code\":-1,\"error\":\"cancelled\"}");
@@ -704,6 +709,9 @@ public class SpiderServer {
             ParseStage.fail(ParseStage.INIT, detail);
             throw new IllegalStateException(detail);
         }
+        if ("detailContent".equals(method) && isEmptyDetail(result) && loader.recordFishFailure(spider)) {
+            throw new IllegalStateException(ParseStage.current().detail);
+        }
         // invariant: an upstream error page swallowed by the payload must not become a valid empty listing.
         ParseStage.Failure upstream = ParseStage.current();
         if (upstream != null && ParseStage.UPSTREAM.equals(upstream.stage) && isEmptyListing(method, result)) {
@@ -715,12 +723,26 @@ public class SpiderServer {
         // 统一改写成 `/proxy/<base64url>`，播放器与 curl 都可用。
         // 网盘直链：载荷把直链包进 8096 多线程代理（ARM 原生库，Windows 起不来），拆壳直连。
         if (result != null && "playerContent".equals(method)) {
+            result = PgPlaybackRoute.check(result, spider.getClass().getClassLoader());
             result = NetdiskProxyUnwrap.unwrap(result);
         }
         // 配置中心入口（局域网 IP:19988/config）也换成本机代理地址：代理只绑回环（issue #6）。
         return result != null
                 ? GuardProxyServer.rewriteLocalProxyUrls(result, spider.getClass().getClassLoader())
                 : "";
+    }
+
+    private static boolean isEmptyDetail(String result) {
+        if (result == null || result.isBlank()) return true;
+        try {
+            Object value = new org.json.JSONTokener(result).nextValue();
+            if (value instanceof org.json.JSONArray array) return array.length() == 0;
+            if (value instanceof org.json.JSONObject object) {
+                org.json.JSONArray list = object.optJSONArray("list");
+                return object.length() == 0 || (list != null && list.length() == 0);
+            }
+        } catch (org.json.JSONException ignored) {}
+        return false;
     }
 
     private static boolean isPendingCatalog(String method, String result) {

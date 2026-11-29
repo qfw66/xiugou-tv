@@ -12,6 +12,7 @@ import 'core/net/http_client_factory.dart';
 import 'core/danmaku/danmaku_api.dart';
 import 'core/player/mpv_player_engine.dart';
 import 'core/settings/models/appearance_preferences.dart';
+import 'core/settings/models/network_preferences.dart';
 import 'core/settings/settings_repository.dart';
 import 'core/storage/app_data_reset.dart';
 import 'core/storage/data_directory_manager.dart';
@@ -72,12 +73,15 @@ Future<void> main() async {
     configRepository.setHistoryIncognito(settingsRepository.historyPreferences.incognito);
     settingsRepository.historyPreferencesStream.listen(
         (preferences) => configRepository.setHistoryIncognito(preferences.incognito));
-    // §14 安全 DNS：未经工厂创建的 HttpClient（如普通海报 NetworkImage）也接管建连；
-    // 选择跟随网络偏好实时切换（读取失败时偏好为默认「关闭」）。
+    void applyNetworkPreferences(NetworkPreferences preferences) {
+      HttpClientFactory.configureOutboundProxy(preferences,
+          systemProxy: DanmakuApi.systemProxy);
+      HttpClientFactory.configureDoh(preferences.endpoint);
+    }
+
     HttpClientFactory.installGlobalOverrides();
-    HttpClientFactory.configureDoh(settingsRepository.networkPreferences.endpoint);
-    settingsRepository.networkPreferencesStream.listen(
-        (preferences) => HttpClientFactory.configureDoh(preferences.endpoint));
+    applyNetworkPreferences(settingsRepository.networkPreferences);
+    settingsRepository.networkPreferencesStream.listen(applyNetworkPreferences);
 
     final companionManager = CompanionProcessManager();
     // §59 站源直连被重置时改走 Windows 系统代理（只在系统代理开启时生效）
@@ -90,14 +94,25 @@ Future<void> main() async {
       statusStream: playerEngine.statusStream,
       manager: companionManager,
     );
+    ProviderContainer? appScope;
     final windowManager = DesktopWindowManager(
       configRepository: configRepository,
       beforeClose: () async {
+        final scope = appScope;
+        final spec = scope?.read(activePlaySpecProvider);
+        Future<void>? writeProgress;
+        if (scope != null && spec != null && !spec.isLive) {
+          final history = scope.read(playbackHistoryTrackerProvider);
+          await history.captureExitSnapshot(spec);
+          writeProgress = history.stop();
+        }
         try {
           await playerEngine.stop().timeout(const Duration(milliseconds: 500));
         } catch (_) {
           // 停播失败 / 超时不阻断关闭：进程退出时 mpv 随之结束
         }
+        await writeProgress?.timeout(const Duration(milliseconds: 500),
+            onTimeout: () {});
         await playbackLease.dispose();
         await companionManager.shutdown();
       },
@@ -141,7 +156,10 @@ Future<void> main() async {
           settingsRepositoryProvider.overrideWithValue(settingsRepository),
           startupEntryProvider.overrideWithValue(startupEntry),
         ],
-        child: const XiugouTvApp(),
+        child: Builder(builder: (context) {
+          appScope = ProviderScope.containerOf(context, listen: false);
+          return const XiugouTvApp();
+        }),
       ),
     );
 

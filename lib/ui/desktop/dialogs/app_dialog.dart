@@ -1,16 +1,20 @@
 import 'package:animations/animations.dart';
 import 'package:flutter/material.dart';
 
+import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
+import '../widgets/focus_ring.dart';
+import '../components/curtain_button.dart';
+import 'escape_closable.dart';
 
 /// Uses DialogRoute so barrier, focus traversal, PopScope and route observers
 /// retain their normal behavior. Only the visual transition is replaced.
 class AppDialogRoute<T> extends DialogRoute<T> {
   AppDialogRoute({
     required super.context,
-    required super.builder,
+    required WidgetBuilder builder,
     super.themes,
-    super.barrierColor,
+    Color? barrierColor,
     super.barrierDismissible = true,
     super.barrierLabel,
     super.useSafeArea,
@@ -18,7 +22,12 @@ class AppDialogRoute<T> extends DialogRoute<T> {
     super.anchorPoint,
     super.traversalEdgeBehavior = TraversalEdgeBehavior.closedLoop,
     super.requestFocus,
-  }) : _reduced = AppMotion.reduced(context);
+  }) : _reduced = AppMotion.reduced(context),
+       super(
+         builder: (context) =>
+             EscapeClosable(autofocus: false, child: builder(context)),
+         barrierColor: barrierColor ?? AppPalette.of(context).scrim,
+       );
 
   final bool _reduced;
 
@@ -70,7 +79,7 @@ Future<T?> showAppDialog<T>({
           barrierColor ??
           DialogTheme.of(context).barrierColor ??
           Theme.of(context).dialogTheme.barrierColor ??
-          Colors.black54,
+          context.palette.scrim,
       barrierLabel: barrierLabel,
       useSafeArea: useSafeArea,
       settings: routeSettings,
@@ -79,4 +88,248 @@ Future<T?> showAppDialog<T>({
       requestFocus: requestFocus,
     ),
   );
+}
+
+/// Shared surface for dialogs whose body already owns its layout and scrolling.
+class CurtainDialogSurface extends StatelessWidget {
+  const CurtainDialogSurface({
+    super.key,
+    required this.child,
+    this.insetPadding,
+  });
+  final Widget child;
+  final EdgeInsets? insetPadding;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final radius = BorderRadius.circular(AppRadii.lg);
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      insetPadding: insetPadding ?? const EdgeInsets.all(AppSpacing.xl),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: radius,
+          boxShadow: AppShadows.level3(Theme.of(context).brightness),
+        ),
+        child: Material(
+          color: p.s1,
+          shape: RoundedRectangleBorder(
+            borderRadius: radius,
+            side: BorderSide(color: p.line),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: child,
+        ),
+      ),
+    );
+  }
+}
+
+class CurtainDialog extends StatelessWidget {
+  const CurtainDialog({
+    super.key,
+    required this.title,
+    required this.body,
+    this.actions = const [],
+    this.width = 480,
+    this.onClose,
+    this.scroll = true,
+  });
+  final String title;
+  final Widget body;
+  final List<Widget> actions;
+  final double width;
+  final VoidCallback? onClose;
+  final bool scroll;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final text = Theme.of(context).textTheme;
+    final content = DefaultTextStyle.merge(
+      style: text.bodyMedium?.copyWith(color: p.t2),
+      child: body,
+    );
+    return CurtainDialogSurface(
+      child: SizedBox(
+        width: width,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppSpacing.xl,
+                20,
+                AppSpacing.lg,
+                AppSpacing.sm,
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Semantics(
+                      header: true,
+                      child: Text(title, style: text.titleLarge),
+                    ),
+                  ),
+                  if (onClose != null) ...[
+                    const SizedBox(width: AppSpacing.md),
+                    FocusOutline(
+                      radius: AppRadii.pill,
+                      child: SizedBox.square(
+                        dimension: 28,
+                        child: IconButton(
+                          tooltip: '关闭',
+                          onPressed: onClose,
+                          padding: EdgeInsets.zero,
+                          icon: const Icon(Icons.close_rounded, size: 18),
+                          color: p.t3,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            Flexible(
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  AppSpacing.xl,
+                  AppSpacing.xs,
+                  AppSpacing.xl,
+                  actions.isEmpty ? AppSpacing.xl : AppSpacing.lg,
+                ),
+                child: scroll
+                    ? SingleChildScrollView(primary: false, child: content)
+                    : content,
+              ),
+            ),
+            if (actions.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  AppSpacing.xl,
+                  AppSpacing.md,
+                  AppSpacing.xl,
+                  AppSpacing.xl,
+                ),
+                child: Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: AppSpacing.sm,
+                  runSpacing: AppSpacing.sm,
+                  children: actions,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Compact form field with an external label; used by the import dialogs.
+class CurtainDialogField extends StatelessWidget {
+  const CurtainDialogField({
+    super.key,
+    required this.label,
+    required this.controller,
+    this.hint,
+    this.helper,
+    this.icon,
+    this.minLines = 1,
+    this.maxLines = 1,
+    this.enabled = true,
+    this.readOnly = false,
+  });
+
+  final String label;
+  final TextEditingController controller;
+  final String? hint, helper;
+  final IconData? icon;
+  final int minLines, maxLines;
+  final bool enabled, readOnly;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    OutlineInputBorder border(Color color) => OutlineInputBorder(
+      borderRadius: BorderRadius.circular(AppRadii.sm),
+      borderSide: BorderSide(color: color),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      spacing: 6,
+      children: [
+        ExcludeSemantics(child: Text(label, style: TextStyle(
+          color: p.t1, fontSize: AppType.label, fontWeight: FontWeight.w500,
+        ))),
+        Semantics(
+          label: label,
+          child: TextField(
+            controller: controller,
+            enabled: enabled,
+            readOnly: readOnly,
+            minLines: minLines,
+            maxLines: maxLines,
+            style: TextStyle(color: p.t1, fontSize: AppType.label, height: 1.4),
+            decoration: InputDecoration(
+              hintText: hint,
+              hintStyle: TextStyle(color: p.t3),
+              prefixIcon: icon == null ? null : Icon(icon, size: 16),
+              prefixIconColor: p.t3,
+              prefixIconConstraints: const BoxConstraints(minWidth: 32, minHeight: 36),
+              constraints: const BoxConstraints(minHeight: 36),
+              isDense: true,
+              filled: true,
+              fillColor: p.s2,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              border: border(p.lineStrong),
+              enabledBorder: border(p.lineStrong),
+              disabledBorder: border(p.line),
+              focusedBorder: border(p.focus),
+            ),
+          ),
+        ),
+        if (helper case final text?)
+          Text(text, style: TextStyle(color: p.t3, fontSize: AppType.caption, height: 1.5)),
+      ],
+    );
+  }
+}
+
+Future<bool> confirmCurtainAction({
+  required BuildContext context,
+  required String title,
+  required String message,
+  required String confirmLabel,
+  Key? confirmKey,
+  bool destructive = true,
+}) async {
+  final confirmed = await showAppDialog<bool>(
+    context: context,
+    builder: (dialog) => CurtainDialog(
+      title: title,
+      width: destructive ? 400 : 480,
+      body: Text(message),
+      actions: [
+        CurtainButton(
+          label: '取消',
+          autofocus: true,
+          variant: CurtainButtonVariant.secondary,
+          onPressed: () => Navigator.of(dialog).pop(false),
+        ),
+        CurtainButton(
+          key: confirmKey,
+          label: confirmLabel,
+          variant: destructive
+              ? CurtainButtonVariant.danger
+              : CurtainButtonVariant.primary,
+          onPressed: () => Navigator.of(dialog).pop(true),
+        ),
+      ],
+    ),
+  );
+  return confirmed ?? false;
 }

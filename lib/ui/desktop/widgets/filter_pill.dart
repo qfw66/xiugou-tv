@@ -10,15 +10,22 @@ import 'focus_ring.dart';
 class FilterPill extends StatefulWidget {
   final String label;
   final int? count;
+  final IconData? icon, trailingIcon;
   final bool isSelected;
   final VoidCallback onTap;
+  final bool subtle, noResults, compact;
 
   const FilterPill({
     super.key,
     required this.label,
     this.count,
+    this.icon,
+    this.trailingIcon,
+    this.compact = false,
     required this.isSelected,
     required this.onTap,
+    this.subtle = false,
+    this.noResults = false,
   });
 
   @override
@@ -32,8 +39,6 @@ class _FilterPillState extends State<FilterPill> {
   Widget build(BuildContext context) {
     final isSelected = widget.isSelected;
     final palette = context.palette;
-    // 选中态底色是品牌色，文字用 onPrimary（随明暗反转）保证对比度。
-    final onAccent = Theme.of(context).colorScheme.onPrimary;
 
     return FocusRing(
       onTap: widget.onTap,
@@ -45,84 +50,123 @@ class _FilterPillState extends State<FilterPill> {
         cursor: SystemMouseCursors.click,
         child: GestureDetector(
           onTap: widget.onTap,
-          child: AnimatedContainer(
-            duration: _isHovered ? AppMotion.enter : AppMotion.exit,
-            curve: AppMotion.ease,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-            decoration: BoxDecoration(
-              color: isSelected
-                  ? palette.accent
-                  : _isHovered
-                      ? palette.accentWash
-                      : palette.card,
-              borderRadius: BorderRadius.circular(AppRadii.pill),
-              border: Border.all(
-                color: isSelected
-                    ? palette.accentInk.withValues(alpha: 0.6)
-                    : _isHovered
-                        ? palette.accentInk.withValues(alpha: 0.35)
-                        : context.glassBorder,
-                width: 1.0,
+          child: CustomPaint(
+            foregroundPainter: widget.noResults && !isSelected
+                ? _DashedPill(palette.ctl)
+                : null,
+            child: AnimatedContainer(
+              duration: AppMotion.hover,
+              curve: AppMotion.ease,
+              constraints: BoxConstraints(
+                minHeight: widget.subtle || widget.compact ? 28 : 32,
               ),
-              boxShadow: isSelected
-                  ? [
-                      BoxShadow(
-                        color: palette.accentInk.withValues(alpha: 0.20),
-                        blurRadius: 8,
-                        offset: const Offset(0, 2),
+              padding: EdgeInsets.symmetric(
+                horizontal: widget.subtle || widget.compact ? 12 : 14,
+              ),
+              decoration: BoxDecoration(
+                color: isSelected
+                    ? palette.wash
+                    : _isHovered
+                    ? palette.s3
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(AppRadii.pill),
+                border: Border.all(
+                  color: isSelected
+                      ? palette.selectionOutline
+                      : widget.subtle || widget.noResults
+                      ? Colors.transparent
+                      : _isHovered
+                      ? palette.ctl
+                      : palette.lineStrong,
+                  width: 1.0,
+                ),
+              ),
+              alignment: Alignment.center,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (widget.icon != null) ...[
+                    Icon(
+                      widget.icon,
+                      size: 15,
+                      color: isSelected ? palette.ink : palette.t2,
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 220),
+                    child: Text(
+                      widget.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: AppType.label,
+                        fontWeight: FontWeight.w500,
+                        color: isSelected
+                            ? palette.ink
+                            : _isHovered
+                            ? palette.textTitle
+                            : widget.noResults
+                            ? palette.t3
+                            : palette.t2,
                       ),
-                    ]
-                  : null,
-            ),
-            alignment: Alignment.center,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 220),
-                  child: Text(
-                    widget.label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: AppType.body,
-                      fontWeight:
-                          isSelected ? FontWeight.bold : FontWeight.w500,
-                      color: isSelected
-                          ? onAccent
-                          : _isHovered
-                              ? palette.textTitle
-                              : palette.textBody,
                     ),
                   ),
-                ),
-                if (widget.count != null) ...[
-                  const SizedBox(width: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 6, vertical: 1.5),
-                    decoration: BoxDecoration(
-                      color: isSelected
-                          ? onAccent.withValues(alpha: 0.18)
-                          : palette.border,
-                      borderRadius: BorderRadius.circular(AppRadii.pill),
-                    ),
-                    child: Text(
+                  if (widget.count != null) ...[
+                    const SizedBox(width: 6),
+                    Text(
                       '${widget.count}',
                       style: TextStyle(
                         fontSize: AppType.caption,
-                        fontWeight: FontWeight.bold,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                        color: isSelected ? onAccent : palette.textDim,
+                        fontWeight: FontWeight.w500,
+                        fontFeatures: AppType.numbers,
+                        color: isSelected ? palette.ink : palette.t3,
                       ),
                     ),
-                  ),
+                  ],
+                  if (widget.trailingIcon != null) ...[
+                    const SizedBox(width: 6),
+                    Icon(widget.trailingIcon, size: 15, color: palette.t2),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
         ),
       ),
     );
   }
+}
+
+class _DashedPill extends CustomPainter {
+  const _DashedPill(this.color);
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = (Offset.zero & size).deflate(.5);
+    if (rect.isEmpty) return;
+    final path = Path()
+      ..addRRect(
+        RRect.fromRectAndRadius(rect, Radius.circular(rect.height / 2)),
+      );
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1;
+    for (final metric in path.computeMetrics()) {
+      for (var offset = 0.0; offset < metric.length; offset += 7) {
+        canvas.drawPath(
+          metric.extractPath(
+            offset,
+            (offset + 4).clamp(0, metric.length).toDouble(),
+          ),
+          paint,
+        );
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_DashedPill oldDelegate) => color != oldDelegate.color;
 }
