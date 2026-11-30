@@ -50,22 +50,31 @@ typedef _CandidateBinding = ({DanmakuSource source, DanmakuCandidate candidate})
 /// 按播放会话加载弹幕：起播 / 换集时 [load]，退出时 [clear]。
 /// 同片同集换线不重拉；匹配、缓存和取消均按真实接口隔离。
 class DanmakuController extends ValueNotifier<DanmakuState> {
-  /// [source] 是用户偏好；[automaticSources] 缺省时使用当前构建配置的接口。
+  /// [source] 是用户偏好；[automaticSources] 缺省时使用当前构建配置的接口 + 自定义接口。
+  /// [customApiUrl] 是用户在设置里填的自定义接口地址（可含令牌路径）。
   /// 已提供的 [api] 只用于固定接口；自动模式按实际接口分别创建客户端。
   DanmakuController({
     DanmakuApi? api,
     DanmakuCache? cache,
     DanmakuSource source = DanmakuSource.primary,
+    String customApiUrl = '',
     Iterable<DanmakuSource>? automaticSources,
     DanmakuApi Function(DanmakuSource)? apiFactory,
   })  : _cache = cache,
         _source = source,
-        _automaticSources = {
-          for (final item in automaticSources ?? configuredDanmakuSources)
-            if (item != DanmakuSource.automatic) item,
-        }.toList(growable: false),
-        _apiFactory = apiFactory ?? ((source) => DanmakuApi(source: source)),
+        _customApiUrl = normalizeDanmakuBase(customApiUrl),
+        _automaticSourceOverride = automaticSources == null
+            ? null
+            : {
+                for (final item in automaticSources)
+                  if (item != DanmakuSource.automatic) item,
+              }.toList(growable: false),
         super(const DanmakuState()) {
+    _apiFactory = apiFactory ??
+        ((source) => DanmakuApi(
+              source: source,
+              base: danmakuApiBaseFor(source, customBase: _customApiUrl),
+            ));
     if (api != null) {
       if (source == DanmakuSource.automatic) {
         api.close();
@@ -76,10 +85,18 @@ class DanmakuController extends ValueNotifier<DanmakuState> {
   }
 
   final DanmakuCache? _cache;
-  final List<DanmakuSource> _automaticSources;
-  final DanmakuApi Function(DanmakuSource) _apiFactory;
+
+  /// 宿主显式指定的自动路由（测试 / 调用方）；为 null 时按当前可用接口实时计算，
+  /// 这样用户改了自定义地址不用重建控制器。
+  final List<DanmakuSource>? _automaticSourceOverride;
+  List<DanmakuSource> get _automaticSources =>
+      _automaticSourceOverride ??
+      configuredDanmakuSources(customBase: _customApiUrl);
+
+  late final DanmakuApi Function(DanmakuSource) _apiFactory;
   final _apis = <DanmakuSource, DanmakuApi>{};
   DanmakuSource _source;
+  String _customApiUrl;
   int _contextRevision = 0;
   DanmakuCancelToken? _searchToken;
   final _candidateOrigins = Expando<({DanmakuSource source, int revision})>();
@@ -88,6 +105,9 @@ class DanmakuController extends ValueNotifier<DanmakuState> {
 
   /// 用户偏好，不随每集实际返回结果的接口变化。
   DanmakuSource get source => _source;
+
+  /// 当前生效的自定义接口地址（已规范化；空串 = 未填）。
+  String get customApiUrl => _customApiUrl;
 
   List<DanmakuSource> get _routes =>
       _source == DanmakuSource.automatic ? _automaticSources : [_source];
@@ -273,6 +293,39 @@ class DanmakuController extends ValueNotifier<DanmakuState> {
     _key = key ?? '';
     _set(DanmakuState(requestKey: key));
     if (query == null || revision != _contextRevision || !identical(query, _query)) return;
+    await load(
+      name: query.name,
+      episode: query.episode,
+      episodeIndex: query.episodeIndex,
+      episodeCount: query.episodeCount,
+      yearHint: query.yearHint,
+      scope: _scope,
+    );
+  }
+
+  /// 用户在设置里改了自定义接口地址：作废在用的客户端，必要时重新加载当前集。
+  ///
+  /// 地址参与客户端实例创建，所以不能只改字段；同时同一集的请求键不变，
+  /// 不重置上下文的话 [load] 会直接去重返回、拿到旧地址的结果。
+  Future<void> updateCustomApiUrl(String url) async {
+    final next = normalizeDanmakuBase(url);
+    if (_disposed || next == _customApiUrl) return;
+    _customApiUrl = next;
+    _closeApis();
+    if (_source != DanmakuSource.custom && _source != DanmakuSource.automatic) {
+      return;
+    }
+    final query = _query;
+    if (query == null) return;
+    _token?.cancel();
+    _token = null;
+    _cancelSearch();
+    _manualKey = null;
+    _manualBinding = null;
+    _key = '';
+    // 清掉旧的状态：不清的话 [load] 会因「同一请求键 + 已完成」直接去重返回，
+    // 屏幕上的还是旧地址拉下来的弹幕。
+    _set(const DanmakuState());
     await load(
       name: query.name,
       episode: query.episode,

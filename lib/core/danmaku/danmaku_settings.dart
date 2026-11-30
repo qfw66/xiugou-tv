@@ -6,6 +6,7 @@ import 'danmaku_source.dart';
 class DanmakuSettings {
   const DanmakuSettings({
     this.source = DanmakuSource.automatic,
+    this.customApiUrl = '',
     this.blockScroll = false,
     this.blockTop = false,
     this.blockBottom = false,
@@ -29,6 +30,12 @@ class DanmakuSettings {
 
   /// 自动匹配与手动搜索共用的弹幕接口。
   final DanmakuSource source;
+
+  /// 用户自己填的弹幕服务地址（可含令牌路径），留空 = 只用内置接口。
+  ///
+  /// 与内置地址不同，它不依赖构建配置，存在 `player_settings.json` 里，
+  /// 填写后「弹幕接口」多一项「自定义接口」，实例化见 `danmaku_api.dart`。
+  final String customApiUrl;
 
   // ---- 屏蔽（按类型）----
   final bool blockScroll;
@@ -146,6 +153,9 @@ class DanmakuSettings {
 
     return DanmakuSettings(
       source: DanmakuSource.fromJson(raw['source']),
+      customApiUrl: raw['customApiUrl'] is String
+          ? (raw['customApiUrl'] as String).trim()
+          : '',
       blockScroll: flag('blockScroll', false),
       blockTop: flag('blockTop', false),
       blockBottom: flag('blockBottom', false),
@@ -168,6 +178,7 @@ class DanmakuSettings {
 
   Map<String, dynamic> toJson() => {
         'source': source.id,
+        'customApiUrl': customApiUrl,
         'blockScroll': blockScroll,
         'blockTop': blockTop,
         'blockBottom': blockBottom,
@@ -189,6 +200,7 @@ class DanmakuSettings {
 
   DanmakuSettings copyWith({
     DanmakuSource? source,
+    String? customApiUrl,
     bool? blockScroll,
     bool? blockTop,
     bool? blockBottom,
@@ -209,6 +221,7 @@ class DanmakuSettings {
   }) =>
       DanmakuSettings(
         source: source ?? this.source,
+        customApiUrl: customApiUrl ?? this.customApiUrl,
         blockScroll: blockScroll ?? this.blockScroll,
         blockTop: blockTop ?? this.blockTop,
         blockBottom: blockBottom ?? this.blockBottom,
@@ -232,6 +245,7 @@ class DanmakuSettings {
   bool operator ==(Object other) =>
       other is DanmakuSettings &&
       other.source == source &&
+      other.customApiUrl == customApiUrl &&
       other.blockScroll == blockScroll &&
       other.blockTop == blockTop &&
       other.blockBottom == blockBottom &&
@@ -251,7 +265,7 @@ class DanmakuSettings {
       other.mergeDuplicates == mergeDuplicates;
 
   @override
-  int get hashCode => Object.hash(source, blockScroll, blockTop, blockBottom, blockColorful, blockAdvanced, area, pipArea,
-      opacity, fontWeight, strokeWidth, fontSize, fullscreenFontSize, scrollDuration, fixedDuration, lineHeight,
-      density, mergeDuplicates);
+  int get hashCode => Object.hash(source, customApiUrl, blockScroll, blockTop, blockBottom, blockColorful, blockAdvanced,
+      area, pipArea, opacity, fontWeight, strokeWidth, fontSize, fullscreenFontSize, scrollDuration, fixedDuration,
+      lineHeight, density, mergeDuplicates);
 }

@@ -6,7 +6,10 @@ class PlayerSettingsPanel extends StatefulWidget {
 
   final PlayerSettingsApplication? application;
 
-  /// §43 是否显示「弹幕」分组（null = 跟随 [danmakuServiceConfigured]）
+  /// §43 是否显示「弹幕」分组（null = 总是显示）
+  ///
+  /// 以前只有内置接口可用，所以未配置就整组隐藏；现在用户可以在分组里自己填
+  /// 「自定义接口」地址，分组必须能看到，否则源码构建根本没法开启弹幕。
   final bool? danmakuAvailable;
 
   /// 第三方播放器程序选择器；缺省使用系统 .exe 文件选择框。
@@ -64,6 +67,11 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
     unawaited(_saveWithStatus(settingsRepository.updatePlayerSettings(next)));
   }
 
+  /// 弹幕「恢复默认」的目标值：外观 / 屏蔽 / 速度回默认，自定义接口地址保留
+  /// （它属于「连接」而不是「外观」，清掉会直接弄丢可用配置）。
+  static DanmakuSettings _danmakuDefaultsFor(DanmakuSettings current) =>
+      DanmakuSettings.defaults.copyWith(customApiUrl: current.customApiUrl);
+
   /// 切换「片头片尾跳过」总开关（先落盘，失败走统一状态提示）。
   Future<void> _setPlaySkipEnabled(bool enabled) {
     final repository = settingsRepository;
@@ -83,7 +91,9 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
         final s = snapshot.data ?? settingsRepository.playerSettings;
         final preloadOptionsEnabled =
             s.autoPlayNextEpisode && s.preloadNextEpisode;
-        final danmakuSources = configuredDanmakuSources;
+        final danmakuSources = configuredDanmakuSources(
+          customBase: s.danmaku.customApiUrl,
+        );
         return _PanelScaffold(
           title: '播放器与解码',
           subtitle: '修改后自动保存；即时参数的播放器确认结果见下方，保存与应用相互独立',
@@ -394,22 +404,33 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                 ),
               ],
             ),
-            // §43 弹幕是可选功能：本次构建没配置弹幕服务时整组不出现
-            if (widget.danmakuAvailable ?? danmakuServiceConfigured) ...[
+            // §43 弹幕设置总是可见：用户可以在「自定义接口」里填自己的服务地址；
+            // 播放页的弹幕按钮 / D 键仍以「内置接口或自定义接口任一可用」为前提。
+            if (widget.danmakuAvailable ?? true) ...[
               SettingsGroup(
                 title: '弹幕',
                 action: CurtainButton(
                   key: const ValueKey('setting-danmaku-reset'),
-                  onPressed: s.danmaku == DanmakuSettings.defaults
+                  onPressed: s.danmaku == _danmakuDefaultsFor(s.danmaku)
                       ? null
                       : () => _update(
-                          s.copyWith(danmaku: DanmakuSettings.defaults),
+                          s.copyWith(
+                            danmaku: _danmakuDefaultsFor(s.danmaku),
+                          ),
                         ),
                   label: '恢复弹幕默认设置',
                   variant: CurtainButtonVariant.text,
                   size: CurtainButtonSize.small,
                 ),
                 children: [
+                  _DanmakuCustomApiRow(
+                    value: s.danmaku.customApiUrl,
+                    onCommit: (url) => _update(
+                      s.copyWith(
+                        danmaku: s.danmaku.copyWith(customApiUrl: url),
+                      ),
+                    ),
+                  ),
                   if (danmakuSources.length > 1)
                     SettingsRow(
                       title: '弹幕接口',

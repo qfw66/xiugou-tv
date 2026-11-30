@@ -260,3 +260,83 @@ class _DanmakuSettingsRows extends StatelessWidget {
     );
   }
 }
+
+/// 自定义弹幕接口地址（§43 扩展）：填了就用用户自己的弹幕服务，与内置接口并存。
+///
+/// 输入过程中不落盘，按回车或点「保存」才写入（每次按键都写一遍
+/// `player_settings.json` 既浪费也会让播放中的重载抖动）。
+class _DanmakuCustomApiRow extends StatefulWidget {
+  const _DanmakuCustomApiRow({required this.value, required this.onCommit});
+
+  final String value;
+  final ValueChanged<String> onCommit;
+
+  @override
+  State<_DanmakuCustomApiRow> createState() => _DanmakuCustomApiRowState();
+}
+
+class _DanmakuCustomApiRowState extends State<_DanmakuCustomApiRow> {
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.value,
+  );
+
+  @override
+  void didUpdateWidget(covariant _DanmakuCustomApiRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.value != widget.value && widget.value != _controller.text) {
+      _controller.text = widget.value;
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _commit() {
+    final raw = _controller.text.trim();
+    if (raw == widget.value) return;
+    widget.onCommit(raw);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final raw = _controller.text.trim();
+    return SettingsRow(
+      title: '自定义接口',
+      description: '填自己部署的弹幕服务地址（形如 https://主机/令牌），留空只用内置接口；'
+          '填写后「弹幕接口」会多出「自定义接口」一项，自动模式优先用它，不可达时退回内置接口',
+      footer: SettingsFieldActions(
+        field: Semantics(
+          label: '自定义弹幕接口地址',
+          child: TextField(
+            key: const ValueKey('setting-danmaku-custom-url'),
+            controller: _controller,
+            autocorrect: false,
+            enableSuggestions: false,
+            onSubmitted: (_) => _commit(),
+            onChanged: (_) => setState(() {}),
+            style: TextStyle(fontSize: AppType.label, color: context.palette.t1),
+            decoration: InputDecoration(
+              prefixIcon: const Icon(Icons.dns_outlined, size: 16),
+              prefixIconConstraints: const BoxConstraints(minWidth: 36),
+              isDense: true,
+              hintText: 'https://example.com/token',
+              errorText: raw.isNotEmpty && !isValidDanmakuBase(raw)
+                  ? '地址无效：需要 http(s) 地址，不能带查询参数'
+                  : null,
+              errorMaxLines: 2,
+            ),
+          ),
+        ),
+        action: CurtainButton(
+          icon: Icons.save_outlined,
+          label: '保存地址',
+          variant: CurtainButtonVariant.secondary,
+          onPressed: _commit,
+        ),
+      ),
+    );
+  }
+}

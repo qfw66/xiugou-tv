@@ -11,8 +11,10 @@ import 'danmaku_source.dart';
 ///
 /// - 面向用户：用户用的是维护者打包好的安装包（打包时自动注入），**不需要也看不到**这项配置；
 /// - 维护者本机：`flutter run`（带不带其它参数都行）开发态会自动读 `config/app.env`，见 [AppEnv]；
-/// - 其他开发者：这是留给你的「可选」口子——不建 `config/app.env` 就是不启用弹幕，
-///   播放页没有弹幕按钮 / D 键、设置页没有「弹幕」分组、不发任何请求，其余功能照常；
+/// - 其他开发者：这是留给你的「可选」口子——不建 `config/app.env` 就是不用内置弹幕服务，
+///   播放页没有弹幕按钮 / D 键、不发任何请求，其余功能照常；
+///   想要弹幕可以二选一：按开发者指北自己部署服务并填这里，或者直接在
+///   「设置 → 播放器与解码 → 弹幕 → 自定义接口」里填地址（用户设置，见 [DanmakuSource.custom]）；
 /// - `config/app.env` 已被 `.gitignore` 排除，**不要提交**；入库的只有空值模板 `config/app.env.example`。
 ///
 /// 服务是自部署的 LogVar Danmu API（https://github.com/qfw66/danmu_api），令牌放在路径第一段。
@@ -21,7 +23,10 @@ String get kDanmakuApiBase => composeDanmakuApiBase(
     AppEnv.get('XIUGOU_DANMAKU_URL'), AppEnv.get('XIUGOU_DANMAKU_TOKEN'));
 
 /// 各接口独立取配置：备用地址已包含其访问路径，不复用默认接口的令牌。
-String danmakuApiBaseFor(DanmakuSource source) => switch (source) {
+///
+/// [customBase] 是用户在设置里填的自定义地址（已填未校验亦可，内部会规范化）。
+String danmakuApiBaseFor(DanmakuSource source, {String customBase = ''}) =>
+    switch (source) {
       DanmakuSource.automatic => '',
       DanmakuSource.primary => kDanmakuApiBase,
       DanmakuSource.secondary => _backupApiBase('XIUGOU_DANMAKU_SECONDARY_URL'),
@@ -30,13 +35,36 @@ String danmakuApiBaseFor(DanmakuSource source) => switch (source) {
         _backupApiBase('XIUGOU_DANMAKU_BACKUP_THREE_URL'),
       DanmakuSource.backupFour =>
         _backupApiBase('XIUGOU_DANMAKU_BACKUP_FOUR_URL'),
+      DanmakuSource.custom => normalizeDanmakuBase(customBase),
     };
 
 String _backupApiBase(String key) => composeDanmakuApiBase(AppEnv.get(key), '');
 
-List<DanmakuSource> get configuredDanmakuSources => [
+/// 规范化用户填写的自定义地址：去首尾空白与末尾斜杠，没写协议时按 `https://` 补全。
+///
+/// 只接受「协议 + 主机」的裸地址（令牌当作路径第一段，与内置接口同口径），
+/// 带查询串 / 片段或不是 http(s) 的一律当作未配置（返回空串）。
+String normalizeDanmakuBase(String raw) {
+  var base = raw.trim();
+  if (base.isEmpty) return '';
+  if (!base.contains('://')) base = 'https://$base';
+  while (base.endsWith('/')) {
+    base = base.substring(0, base.length - 1);
+  }
+  return _isHttpBase(base) ? base : '';
+}
+
+/// 设置页的即时校验：填了地址但不合法时给提示。
+bool isValidDanmakuBase(String raw) => normalizeDanmakuBase(raw).isNotEmpty;
+
+/// 当前可用的接口：用户自定义的排在最前（自动模式优先用它），其后是本次构建内置的。
+///
+/// 自定义接口是「用户显式指定」，所以比内置接口优先；它不可达时自动模式仍会退到内置接口。
+List<DanmakuSource> configuredDanmakuSources({String customBase = ''}) => [
+      if (normalizeDanmakuBase(customBase).isNotEmpty) DanmakuSource.custom,
       for (final source in DanmakuSource.values)
         if (source != DanmakuSource.automatic &&
+            source != DanmakuSource.custom &&
             _isHttpBase(danmakuApiBaseFor(source)))
           source,
     ];
@@ -54,7 +82,12 @@ bool _isHttpBase(String base) {
 DanmakuSource resolveDanmakuSource(DanmakuSource preferred) => preferred;
 
 /// 是否配置了弹幕服务（为 false 时弹幕功能整体不出现）。
-bool get danmakuServiceConfigured => configuredDanmakuSources.isNotEmpty;
+/// 只算本次构建内置的接口。
+bool get danmakuServiceConfigured => configuredDanmakuSources().isNotEmpty;
+
+/// 算上用户在设置里填的自定义接口后，弹幕功能是否可用。
+bool danmakuServiceConfiguredWith(String customBase) =>
+    configuredDanmakuSources(customBase: customBase).isNotEmpty;
 
 /// `https://host/` + `tk` → `https://host/tk`；地址为空返回空串；令牌可空（服务未设令牌时）。
 String composeDanmakuApiBase(String url, String token) {
@@ -116,9 +149,10 @@ class DanmakuApi {
   DanmakuApi({
     String? base,
     DanmakuSource source = DanmakuSource.primary,
+    String customBase = '',
     HttpClient? client,
     String? Function()? proxy,
-  })  : _base = _trimSlash(base ?? danmakuApiBaseFor(source)),
+  })  : _base = _trimSlash(base ?? danmakuApiBaseFor(source, customBase: customBase)),
         _client = client,
         _proxy = proxy ?? systemProxy;
 
