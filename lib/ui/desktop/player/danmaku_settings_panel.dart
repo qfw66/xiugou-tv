@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/danmaku/danmaku_api.dart';
+import '../../../core/danmaku/danmaku_protocol.dart';
 import '../../../core/danmaku/danmaku_settings.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
@@ -90,6 +91,7 @@ class _DanmakuSettingsPanelState extends State<DanmakuSettingsPanel> {
         if (widget.header != null) widget.header!,
         if (widget.showSourceSelector) ...[
           _customApiRow(d),
+          _protocolRow(d),
           if (sources.length > 1)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -307,6 +309,40 @@ class _DanmakuSettingsPanelState extends State<DanmakuSettingsPanel> {
           ),
         ),
       ],
+    ),
+  );
+
+  /// 自定义接口的协议方言：同一地址的两种部署形态路径不同，必须让用户选。
+  Widget _protocolRow(DanmakuSettings d) => _row(
+    '接口协议',
+    DropdownButtonHideUnderline(
+      child: DropdownButton<DanmakuProtocol>(
+        key: const ValueKey('danmaku-drawer-protocol'),
+        value: d.customApiProtocol,
+        isExpanded: true,
+        isDense: true,
+        dropdownColor: context.palette.panel,
+        iconEnabledColor: context.palette.textSub,
+        style: TextStyle(
+          color: context.palette.playerText,
+          fontSize: AppType.label,
+        ),
+        items: [
+          for (final protocol in DanmakuProtocol.values)
+            DropdownMenuItem(
+              value: protocol,
+              child: Text(
+                protocol.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+        ],
+        onChanged: (protocol) {
+          if (protocol == null || protocol == d.customApiProtocol) return;
+          _commit(_value.copyWith(customApiProtocol: protocol));
+        },
+      ),
     ),
   );
 
@@ -549,7 +585,7 @@ class _CustomApiFieldState extends State<_CustomApiField> {
         hintText: 'https://你的弹幕服务/令牌',
         hintStyle: TextStyle(color: palette.textDim, fontSize: AppType.label),
         errorText: raw.isNotEmpty && !isValidDanmakuBase(raw) ? '地址无效' : null,
-        errorStyle: TextStyle(fontSize: AppType.caption),
+        errorStyle: const TextStyle(fontSize: AppType.caption),
       ),
     );
   }

@@ -431,6 +431,29 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                       ),
                     ),
                   ),
+                  SettingsRow(
+                    title: '接口协议',
+                    description: '自定义接口的协议方言：默认「自动识别」，FongMi `/danmaku` 不通就换弹弹play V2；'
+                        '知道自己部署的是哪种时可以手动指定。内置接口不受影响',
+                    trailing: SettingsSelect<DanmakuProtocol>(
+                      controlKey:
+                          const ValueKey('setting-danmaku-custom-protocol'),
+                      label: '接口协议',
+                      width: 180,
+                      value: s.danmaku.customApiProtocol,
+                      options: {
+                        for (final protocol in DanmakuProtocol.values)
+                          protocol: protocol.label,
+                      },
+                      onChanged: (protocol) => _update(
+                        s.copyWith(
+                          danmaku: s.danmaku.copyWith(
+                            customApiProtocol: protocol,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                   if (danmakuSources.length > 1)
                     SettingsRow(
                       title: '弹幕接口',

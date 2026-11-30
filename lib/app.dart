@@ -730,12 +730,16 @@ final danmakuControllerProvider = Provider<DanmakuController>((ref) {
   final source = resolveDanmakuSource(initial.source);
   final controller = DanmakuController(
     source: source,
-    // 自定义接口地址是用户设置（不是构建配置）：填了就能用，改了就换客户端重拉。
+    // 自定义接口地址 / 协议是用户设置（不是构建配置）：填了就能用，改了就换客户端重拉。
     customApiUrl: initial.customApiUrl,
+    customProtocol: initial.customApiProtocol,
     cache: DanmakuCache(p.join(DataDirectoryManager.currentPath, 'danmaku')),
   );
   final subscription = settings.playerSettingsStream.listen((next) {
-    unawaited(controller.updateCustomApiUrl(next.danmaku.customApiUrl));
+    unawaited(controller.updateCustomInterface(
+      next.danmaku.customApiUrl,
+      protocol: next.danmaku.customApiProtocol,
+    ));
     unawaited(controller.selectSource(resolveDanmakuSource(next.danmaku.source)));
   });
   ref.onDispose(() {

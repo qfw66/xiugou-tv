@@ -1,3 +1,4 @@
+import 'danmaku_protocol.dart';
 import 'danmaku_source.dart';
 
 /// 弹幕外观与过滤设置（§43 二期）。持久化在 `player_settings.json` 的 `danmaku` 对象里。
@@ -7,6 +8,7 @@ class DanmakuSettings {
   const DanmakuSettings({
     this.source = DanmakuSource.automatic,
     this.customApiUrl = '',
+    this.customApiProtocol = DanmakuProtocol.auto,
     this.blockScroll = false,
     this.blockTop = false,
     this.blockBottom = false,
@@ -36,6 +38,9 @@ class DanmakuSettings {
   /// 与内置地址不同，它不依赖构建配置，存在 `player_settings.json` 里，
   /// 填写后「弹幕接口」多一项「自定义接口」，实例化见 `danmaku_api.dart`。
   final String customApiUrl;
+
+  /// 自定义接口的协议方言（`fongmi` / `dandanplay`）：只影响自定义接口，内置接口固定 `fongmi`。
+  final DanmakuProtocol customApiProtocol;
 
   // ---- 屏蔽（按类型）----
   final bool blockScroll;
@@ -156,6 +161,7 @@ class DanmakuSettings {
       customApiUrl: raw['customApiUrl'] is String
           ? (raw['customApiUrl'] as String).trim()
           : '',
+      customApiProtocol: DanmakuProtocol.fromJson(raw['customApiProtocol']),
       blockScroll: flag('blockScroll', false),
       blockTop: flag('blockTop', false),
       blockBottom: flag('blockBottom', false),
@@ -179,6 +185,7 @@ class DanmakuSettings {
   Map<String, dynamic> toJson() => {
         'source': source.id,
         'customApiUrl': customApiUrl,
+        'customApiProtocol': customApiProtocol.id,
         'blockScroll': blockScroll,
         'blockTop': blockTop,
         'blockBottom': blockBottom,
@@ -201,6 +208,7 @@ class DanmakuSettings {
   DanmakuSettings copyWith({
     DanmakuSource? source,
     String? customApiUrl,
+    DanmakuProtocol? customApiProtocol,
     bool? blockScroll,
     bool? blockTop,
     bool? blockBottom,
@@ -222,6 +230,7 @@ class DanmakuSettings {
       DanmakuSettings(
         source: source ?? this.source,
         customApiUrl: customApiUrl ?? this.customApiUrl,
+        customApiProtocol: customApiProtocol ?? this.customApiProtocol,
         blockScroll: blockScroll ?? this.blockScroll,
         blockTop: blockTop ?? this.blockTop,
         blockBottom: blockBottom ?? this.blockBottom,
@@ -246,6 +255,7 @@ class DanmakuSettings {
       other is DanmakuSettings &&
       other.source == source &&
       other.customApiUrl == customApiUrl &&
+      other.customApiProtocol == customApiProtocol &&
       other.blockScroll == blockScroll &&
       other.blockTop == blockTop &&
       other.blockBottom == blockBottom &&
@@ -265,7 +275,7 @@ class DanmakuSettings {
       other.mergeDuplicates == mergeDuplicates;
 
   @override
-  int get hashCode => Object.hash(source, customApiUrl, blockScroll, blockTop, blockBottom, blockColorful, blockAdvanced,
-      area, pipArea, opacity, fontWeight, strokeWidth, fontSize, fullscreenFontSize, scrollDuration, fixedDuration,
-      lineHeight, density, mergeDuplicates);
+  int get hashCode => Object.hash(source, customApiUrl, customApiProtocol, blockScroll, blockTop, blockBottom, blockColorful,
+      blockAdvanced, area, pipArea, opacity, fontWeight, strokeWidth, fontSize, fullscreenFontSize, scrollDuration,
+      fixedDuration, lineHeight, density, mergeDuplicates);
 }

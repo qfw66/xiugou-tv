@@ -38,6 +38,10 @@ XIUGOU_SEGMENTS_TOKEN="your-client-token"
 **设置 → 播放器与解码 → 弹幕 → 自定义接口**，填「主机 + 令牌路径」（如 `https://danmu.example.com/your-token`；不写协议时按 `https://` 补全），存进 `player_settings.json` 的 `danmaku.customApiUrl`。
 
 - 填了之后「弹幕接口」里会多一项「自定义接口」，自动模式**优先**用它，不可达时退回内置接口；
+- **接口协议**默认「自动识别」：先按 FongMi `GET /danmaku?name=&episode=` 请求，服务端不认（如自部署实例回 404）再走弹弹play V2 站点协议
+  （`/api/v2/search` → `/api/v2/bangumi/<animeId>` → `/api/v2/comment/<episodeId>`）。两种部署都能直接用，也可以手动指定；
+  内置接口固定是 FongMi，不受这项影响；
+- 两种协议的弹幕正文格式相同，解析时按 `p` 的段数取颜色（B 站 / LogVar 用第 3 段，弹弹play 用第 4 段，第 3 段是字号）；
 - 地址含查询参数 / 片段或不是 http(s) 时视为无效，设置页会直接提示；
 - 它只是少一次打包，令牌依旧在客户端，防护靠服务端限流。
 

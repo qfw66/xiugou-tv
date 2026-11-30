@@ -22,6 +22,7 @@ import '../../../core/config/models/vod_config.dart';
 import '../../../core/build_info.dart';
 import '../../../core/diagnostics/error_log.dart';
 import '../../../core/danmaku/danmaku_api.dart';
+import '../../../core/danmaku/danmaku_protocol.dart';
 import '../../../core/danmaku/danmaku_settings.dart';
 import '../../../core/danmaku/danmaku_source.dart';
 import '../../../core/live/epg_repository.dart';

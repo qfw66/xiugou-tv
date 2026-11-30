@@ -6,6 +6,7 @@ import 'danmaku_api.dart';
 import 'danmaku_cache.dart';
 import 'danmaku_matcher.dart';
 import 'danmaku_models.dart';
+import 'danmaku_protocol.dart';
 import 'danmaku_source.dart';
 
 enum DanmakuLoadPhase { idle, searching, loading, ready, none, failed }
@@ -51,18 +52,20 @@ typedef _CandidateBinding = ({DanmakuSource source, DanmakuCandidate candidate})
 /// 同片同集换线不重拉；匹配、缓存和取消均按真实接口隔离。
 class DanmakuController extends ValueNotifier<DanmakuState> {
   /// [source] 是用户偏好；[automaticSources] 缺省时使用当前构建配置的接口 + 自定义接口。
-  /// [customApiUrl] 是用户在设置里填的自定义接口地址（可含令牌路径）。
+  /// [customApiUrl] / [customProtocol] 是用户在设置里填的自定义接口地址与协议方言。
   /// 已提供的 [api] 只用于固定接口；自动模式按实际接口分别创建客户端。
   DanmakuController({
     DanmakuApi? api,
     DanmakuCache? cache,
     DanmakuSource source = DanmakuSource.primary,
     String customApiUrl = '',
+    DanmakuProtocol customProtocol = DanmakuProtocol.auto,
     Iterable<DanmakuSource>? automaticSources,
     DanmakuApi Function(DanmakuSource)? apiFactory,
   })  : _cache = cache,
         _source = source,
         _customApiUrl = normalizeDanmakuBase(customApiUrl),
+        _customProtocol = customProtocol,
         _automaticSourceOverride = automaticSources == null
             ? null
             : {
@@ -74,6 +77,7 @@ class DanmakuController extends ValueNotifier<DanmakuState> {
         ((source) => DanmakuApi(
               source: source,
               base: danmakuApiBaseFor(source, customBase: _customApiUrl),
+              customProtocol: _customProtocol,
             ));
     if (api != null) {
       if (source == DanmakuSource.automatic) {
@@ -97,6 +101,7 @@ class DanmakuController extends ValueNotifier<DanmakuState> {
   final _apis = <DanmakuSource, DanmakuApi>{};
   DanmakuSource _source;
   String _customApiUrl;
+  DanmakuProtocol _customProtocol;
   int _contextRevision = 0;
   DanmakuCancelToken? _searchToken;
   final _candidateOrigins = Expando<({DanmakuSource source, int revision})>();
@@ -108,6 +113,9 @@ class DanmakuController extends ValueNotifier<DanmakuState> {
 
   /// 当前生效的自定义接口地址（已规范化；空串 = 未填）。
   String get customApiUrl => _customApiUrl;
+
+  /// 当前生效的自定义接口协议方言。
+  DanmakuProtocol get customProtocol => _customProtocol;
 
   List<DanmakuSource> get _routes =>
       _source == DanmakuSource.automatic ? _automaticSources : [_source];
@@ -303,14 +311,21 @@ class DanmakuController extends ValueNotifier<DanmakuState> {
     );
   }
 
-  /// 用户在设置里改了自定义接口地址：作废在用的客户端，必要时重新加载当前集。
+  /// 用户在设置里改了自定义接口地址 / 协议：作废在用的客户端，必要时重新加载当前集。
   ///
-  /// 地址参与客户端实例创建，所以不能只改字段；同时同一集的请求键不变，
-  /// 不重置上下文的话 [load] 会直接去重返回、拿到旧地址的结果。
-  Future<void> updateCustomApiUrl(String url) async {
-    final next = normalizeDanmakuBase(url);
-    if (_disposed || next == _customApiUrl) return;
-    _customApiUrl = next;
+  /// 地址与协议都参与客户端实例创建，所以不能只改字段；同时同一集的请求键不变，
+  /// 不重置上下文的话 [load] 会直接去重返回、拿到旧接口的结果。
+  Future<void> updateCustomInterface(
+    String url, {
+    DanmakuProtocol? protocol,
+  }) async {
+    final nextUrl = normalizeDanmakuBase(url);
+    final nextProtocol = protocol ?? _customProtocol;
+    if (_disposed || (nextUrl == _customApiUrl && nextProtocol == _customProtocol)) {
+      return;
+    }
+    _customApiUrl = nextUrl;
+    _customProtocol = nextProtocol;
     _closeApis();
     if (_source != DanmakuSource.custom && _source != DanmakuSource.automatic) {
       return;
