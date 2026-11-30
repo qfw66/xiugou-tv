@@ -67,10 +67,13 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
     unawaited(_saveWithStatus(settingsRepository.updatePlayerSettings(next)));
   }
 
-  /// 弹幕「恢复默认」的目标值：外观 / 屏蔽 / 速度回默认，自定义接口地址保留
-  /// （它属于「连接」而不是「外观」，清掉会直接弄丢可用配置）。
+  /// 弹幕「恢复默认」的目标值：外观 / 屏蔽 / 速度回默认，自定义接口与字体文件路径保留
+  /// （两者都是用户提供的资源，清掉会直接弄丢可用配置）。
   static DanmakuSettings _danmakuDefaultsFor(DanmakuSettings current) =>
-      DanmakuSettings.defaults.copyWith(customApiUrl: current.customApiUrl);
+      DanmakuSettings.defaults.copyWith(
+        customApiUrl: current.customApiUrl,
+        fontFamilyPath: current.fontFamilyPath,
+      );
 
   /// 切换「片头片尾跳过」总开关（先落盘，失败走统一状态提示）。
   Future<void> _setPlaySkipEnabled(bool enabled) {

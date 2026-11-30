@@ -216,6 +216,41 @@ class _DanmakuSettingsRows extends StatelessWidget {
         ),
         const _RowDivider(),
         SettingsRow(
+          title: '弹幕字体',
+          description: d.fontFamilyPath.trim().isEmpty
+              ? '跟随系统默认字体；可选本地 .ttf / .otf / .ttc 文件（如思源黑体、柔光字体），只影响弹幕文字'
+              : '当前：${danmakuFontDisplayName(d.fontFamilyPath)}（只影响弹幕文字，不动字幕）',
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              CurtainButton(
+                key: const ValueKey('setting-danmaku-font-pick'),
+                icon: Icons.font_download_outlined,
+                label: d.fontFamilyPath.trim().isEmpty ? '选择字体' : '更换',
+                variant: CurtainButtonVariant.secondary,
+                size: CurtainButtonSize.small,
+                onPressed: () async {
+                  final path = await pickDanmakuFontFile();
+                  if (path == null || path.isEmpty) return;
+                  onChanged(d.copyWith(fontFamilyPath: path));
+                },
+              ),
+              if (d.fontFamilyPath.trim().isNotEmpty) ...[
+                SizedBox(width: AppSpacing.sm),
+                CurtainButton(
+                  key: const ValueKey('setting-danmaku-font-clear'),
+                  icon: Icons.close_rounded,
+                  label: '默认',
+                  variant: CurtainButtonVariant.text,
+                  size: CurtainButtonSize.small,
+                  onPressed: () => onChanged(d.copyWith(fontFamilyPath: '')),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const _RowDivider(),
+        SettingsRow(
           title: '滚动弹幕时长',
           description: '滚动弹幕横穿屏幕的时间，越小越快',
           trailing: _slider(

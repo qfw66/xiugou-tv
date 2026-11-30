@@ -5,6 +5,7 @@ import '../../../core/danmaku/danmaku_protocol.dart';
 import '../../../core/danmaku/danmaku_settings.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
+import 'danmaku_font_picker.dart';
 import 'danmaku_source_dropdown.dart';
 import 'player_side_drawer.dart';
 
@@ -224,6 +225,7 @@ class _DanmakuSettingsPanelState extends State<DanmakuSettingsPanel> {
           (v) => '${v.round()}',
           (v) => d.copyWith(fontSize: v.roundToDouble()),
         ),
+        _fontRow(d),
         _slider(
           'fullscreen-font-size',
           '全屏字体大小',
@@ -344,6 +346,28 @@ class _DanmakuSettingsPanelState extends State<DanmakuSettingsPanel> {
         },
       ),
     ),
+  );
+
+  /// 弹幕字体（§43 扩展）：选一个本地字体文件，空 = 系统默认。
+  Widget _fontRow(DanmakuSettings d) => _row(
+    '弹幕字体',
+    Align(
+      alignment: Alignment.centerLeft,
+      child: TextButton(
+        key: const ValueKey('danmaku-drawer-font-pick'),
+        onPressed: () async {
+          final path = await pickDanmakuFontFile();
+          if (path == null || path.isEmpty || !mounted) return;
+          _commit(_value.copyWith(fontFamilyPath: path));
+        },
+        child: Text(
+          danmakuFontDisplayName(d.fontFamilyPath),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+      ),
+    ),
+    value: null,
   );
 
   Widget _switchRow() {

@@ -9,6 +9,7 @@ class DanmakuSettings {
     this.source = DanmakuSource.automatic,
     this.customApiUrl = '',
     this.customApiProtocol = DanmakuProtocol.auto,
+    this.fontFamilyPath = '',
     this.blockScroll = false,
     this.blockTop = false,
     this.blockBottom = false,
@@ -41,6 +42,11 @@ class DanmakuSettings {
 
   /// 自定义接口的协议方言（`fongmi` / `dandanplay`）：只影响自定义接口，内置接口固定 `fongmi`。
   final DanmakuProtocol customApiProtocol;
+
+  /// 用户自选的弹幕字体文件路径（`.ttf / .otf / .ttc`），留空 = 系统默认字体。
+  ///
+  /// 只影响弹幕文字，不动字幕；加载见 `danmaku_font.dart`。
+  final String fontFamilyPath;
 
   // ---- 屏蔽（按类型）----
   final bool blockScroll;
@@ -162,6 +168,8 @@ class DanmakuSettings {
           ? (raw['customApiUrl'] as String).trim()
           : '',
       customApiProtocol: DanmakuProtocol.fromJson(raw['customApiProtocol']),
+      fontFamilyPath:
+          raw['fontFamilyPath'] is String ? (raw['fontFamilyPath'] as String).trim() : '',
       blockScroll: flag('blockScroll', false),
       blockTop: flag('blockTop', false),
       blockBottom: flag('blockBottom', false),
@@ -186,6 +194,7 @@ class DanmakuSettings {
         'source': source.id,
         'customApiUrl': customApiUrl,
         'customApiProtocol': customApiProtocol.id,
+        'fontFamilyPath': fontFamilyPath,
         'blockScroll': blockScroll,
         'blockTop': blockTop,
         'blockBottom': blockBottom,
@@ -209,6 +218,7 @@ class DanmakuSettings {
     DanmakuSource? source,
     String? customApiUrl,
     DanmakuProtocol? customApiProtocol,
+    String? fontFamilyPath,
     bool? blockScroll,
     bool? blockTop,
     bool? blockBottom,
@@ -231,6 +241,7 @@ class DanmakuSettings {
         source: source ?? this.source,
         customApiUrl: customApiUrl ?? this.customApiUrl,
         customApiProtocol: customApiProtocol ?? this.customApiProtocol,
+        fontFamilyPath: fontFamilyPath ?? this.fontFamilyPath,
         blockScroll: blockScroll ?? this.blockScroll,
         blockTop: blockTop ?? this.blockTop,
         blockBottom: blockBottom ?? this.blockBottom,
@@ -256,6 +267,7 @@ class DanmakuSettings {
       other.source == source &&
       other.customApiUrl == customApiUrl &&
       other.customApiProtocol == customApiProtocol &&
+      other.fontFamilyPath == fontFamilyPath &&
       other.blockScroll == blockScroll &&
       other.blockTop == blockTop &&
       other.blockBottom == blockBottom &&
@@ -275,7 +287,27 @@ class DanmakuSettings {
       other.mergeDuplicates == mergeDuplicates;
 
   @override
-  int get hashCode => Object.hash(source, customApiUrl, customApiProtocol, blockScroll, blockTop, blockBottom, blockColorful,
-      blockAdvanced, area, pipArea, opacity, fontWeight, strokeWidth, fontSize, fullscreenFontSize, scrollDuration,
-      fixedDuration, lineHeight, density, mergeDuplicates);
+  int get hashCode => Object.hashAll([
+        source,
+        customApiUrl,
+        customApiProtocol,
+        fontFamilyPath,
+        blockScroll,
+        blockTop,
+        blockBottom,
+        blockColorful,
+        blockAdvanced,
+        area,
+        pipArea,
+        opacity,
+        fontWeight,
+        strokeWidth,
+        fontSize,
+        fullscreenFontSize,
+        scrollDuration,
+        fixedDuration,
+        lineHeight,
+        density,
+        mergeDuplicates,
+      ]);
 }

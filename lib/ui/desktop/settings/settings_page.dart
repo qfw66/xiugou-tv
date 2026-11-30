@@ -64,6 +64,7 @@ import 'source_category_controls.dart';
 import 'source_history_table.dart';
 import 'tmdb_settings_card.dart';
 import '../keyboard/player_shortcuts.dart';
+import '../player/danmaku_font_picker.dart';
 import '../components/curtain_button.dart';
 import '../components/curtain_gallery.dart';
 import '../components/curtain_panels.dart';
