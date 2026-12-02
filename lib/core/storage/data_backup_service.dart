@@ -12,6 +12,7 @@ import '../player/models/player_settings.dart';
 import '../settings/models/config_source_catalog.dart';
 import '../settings/models/source_categories.dart';
 import '../settings/models/history_preferences.dart';
+import '../settings/models/desktop_controls_preferences.dart';
 import '../settings/models/network_preferences.dart';
 import '../settings/models/play_skip_preferences.dart';
 import '../settings/models/search_preferences.dart';
@@ -525,6 +526,9 @@ class DataBackupService {
           break;
         case 'player_settings.json':
           PlayerSettings.fromJson(_map(content, name));
+          break;
+        case 'desktop_controls_preferences.json':
+          DesktopControlsPreferences.fromJson(_map(content, name));
           break;
         case 'network_preferences.json':
           NetworkPreferences.fromJson(_map(content, name));

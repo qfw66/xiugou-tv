@@ -6,6 +6,7 @@ import 'package:screen_retriever/screen_retriever.dart';
 import 'package:window_manager/window_manager.dart';
 import '../../../core/config/config_repository.dart';
 import '../../../core/config/models/desktop_window_config.dart';
+import 'desktop_controls_controller.dart';
 import 'window_geometry_guard.dart';
 
 /// Windows 桌面原生窗口生命周期与几何形态管理控制器
@@ -48,6 +49,7 @@ class DesktopWindowManager with WindowListener {
   bool _fullScreenBusy = false;
   Future<void>? _fullScreenTransition;
   Future<void>? _closing;
+  DesktopControlsController? _desktopControls;
   Timer? _debounceSaveTimer;
   StreamSubscription<DesktopWindowConfig>? _configSubscription;
   static const Duration _debounceDuration = Duration(milliseconds: 500);
@@ -65,6 +67,11 @@ class DesktopWindowManager with WindowListener {
       this.beforeClose,
       this.beforeCloseTimeout = const Duration(seconds: 5)})
       : _configRepository = configRepository;
+
+  void attachDesktopControls(DesktopControlsController controls) {
+    _desktopControls = controls;
+    controls.attachCloseCallback(close);
+  }
 
   /// 初始化原生窗口尺寸、位置、标题与无边框属性
   ///
@@ -95,8 +102,11 @@ class DesktopWindowManager with WindowListener {
       title: '修狗TV',
     );
 
-    // 异步等待原生窗口就绪后展示，不阻塞 main() 中 runApp 挂载
-    windowManager.waitUntilReadyToShow(windowOptions, () async {
+    // Readiness can depend on runApp's first frame. Reserve the lifecycle queue
+    // without awaiting it here; even the plugin's option setup can restore a
+    // minimized window, so it must finish before an accepted hide/close action.
+    Future<void> initializeWindow(bool Function() canShow) async {
+      await windowManager.waitUntilReadyToShow(windowOptions);
       final targetSize = Size(initialConfig.width, initialConfig.height);
       await windowManager.setSize(targetSize);
 
@@ -122,9 +132,18 @@ class DesktopWindowManager with WindowListener {
         await _setIconQuietly(iconPath);
       }
 
+      if (!canShow()) return;
       await windowManager.show();
-      await windowManager.focus();
-    });
+      if (canShow()) await windowManager.focus();
+    }
+
+    final controls = _desktopControls;
+    final startup = controls == null
+        ? initializeWindow(() => _closing == null)
+        : controls.scheduleInitialShow(initializeWindow);
+    unawaited(startup.catchError((Object error, StackTrace stack) {
+      debugPrint('[xiugou-tv] initial window setup failed: $error\n$stack');
+    }));
 
     // 监听配置仓库外部变动
     _configSubscription =
@@ -323,9 +342,25 @@ class DesktopWindowManager with WindowListener {
     await windowManager.startDragging();
   }
 
-  /// 最小化窗口到任务栏
+  /// 最小化遵循托盘策略；未接入桌面控制器的宿主保留原行为。
   Future<void> minimize() async {
-    await windowManager.minimize();
+    final controls = _desktopControls;
+    if (controls != null) {
+      await controls.minimize();
+    } else {
+      await windowManager.minimize();
+    }
+  }
+
+  @override
+  void onWindowMinimize() {
+    final controls = _desktopControls;
+    if (controls == null) return;
+    unawaited(
+      controls.handleSystemMinimize().catchError((Object error) {
+        debugPrint('[xiugou-tv] system minimize failed: $error');
+      }),
+    );
   }
 
   /// 关闭窗口
@@ -341,11 +376,12 @@ class DesktopWindowManager with WindowListener {
     // 退出钩子与几何落盘，最后 destroy。companion 正常关机实测约 1s（JVM 自身
     // 收尾耗时），旧顺序会让窗口干等这段时间，用户感知为「点了 X 不关」。
     try {
-      await windowManager.hide();
-    } catch (_) {
-      // 隐藏失败（罕见）不阻断关闭链：窗口保持可见，行为退化为旧路径。
-    }
-    try {
+      await _desktopControls?.beginClose();
+      try {
+        await windowManager.hide();
+      } catch (_) {
+        // 隐藏失败（罕见）不阻断关闭链：窗口保持可见，行为退化为旧路径。
+      }
       await beforeClose?.call().timeout(beforeCloseTimeout, onTimeout: () {
         debugPrint('[xiugou-tv] 退出钩子超过 ${beforeCloseTimeout.inSeconds}s 未完成，继续关闭窗口');
       });
@@ -356,7 +392,12 @@ class DesktopWindowManager with WindowListener {
       // 把已隐藏的窗口恢复出来，让用户能再次点关闭；外层 close() 会清空
       // _closing 以允许重试。
       try {
-        await windowManager.show();
+        final controls = _desktopControls;
+        if (controls != null) {
+          await controls.recoverAfterFailedClose();
+        } else {
+          await windowManager.show();
+        }
       } catch (_) {
         // 恢复显示失败也不能掩盖原始错误。
       }

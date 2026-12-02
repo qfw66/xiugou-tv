@@ -63,6 +63,9 @@ import 'source_category_controls.dart';
 import 'source_history_table.dart';
 import 'tmdb_settings_card.dart';
 import '../keyboard/player_shortcuts.dart';
+import '../../../core/settings/models/desktop_controls_preferences.dart';
+import '../window/desktop_controls_controller.dart';
+import '../window/desktop_integration.dart';
 import '../components/curtain_button.dart';
 import '../components/curtain_gallery.dart';
 import '../components/curtain_panels.dart';
@@ -110,6 +113,7 @@ final class SettingsPageBackController {
 class SettingsPage extends StatefulWidget {
   final ConfigRepository configRepository;
   final SettingsRepository settingsRepository;
+  final DesktopControlsController desktopControls;
   final VoidCallback onClose;
   final bool hasWindowBack;
   final SettingsPageBackController? backController;
@@ -180,6 +184,7 @@ class SettingsPage extends StatefulWidget {
     super.key,
     required this.configRepository,
     required this.settingsRepository,
+    required this.desktopControls,
     required this.onClose,
     this.hasWindowBack = false,
     this.backController,
@@ -425,6 +430,7 @@ class _SettingsPageState extends State<SettingsPage> {
         },
         SettingsSection.general => GeneralSettingsPanel(
           key: const ValueKey('settings-general'),
+          desktopControls: widget.desktopControls,
           configRepository: widget.configRepository,
           settingsRepository: widget.settingsRepository,
           cacheMaintenance: widget.cacheMaintenance,
@@ -451,6 +457,7 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         SettingsSection.shortcuts => PlayerShortcutsPanel(
           key: const ValueKey('settings-shortcuts'),
+          desktopControls: widget.desktopControls,
           settingsRepository: widget.settingsRepository,
         ),
         SettingsSection.about => throw ArgumentError.value(section),

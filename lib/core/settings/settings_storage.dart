@@ -7,6 +7,7 @@ import '../storage/data_restore_guard.dart';
 import 'models/config_source_entry.dart';
 import 'models/config_source_catalog.dart';
 import 'models/appearance_preferences.dart';
+import 'models/desktop_controls_preferences.dart';
 import 'models/history_preferences.dart';
 import 'models/network_preferences.dart';
 import 'models/play_skip_preferences.dart';
@@ -59,6 +60,10 @@ abstract class SettingsStorage {
   Future<NetworkPreferences?> readNetworkPreferences();
   Future<void> saveNetworkPreferences(NetworkPreferences preferences);
 
+  /// Missing or empty files use defaults; invalid files must be preserved.
+  Future<DesktopControlsPreferences?> readDesktopControlsPreferences();
+  Future<void> saveDesktopControlsPreferences(DesktopControlsPreferences preferences);
+
   /// 缺省实现：写入用户数据目录（便携版 `<exe>/user_data`，安装目录不可写时回退
   /// `%APPDATA%/XiugouTV`，路径解析见 `DataDirectoryManager`）
   factory SettingsStorage.windows({Future<Directory> Function()? directory}) = FileSettingsStorage;
@@ -75,6 +80,7 @@ class FileSettingsStorage implements SettingsStorage, ConfigSourceCatalogStorage
   static const String playSkipPreferencesFileName = 'play_skip_preferences.json';
   static const String appearancePreferencesFileName = 'appearance_preferences.json';
   static const String networkPreferencesFileName = 'network_preferences.json';
+  static const String desktopControlsPreferencesFileName = 'desktop_controls_preferences.json';
 
   final Future<Directory> Function() _directory;
   static int _temporarySequence = 0;
@@ -255,6 +261,27 @@ class FileSettingsStorage implements SettingsStorage, ConfigSourceCatalogStorage
   @override
   Future<void> saveNetworkPreferences(NetworkPreferences preferences) async {
     await _atomicWrite(await _file(networkPreferencesFileName), jsonEncode(preferences.toJson()));
+  }
+
+  @override
+  Future<DesktopControlsPreferences?> readDesktopControlsPreferences() async {
+    final file = await _file(desktopControlsPreferencesFileName);
+    if (!await file.exists()) return null;
+    final content = await file.readAsString();
+    if (content.trim().isEmpty) return null;
+    final decoded = jsonDecode(content);
+    if (decoded is! Map) throw const FormatException('Invalid desktop controls preferences');
+    final map = <String, dynamic>{};
+    for (final entry in decoded.entries) {
+      if (entry.key is! String) throw const FormatException('Invalid desktop controls preferences');
+      map[entry.key as String] = entry.value;
+    }
+    return DesktopControlsPreferences.fromJson(map);
+  }
+
+  @override
+  Future<void> saveDesktopControlsPreferences(DesktopControlsPreferences preferences) async {
+    await _atomicWrite(await _file(desktopControlsPreferencesFileName), jsonEncode(preferences.toJson()));
   }
 
   /// 同目录替换成功前不删除旧文件；失败时尽力清理临时文件。

@@ -47,6 +47,7 @@ const List<AppDataFile> appDataFiles = [
   // 配置源目录 v1：entries + 独立 categories（含空分类）；兼容旧版数组。
   AppDataFile('config_sources.json', AppDataCategory.configSource, sensitive: true),
   AppDataFile('current_config.json', AppDataCategory.configSnapshot, sensitive: true),
+  AppDataFile('desktop_controls_preferences.json', AppDataCategory.preference),
   AppDataFile('desktop_window.json', AppDataCategory.window, sensitive: true),
   AppDataFile('favorites.json', AppDataCategory.favorite),
   AppDataFile(firstRunGuideStateFileName, AppDataCategory.guideState),

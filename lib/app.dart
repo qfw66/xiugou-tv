@@ -7,7 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart' show getApplicationCacheDirectory;
 import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show LogicalKeyboardKey, PlatformException;
+import 'package:flutter/services.dart' show KeyDownEvent, LogicalKeyboardKey, PlatformException;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit_video/media_kit_video.dart' show Video, NoVideoControls;
 import 'ui/desktop/dialogs/cancellable_load_dialog.dart';
@@ -69,11 +69,13 @@ import 'core/player/playback_http_headers.dart';
 import 'core/player/playback_history_tracker.dart';
 import 'core/player/watch_snapshot_store.dart';
 import 'core/player/playback_intent.dart';
+import 'core/player/playback_commands.dart';
 import 'core/player/auto_line_switch_controller.dart';
 import 'core/player/companion_proxy_recovery.dart';
 import 'core/player/line_switch_planner.dart';
 import 'core/player/player_data_reset.dart';
 import 'core/settings/models/appearance_preferences.dart';
+import 'core/settings/models/desktop_controls_preferences.dart';
 import 'core/settings/models/config_source_entry.dart';
 import 'core/settings/models/play_skip_preferences.dart';
 import 'core/settings/models/player_shortcut_bindings.dart';
@@ -135,6 +137,7 @@ import 'ui/desktop/widgets/dialog_drag_strip.dart';
 import 'ui/desktop/widgets/home_search_bar_host.dart';
 import 'ui/desktop/widgets/tmdb_artwork_image.dart';
 import 'ui/desktop/widgets/tmdb_title_logo.dart';
+import 'ui/desktop/window/desktop_controls_controller.dart';
 import 'ui/desktop/window/desktop_window_manager.dart';
 import 'ui/theme/app_palette.dart';
 import 'ui/theme/app_tokens.dart';
@@ -147,6 +150,7 @@ import 'core/player/external_player_launcher.dart';
 part 'playback_source_actions.dart';
 part 'playback_external_actions.dart';
 part 'playback_episode_preload.dart';
+part 'desktop_playback_controls.dart';
 
 // --- 全局依赖 Provider ---
 
@@ -158,6 +162,11 @@ final configRepositoryProvider = Provider<ConfigRepository>((ref) {
 final windowManagerProvider = Provider<DesktopWindowManager>((ref) {
   throw UnimplementedError(
       'DesktopWindowManager 必须在启动时通过 ProviderScope overrides 注入');
+});
+
+final desktopControlsProvider = Provider<DesktopControlsController>((ref) {
+  throw UnimplementedError(
+      'DesktopControlsController 必须在启动时通过 ProviderScope overrides 注入');
 });
 
 final playerEngineProvider = Provider<MpvPlayerEngine>((ref) {
@@ -1120,7 +1129,9 @@ Future<void> _launchPlayback(WidgetRef ref, MediaPlaySpec spec,
     _LiveCatalogPlaybackSnapshot? liveCatalog,
     bool preserveRate = false,
     bool keepSettingsOpen = false,
-    MpvEpisodePreload? preloaded}) async {
+    MpvEpisodePreload? preloaded,
+    PlaybackInteractionOrigin interactionOrigin =
+        PlaybackInteractionOrigin.foreground}) async {
   bool stale() => !ref.context.mounted || (isStale?.call() ?? false);
   if (stale()) {
     if (preloaded != null && ref.context.mounted) {
@@ -1128,6 +1139,7 @@ Future<void> _launchPlayback(WidgetRef ref, MediaPlaySpec spec,
     }
     return;
   }
+  beginPlaybackInteraction(ref, interactionOrigin);
   // invariant: 只有显式选台或同频道事务传入目录归属，独立来源不继承旧频道。
   final catalogSnapshot =
       liveCatalog ?? _LiveCatalogPlaybackSnapshot.forChannel(spec, null);
@@ -1806,164 +1818,186 @@ Future<bool> _autoSwitchToLine(
 /// 迟到结果在会话已关闭或被替换时作废（不播放、不写历史、不更新 UI）。
 /// 返回 null 表示成功或无事发生；否则为用户可展示的错误文案。
 Future<({String? error, HistoryResumeMatch? resumeMatch})> _switchEpisode(
-    WidgetRef ref, int targetIndex,
-    {int? sourceIndex}) async {
-  if (ref.read(playbackSourceChangeProvider) != null ||
-      ref.read(playerRefreshBusyProvider) ||
-      ref.read(playerAutoSwitchBusyProvider)) {
-    return (error: null, resumeMatch: null); // 刷新 / 换线进行中：互斥
-  }
-  final session = ref.read(activePlaybackSessionProvider);
-  if (session == null || session.switching) {
-    return (error: null, resumeMatch: null);
-  }
-  final allSources = session.sources.isEmpty
-      ? <PlayFrom>[
-          PlayFrom(name: session.sourceName, episodes: session.episodes),
-        ]
-      : session.sources;
-  final targetSourceIndex = sourceIndex ?? session.sourceIndex;
-  if (targetSourceIndex < 0 || targetSourceIndex >= allSources.length) {
-    return (error: null, resumeMatch: null);
-  }
-  final targetSource = allSources[targetSourceIndex];
-  if (targetIndex < 0 || targetIndex >= targetSource.episodes.length) {
-    return (error: null, resumeMatch: null);
-  }
-  if (targetSourceIndex == session.sourceIndex &&
-      targetIndex == session.index) {
-    return (error: null, resumeMatch: null);
-  }
+  WidgetRef ref,
+  int targetIndex, {
+  int? sourceIndex,
+  PlaybackInteractionOrigin interactionOrigin =
+      PlaybackInteractionOrigin.foreground,
+}) async {
+  return await ref.read(playbackActionGateProvider).run<
+        ({String? error, HistoryResumeMatch? resumeMatch})
+      >(() async {
+        if (ref.read(playbackSourceChangeProvider) != null ||
+            ref.read(playerRefreshBusyProvider) ||
+            ref.read(playerAutoSwitchBusyProvider)) {
+          return (error: null, resumeMatch: null); // 刷新 / 换线进行中：互斥
+        }
+        final session = ref.read(activePlaybackSessionProvider);
+        if (session == null || session.switching) {
+          return (error: null, resumeMatch: null);
+        }
+        final allSources = session.sources.isEmpty
+            ? <PlayFrom>[
+                PlayFrom(name: session.sourceName, episodes: session.episodes),
+              ]
+            : session.sources;
+        final targetSourceIndex = sourceIndex ?? session.sourceIndex;
+        if (targetSourceIndex < 0 || targetSourceIndex >= allSources.length) {
+          return (error: null, resumeMatch: null);
+        }
+        final targetSource = allSources[targetSourceIndex];
+        if (targetIndex < 0 || targetIndex >= targetSource.episodes.length) {
+          return (error: null, resumeMatch: null);
+        }
+        if (targetSourceIndex == session.sourceIndex &&
+            targetIndex == session.index) {
+          return (error: null, resumeMatch: null);
+        }
 
-  final warm = ref.read(_episodePreloadProvider).take(
-      ref, session, targetSourceIndex, targetIndex);
+        beginPlaybackInteraction(ref, interactionOrigin);
+        final warm = ref
+            .read(_episodePreloadProvider)
+            .take(ref, session, targetSourceIndex, targetIndex);
 
-  // 不 disarm 原自动换线：switching 已阻止并发；失败时保留原早期窗口，
-  // 成功后下方会以目标集的新状态覆盖 arm。
-  final epoch = ++_playbackSessionEpoch;
-  ref.read(autoLineSwitchProvider).rebindEpoch(epoch);
-  ref.read(activePlaybackSessionProvider.notifier).state =
-      session.copyWith(switching: true);
+        // 不 disarm 原自动换线：switching 已阻止并发；失败时保留原早期窗口，
+        // 成功后下方会以目标集的新状态覆盖 arm。
+        final epoch = ++_playbackSessionEpoch;
+        ref.read(autoLineSwitchProvider).rebindEpoch(epoch);
+        ref.read(activePlaybackSessionProvider.notifier).state = session
+            .copyWith(switching: true);
 
-  final isStale = _playbackRequestStaleGuard(ref);
-  final (spec: resolved, error: resolveError) = warm != null
-      ? (spec: warm.spec, error: null)
-      : await _resolveEpisodeSpec(
+        final isStale = _playbackRequestStaleGuard(ref);
+        final (spec: resolved, error: resolveError) = warm != null
+            ? (spec: warm.spec, error: null)
+            : await _resolveEpisodeSpec(
+                ref,
+                site: session.site,
+                sourceName: targetSource.name,
+                episodeUrl: targetSource.episodes[targetIndex].url,
+                budget: PlaybackResolutionBudget(
+                  PlaybackResolutionBudget.singleLine,
+                  isCurrent: () => !isStale(),
+                ),
+              );
+
+        if (!ref.context.mounted || epoch != _playbackSessionEpoch) {
+          return (error: null, resumeMatch: null);
+        }
+        if (isStale()) {
+          final current = ref.read(activePlaybackSessionProvider);
+          if (current != null) _restoreEpisodeSwitchSession(ref, current);
+          return (error: null, resumeMatch: null);
+        }
+        final current = ref.read(activePlaybackSessionProvider);
+        if (current == null) return (error: null, resumeMatch: null);
+        if (resolved == null) {
+          _restoreEpisodeSwitchSession(ref, current);
+          return (
+            error: playResolveFailureText(resolveError),
+            resumeMatch: null,
+          );
+        }
+
+        // 切换前快照：启动失败时用于把历史与跟踪对象恢复到「切换前」状态。
+        final repo = ref.read(configRepositoryProvider);
+        final previousRecordId =
+            ref.read(playbackHistoryTrackerProvider).activeRecordId ??
+            ref.read(_sourceRecoverySnapshotProvider)?.recordId;
+        final previousRecord = previousRecordId == null
+            ? null
+            : repo.findHistoryById(previousRecordId);
+
+        final prepared = _prepareEpisodePlayback(
           ref,
-          site: session.site,
+          item: current.item,
           sourceName: targetSource.name,
-          episodeUrl: targetSource.episodes[targetIndex].url,
-          budget: PlaybackResolutionBudget(PlaybackResolutionBudget.singleLine,
-              isCurrent: () => !isStale()),
+          episodes: targetSource.episodes,
+          index: targetIndex,
+          site: current.site,
+          resolved: resolved,
         );
 
-  if (!ref.context.mounted || epoch != _playbackSessionEpoch) {
-    return (error: null, resumeMatch: null);
-  }
-  if (isStale()) {
-    final current = ref.read(activePlaybackSessionProvider);
-    if (current != null) _restoreEpisodeSwitchSession(ref, current);
-    return (error: null, resumeMatch: null);
-  }
-  final current = ref.read(activePlaybackSessionProvider);
-  if (current == null) return (error: null, resumeMatch: null);
-  if (resolved == null) {
-    _restoreEpisodeSwitchSession(ref, current);
-    return (
-      error: playResolveFailureText(resolveError),
-      resumeMatch: null,
-    );
-  }
+        // 历史回滚：恢复切换前快照（同源去重会顺带移除目标集记录）。
+        Future<void> restoreHistory() async {
+          if (previousRecord == null) return;
+          try {
+            await repo.addHistory(previousRecord);
+          } catch (_) {
+            // 历史回滚失败不应掩盖失败提示 / 影响返回主视图
+          }
+        }
 
-  // 切换前快照：启动失败时用于把历史与跟踪对象恢复到「切换前」状态。
-  final repo = ref.read(configRepositoryProvider);
-  final previousRecordId =
-      ref.read(playbackHistoryTrackerProvider).activeRecordId ??
-          ref.read(_sourceRecoverySnapshotProvider)?.recordId;
-  final previousRecord =
-      previousRecordId == null ? null : repo.findHistoryById(previousRecordId);
-
-  final prepared = _prepareEpisodePlayback(
-    ref,
-    item: current.item,
-    sourceName: targetSource.name,
-    episodes: targetSource.episodes,
-    index: targetIndex,
-    site: current.site,
-    resolved: resolved,
-  );
-
-  // 历史回滚：恢复切换前快照（同源去重会顺带移除目标集记录）。
-  Future<void> restoreHistory() async {
-    if (previousRecord == null) return;
-    try {
-      await repo.addHistory(previousRecord);
-    } catch (_) {
-      // 历史回滚失败不应掩盖失败提示 / 影响返回主视图
-    }
-  }
-
-  try {
-    await _launchPlayback(
-      ref,
-      prepared.spec,
-      historyRecordId: prepared.recordId,
-      restoreRecordId: previousRecordId,
-      preserveRate: true,
-      preloaded: warm,
-      isStale: () => epoch != _playbackSessionEpoch,
-    );
-  } catch (_) {
-    // 启动失败：保持当前播放与索引，恢复闸门 / 历史 / 跟踪对象（与解析失败同口径）。
-    if (epoch != _playbackSessionEpoch) {
-      // 已作废的启动不放马后炮：不弹提示；仅当没有新播放接管时才回滚历史。
-      if (ref.read(activePlaySpecProvider) == null) await restoreHistory();
-      return (error: null, resumeMatch: null);
-    }
-    await restoreHistory();
-    final failed = ref.read(activePlaybackSessionProvider);
-    if (failed != null) {
-      _restoreEpisodeSwitchSession(ref, failed);
-    }
-    return (error: '播放启动失败，请重试', resumeMatch: null);
-  }
-
-  if (epoch != _playbackSessionEpoch) {
-    // 引擎启动窗口内返回主视图：目标集记录已在起播前写入（同源去重已删掉原集记录），
-    // 需回滚到切换前状态，避免历史出现用户未观看的集数、当前集断点丢失。
-    if (ref.read(activePlaySpecProvider) == null) await restoreHistory();
-    return (error: null, resumeMatch: null);
-  }
-
-  final latest = ref.read(activePlaybackSessionProvider);
-  if (latest != null) {
-    final resetTried = <String>{
-      lineSwitchKey(targetSourceIndex, targetSource.name),
-    };
-    ref.read(activePlaybackSessionProvider.notifier).state = latest.copyWith(
-      sourceName: targetSource.name,
-      sourceIndex: targetSourceIndex,
-      episodes: targetSource.episodes,
-      index: targetIndex,
-      switching: false,
-      triedLines: resetTried,
-      failedLines: const {},
-    );
-    ref.read(episodeBrowseSourceIndexProvider.notifier).state = null;
-    if (!prepared.spec.isLive) {
-      ref.read(autoLineSwitchProvider).arm(
-            sources: allSources,
-            currentSourceIndex: targetSourceIndex,
-            currentSourceName: targetSource.name,
-            episodeName: targetSource.episodes[targetIndex].name,
-            currentEpisodeUrl: targetSource.episodes[targetIndex].url,
-            tried: resetTried,
-            epoch: _playbackSessionEpoch,
-            startPosition: prepared.spec.startPosition ?? Duration.zero,
+        try {
+          await _launchPlayback(
+            ref,
+            prepared.spec,
+            historyRecordId: prepared.recordId,
+            restoreRecordId: previousRecordId,
+            preserveRate: true,
+            preloaded: warm,
+            interactionOrigin: interactionOrigin,
+            keepSettingsOpen:
+                interactionOrigin == PlaybackInteractionOrigin.background,
+            isStale: () => epoch != _playbackSessionEpoch,
           );
-    }
-  }
-  return (error: null, resumeMatch: prepared.resumeMatch);
+        } catch (_) {
+          // 启动失败：保持当前播放与索引，恢复闸门 / 历史 / 跟踪对象（与解析失败同口径）。
+          if (epoch != _playbackSessionEpoch) {
+            // 已作废的启动不放马后炮：不弹提示；仅当没有新播放接管时才回滚历史。
+            if (ref.read(activePlaySpecProvider) == null) {
+              await restoreHistory();
+            }
+            return (error: null, resumeMatch: null);
+          }
+          await restoreHistory();
+          final failed = ref.read(activePlaybackSessionProvider);
+          if (failed != null) {
+            _restoreEpisodeSwitchSession(ref, failed);
+          }
+          return (error: '播放启动失败，请重试', resumeMatch: null);
+        }
+
+        if (epoch != _playbackSessionEpoch) {
+          // 引擎启动窗口内返回主视图：目标集记录已在起播前写入（同源去重已删掉原集记录），
+          // 需回滚到切换前状态，避免历史出现用户未观看的集数、当前集断点丢失。
+          if (ref.read(activePlaySpecProvider) == null) await restoreHistory();
+          return (error: null, resumeMatch: null);
+        }
+
+        final latest = ref.read(activePlaybackSessionProvider);
+        if (latest != null) {
+          final resetTried = <String>{
+            lineSwitchKey(targetSourceIndex, targetSource.name),
+          };
+          ref.read(activePlaybackSessionProvider.notifier).state = latest
+              .copyWith(
+                sourceName: targetSource.name,
+                sourceIndex: targetSourceIndex,
+                episodes: targetSource.episodes,
+                index: targetIndex,
+                switching: false,
+                triedLines: resetTried,
+                failedLines: const {},
+              );
+          ref.read(episodeBrowseSourceIndexProvider.notifier).state = null;
+          if (!prepared.spec.isLive) {
+            ref
+                .read(autoLineSwitchProvider)
+                .arm(
+                  sources: allSources,
+                  currentSourceIndex: targetSourceIndex,
+                  currentSourceName: targetSource.name,
+                  episodeName: targetSource.episodes[targetIndex].name,
+                  currentEpisodeUrl: targetSource.episodes[targetIndex].url,
+                  tried: resetTried,
+                  epoch: _playbackSessionEpoch,
+                  startPosition: prepared.spec.startPosition ?? Duration.zero,
+                );
+          }
+        }
+        return (error: null, resumeMatch: prepared.resumeMatch);
+      }) ??
+      (error: null, resumeMatch: null);
 }
 
 // --- 片头 / 片尾跳过 ---
@@ -4196,6 +4230,7 @@ class XiugouTvApp extends ConsumerWidget {
       builder: (context, child) => Stack(
         children: [
           child ?? const SizedBox.shrink(),
+          const _DesktopPlaybackControlsHost(),
           const _LiveSourceWatcher(),
           const BrowserVerificationHost(),
           AppMessageHost(key: appMessageKey),
@@ -4292,6 +4327,7 @@ class XiugouTvApp extends ConsumerWidget {
                                 ref.read(configRepositoryProvider),
                             settingsRepository:
                                 ref.read(settingsRepositoryProvider),
+                            desktopControls: ref.read(desktopControlsProvider),
                             cacheMaintenance:
                                 ref.read(cacheMaintenanceProvider),
                             epgRepository: ref.read(epgRepositoryProvider),
@@ -4395,6 +4431,7 @@ class XiugouTvApp extends ConsumerWidget {
                                           },
                                           builder: (_, liveDanmakuNav) =>
                                               DesktopVideoPlayer(
+                                            onTogglePlayback: () => togglePlaybackFromUi(ref),
                                             onHoldBaseRateChanged: (rate) =>
                                                 _holdBaseRate = rate,
                                             liveDanmakuNav: liveDanmakuNav,

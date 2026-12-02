@@ -8,6 +8,7 @@ project(runner LANGUAGES CXX)
 # Any new source files that you add to the application should be added here.
 add_executable(${BINARY_NAME} WIN32
   "flutter_window.cpp"
+  "desktop_integration.cpp"
   "main.cpp"
   "native_playback_channel.cpp"
   "native_playback_texture.cpp"
@@ -44,7 +45,12 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 # dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
 target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
-target_link_libraries(${BINARY_NAME} PRIVATE "crypt32.lib")
+target_link_libraries(${BINARY_NAME} PRIVATE "crypt32.lib" shell32 user32)
+
+option(XIUGOU_DESKTOP_INTEGRATION_TESTS "Build local desktop integration checks" OFF)
+if(XIUGOU_DESKTOP_INTEGRATION_TESTS)
+  include("${CMAKE_SOURCE_DIR}/../test/native/desktop_integration_tests.cmake")
+endif()
 # MF entry points are resolved by the backend at runtime; mfuuid is GUID data.
 target_link_libraries(${BINARY_NAME} PRIVATE mfuuid uuid ole32 oleaut32
   propsys d3d11 urlmon shlwapi)

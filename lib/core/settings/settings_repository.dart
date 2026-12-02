@@ -5,6 +5,7 @@ import 'models/config_source_entry.dart';
 import 'models/config_source_catalog.dart';
 import 'models/source_categories.dart';
 import 'models/appearance_preferences.dart';
+import 'models/desktop_controls_preferences.dart';
 import 'models/history_preferences.dart';
 import 'models/network_preferences.dart';
 import 'models/play_skip_preferences.dart';
@@ -14,7 +15,7 @@ import 'models/self_check_preferences.dart';
 import 'models/startup_preferences.dart';
 import 'settings_storage.dart';
 
-enum SettingsSaveTarget { player, sources, startup, search, history, selfCheck, playSkip, appearance, network }
+enum SettingsSaveTarget { player, sources, startup, search, history, selfCheck, playSkip, appearance, network, desktopControls }
 
 /// 磁盘保存状态，与内存值及播放器参数应用结果相互独立。
 class SettingsSaveState {
@@ -53,6 +54,9 @@ class SettingsRepository {
   NetworkPreferences _networkPreferences = const NetworkPreferences();
   bool _networkReadFailed = false;
   Future<void> _networkSaveChain = Future.value();
+  DesktopControlsPreferences _desktopControlsPreferences = DesktopControlsPreferences.defaults;
+  bool _desktopControlsReadFailed = false;
+  Future<void> _desktopControlsSaveChain = Future.value();
 
   final _playerSettingsController = StreamController<PlayerSettings>.broadcast();
   final _configSourcesController = StreamController<List<ConfigSourceEntry>>.broadcast();
@@ -63,6 +67,7 @@ class SettingsRepository {
   final _playSkipPreferencesController = StreamController<PlaySkipPreferences>.broadcast();
   final _appearancePreferencesController = StreamController<AppearancePreferences>.broadcast();
   final _networkPreferencesController = StreamController<NetworkPreferences>.broadcast();
+  final _desktopControlsPreferencesController = StreamController<DesktopControlsPreferences>.broadcast();
 
   final _saveStateController = StreamController<SettingsSaveState>.broadcast();
   final _failedSaves = <SettingsSaveTarget>{};
@@ -115,6 +120,7 @@ class SettingsRepository {
       if (failed.contains(SettingsSaveTarget.playSkip)) _persistPlaySkipPreferences(),
       if (failed.contains(SettingsSaveTarget.appearance)) _persistAppearancePreferences(),
       if (failed.contains(SettingsSaveTarget.network)) _persistNetworkPreferences(),
+      if (failed.contains(SettingsSaveTarget.desktopControls)) _persistDesktopControlsPreferences(),
     ]);
   }
 
@@ -212,6 +218,20 @@ class SettingsRepository {
     yield _networkPreferences;
     yield* _networkPreferencesController.stream;
   }
+
+  DesktopControlsPreferences get desktopControlsPreferences => _desktopControlsPreferences;
+
+  bool get desktopControlsReadFailed => _desktopControlsReadFailed;
+
+  Stream<DesktopControlsPreferences> get desktopControlsPreferencesStream => Stream.multi((events) {
+        final subscription = _desktopControlsPreferencesController.stream.listen(
+          events.addSync,
+          onError: events.addErrorSync,
+          onDone: events.closeSync,
+        );
+        events.onCancel = subscription.cancel;
+        events.addSync(_desktopControlsPreferences);
+      }, isBroadcast: true);
 
   AppearancePreferences get appearancePreferences => _appearancePreferences;
 
@@ -331,6 +351,16 @@ class SettingsRepository {
       _networkReadFailed = true;
     }
     _networkPreferencesController.add(_networkPreferences);
+
+    try {
+      _desktopControlsPreferences = await _storage.readDesktopControlsPreferences() ??
+          DesktopControlsPreferences.defaults;
+      _desktopControlsReadFailed = false;
+    } catch (_) {
+      _desktopControlsPreferences = DesktopControlsPreferences.defaults;
+      _desktopControlsReadFailed = true;
+    }
+    _desktopControlsPreferencesController.add(_desktopControlsPreferences);
   }
 
   List<ConfigSourceEntry> _dedupe(List<ConfigSourceEntry> entries) {
@@ -775,6 +805,59 @@ class SettingsRepository {
     return next;
   }
 
+  // ---------------- Desktop controls ----------------
+
+  Future<void> updateDesktopControlsPreferences(DesktopControlsPreferences preferences) async {
+    if (_disposed) throw StateError('Settings repository is disposed');
+    if (_desktopControlsReadFailed) {
+      throw StateError('Repair and reload desktop controls preferences before saving');
+    }
+    if (preferences == _desktopControlsPreferences) return;
+    _desktopControlsPreferences = preferences;
+    _desktopControlsPreferencesController.add(preferences);
+    await _persistDesktopControlsPreferences();
+  }
+
+  Future<void> reloadDesktopControlsPreferences() async {
+    if (_disposed) throw StateError('Settings repository is disposed');
+    while (true) {
+      final pending = _desktopControlsSaveChain;
+      await pending.catchError((_) {});
+      if (_disposed) throw StateError('Settings repository is disposed');
+      if (!identical(pending, _desktopControlsSaveChain)) continue;
+      if (_failedSaves.contains(SettingsSaveTarget.desktopControls)) {
+        throw StateError('Retry saving desktop controls preferences before reloading');
+      }
+      DesktopControlsPreferences loaded;
+      try {
+        loaded = await _storage.readDesktopControlsPreferences() ??
+            DesktopControlsPreferences.defaults;
+      } catch (_) {
+        if (_disposed) throw StateError('Settings repository is disposed');
+        if (!identical(pending, _desktopControlsSaveChain)) continue;
+        _desktopControlsReadFailed = true;
+        _desktopControlsPreferencesController.add(_desktopControlsPreferences);
+        return;
+      }
+      if (_disposed) throw StateError('Settings repository is disposed');
+      // An edit during the read wins; wait for its write before reading again.
+      if (!identical(pending, _desktopControlsSaveChain)) continue;
+      _desktopControlsPreferences = loaded;
+      _desktopControlsReadFailed = false;
+      _desktopControlsPreferencesController.add(loaded);
+      return;
+    }
+  }
+
+  Future<void> _persistDesktopControlsPreferences() {
+    if (_disposed) return Future.error(StateError('Settings repository is disposed'));
+    final snapshot = _desktopControlsPreferences;
+    final next = _enqueueSave(SettingsSaveTarget.desktopControls,
+        _desktopControlsSaveChain, () => _storage.saveDesktopControlsPreferences(snapshot));
+    _desktopControlsSaveChain = next;
+    return next;
+  }
+
   /// 订阅配置仓库的成功加载事件并记入历史；返回的订阅由调用方负责取消
   StreamSubscription<ConfigLoadEvent> bindConfigRepository(ConfigRepository repository) {
     return repository.configLoadedStream.listen((event) {
@@ -794,6 +877,7 @@ class SettingsRepository {
       _playSkipSaveChain.catchError((_) {}),
       _appearanceSaveChain.catchError((_) {}),
       _networkSaveChain.catchError((_) {}),
+      _desktopControlsSaveChain.catchError((_) {}),
     ]);
   }
 
@@ -809,10 +893,12 @@ class SettingsRepository {
       _playSkipSaveChain.catchError((_) {}),
       _appearanceSaveChain.catchError((_) {}),
       _networkSaveChain.catchError((_) {}),
+      _desktopControlsSaveChain.catchError((_) {}),
     ]);
     await _playSkipPreferencesController.close();
     await _appearancePreferencesController.close();
     await _networkPreferencesController.close();
+    await _desktopControlsPreferencesController.close();
     await _saveStateController.close();
     await _playerSettingsController.close();
     await _configSourcesController.close();

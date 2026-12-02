@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -190,14 +191,16 @@ Intent _intentFor(PlayerShortcutAction action) => switch (action) {
     };
 
 Map<ShortcutActivator, Intent> buildPlayerShortcuts(
-        PlayerShortcutBindings bindings) =>
+        PlayerShortcutBindings bindings,
+        {Set<PlayerKeyBinding> excludedBindings = const {}}) =>
     {
       for (final action in PlayerShortcutAction.values)
         for (final binding in bindings.keysFor(action))
-          SingleActivator(_logicalKeys[binding.key]!,
-              control: binding.control,
-              alt: binding.alt,
-              shift: binding.shift): _intentFor(action),
+          if (!excludedBindings.contains(binding))
+            SingleActivator(_logicalKeys[binding.key]!,
+                control: binding.control,
+                alt: binding.alt,
+                shift: binding.shift): _intentFor(action),
     };
 
 final Map<ShortcutActivator, Intent> defaultPlayerShortcuts =
@@ -226,12 +229,17 @@ class _PlayerShortcutManager extends ShortcutManager {
 class PlayerShortcutScope extends StatefulWidget {
   final PlayerShortcutBindings bindings;
   final bool enabled;
+  final Set<PlayerKeyBinding> excludedBindings;
+  /// When supplied, replaces [excludedBindings] and updates before the next frame.
+  final ValueListenable<Set<PlayerKeyBinding>>? excludedBindingsListenable;
   final Widget child;
 
   const PlayerShortcutScope({
     super.key,
     this.bindings = PlayerShortcutBindings.defaults,
     this.enabled = true,
+    this.excludedBindings = const {},
+    this.excludedBindingsListenable,
     required this.child,
   });
 
@@ -245,25 +253,37 @@ class _PlayerShortcutScopeState extends State<PlayerShortcutScope> {
   @override
   void initState() {
     super.initState();
+    widget.excludedBindingsListenable?.addListener(_updateManager);
     _updateManager();
   }
 
   @override
   void didUpdateWidget(covariant PlayerShortcutScope oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.excludedBindingsListenable !=
+        widget.excludedBindingsListenable) {
+      oldWidget.excludedBindingsListenable?.removeListener(_updateManager);
+      widget.excludedBindingsListenable?.addListener(_updateManager);
+    }
     if (oldWidget.bindings != widget.bindings ||
-        oldWidget.enabled != widget.enabled) {
+        oldWidget.enabled != widget.enabled ||
+        oldWidget.excludedBindings != widget.excludedBindings ||
+        oldWidget.excludedBindingsListenable !=
+            widget.excludedBindingsListenable) {
       _updateManager();
     }
   }
 
   void _updateManager() {
     _manager.enabled = widget.enabled;
-    _manager.shortcuts = buildPlayerShortcuts(widget.bindings);
+    _manager.shortcuts = buildPlayerShortcuts(widget.bindings,
+        excludedBindings:
+            widget.excludedBindingsListenable?.value ?? widget.excludedBindings);
   }
 
   @override
   void dispose() {
+    widget.excludedBindingsListenable?.removeListener(_updateManager);
     _manager.dispose();
     super.dispose();
   }
@@ -284,6 +304,7 @@ class HoldToSpeedGesture {
   final VoidCallback onHoldEnd;
   final bool Function() isEnabled;
   final PlayerKeyBinding Function()? getBinding;
+  final Set<PlayerKeyBinding> Function()? getExcludedBindings;
 
   Timer? _timer;
   PlayerKeyBinding? _activeBinding;
@@ -295,6 +316,7 @@ class HoldToSpeedGesture {
     required this.onHoldEnd,
     required this.isEnabled,
     this.getBinding,
+    this.getExcludedBindings,
     this.holdThreshold = defaultHoldThreshold,
   });
 
@@ -303,7 +325,9 @@ class HoldToSpeedGesture {
   PlayerKeyBinding get _binding =>
       getBinding?.call() ?? const PlayerKeyBinding('arrowRight');
 
-  bool get _canHandle => isEnabled() && !playerShortcutHasEditableFocus();
+  bool get _canHandle => isEnabled() &&
+      !playerShortcutHasEditableFocus() &&
+      !(getExcludedBindings?.call().contains(_binding) ?? false);
 
   KeyEventResult handleKeyEvent(KeyEvent event) {
     final active = _activeBinding;

@@ -6,6 +6,7 @@
 
 #include <memory>
 
+#include "desktop_integration.h"
 #include "native_playback_channel.h"
 #include "process_job.h"
 #include "webdav_secrets_channel.h"
@@ -35,6 +36,10 @@ class FlutterWindow : public Win32Window {
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
+
+  std::unique_ptr<DesktopIntegration> desktop_integration_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      desktop_integration_channel_;
 
   std::unique_ptr<native_playback::PlaybackChannel> native_playback_;
   std::unique_ptr<SiteDetailWebViewChannel> site_detail_webview_;
