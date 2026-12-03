@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/danmaku/danmaku_api.dart';
+import '../../../core/danmaku/danmaku_protocol.dart';
 import '../../../core/danmaku/danmaku_settings.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
+import 'danmaku_font_picker.dart';
 import 'danmaku_source_dropdown.dart';
 import 'player_side_drawer.dart';
 
@@ -67,15 +69,18 @@ class _DanmakuSettingsPanelState extends State<DanmakuSettingsPanel> {
   @override
   Widget build(BuildContext context) {
     final d = _value;
+    final sources = configuredDanmakuSources(customBase: d.customApiUrl);
+    // 接口地址属于「连接」而不是「外观」，恢复默认不把它清掉。
+    final defaults = DanmakuSettings.defaults.copyWith(
+      customApiUrl: d.customApiUrl,
+    );
     final footer = Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       child: Align(
         alignment: Alignment.centerRight,
         child: TextButton(
           key: const ValueKey('danmaku-drawer-reset'),
-          onPressed: d == DanmakuSettings.defaults
-              ? null
-              : () => _commit(DanmakuSettings.defaults),
+          onPressed: d == defaults ? null : () => _commit(defaults),
           child: const Text('恢复默认'),
         ),
       ),
@@ -85,32 +90,37 @@ class _DanmakuSettingsPanelState extends State<DanmakuSettingsPanel> {
       children: [
         _switchRow(),
         if (widget.header != null) widget.header!,
-        if (widget.showSourceSelector && configuredDanmakuSources.length > 1)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Row(
-              children: [
-                SizedBox(
-                  width: _labelWidth,
-                  child: Text(
-                    '弹幕接口',
-                    style: TextStyle(
-                      color: context.palette.playerText,
-                      fontSize: AppType.body,
+        if (widget.showSourceSelector) ...[
+          _customApiRow(d),
+          _protocolRow(d),
+          if (sources.length > 1)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: _labelWidth,
+                    child: Text(
+                      '弹幕接口',
+                      style: TextStyle(
+                        color: context.palette.playerText,
+                        fontSize: AppType.body,
+                      ),
                     ),
                   ),
-                ),
-                Expanded(
-                  child: DanmakuSourceDropdown(
-                    key: const ValueKey('danmaku-drawer-source'),
-                    source: d.source,
-                    onChanged: (source) =>
-                        _commit(_value.copyWith(source: source)),
+                  Expanded(
+                    child: DanmakuSourceDropdown(
+                      key: const ValueKey('danmaku-drawer-source'),
+                      source: d.source,
+                      customBase: d.customApiUrl,
+                      onChanged: (source) =>
+                          _commit(_value.copyWith(source: source)),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
+        ],
         // 2026-10-27 验收反馈：与下方滑块统一成「左标签 / 中控件 / 右数值」一行一项。
         // 屏蔽是开关量，不适合滑块，同样一行一项，控件用开关。
         _section('屏蔽类型'),
@@ -215,6 +225,7 @@ class _DanmakuSettingsPanelState extends State<DanmakuSettingsPanel> {
           (v) => '${v.round()}',
           (v) => d.copyWith(fontSize: v.roundToDouble()),
         ),
+        _fontRow(d),
         _slider(
           'fullscreen-font-size',
           '全屏字体大小',
@@ -273,6 +284,91 @@ class _DanmakuSettingsPanelState extends State<DanmakuSettingsPanel> {
   }
 
   static String _sec(double v) => '${v.toStringAsFixed(v % 1 == 0 ? 0 : 1)} 秒';
+
+  /// 自定义弹幕接口地址（§43）：留空只用内置接口；填了就能用自己的服务。
+  Widget _customApiRow(DanmakuSettings d) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          width: _labelWidth,
+          child: Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: Text(
+              '自定义接口',
+              style: TextStyle(
+                color: context.palette.playerText,
+                fontSize: AppType.body,
+              ),
+            ),
+          ),
+        ),
+        Expanded(
+          child: _CustomApiField(
+            value: d.customApiUrl,
+            onCommit: (url) => _commit(_value.copyWith(customApiUrl: url)),
+          ),
+        ),
+      ],
+    ),
+  );
+
+  /// 自定义接口的协议方言：同一地址的两种部署形态路径不同，必须让用户选。
+  Widget _protocolRow(DanmakuSettings d) => _row(
+    '接口协议',
+    DropdownButtonHideUnderline(
+      child: DropdownButton<DanmakuProtocol>(
+        key: const ValueKey('danmaku-drawer-protocol'),
+        value: d.customApiProtocol,
+        isExpanded: true,
+        isDense: true,
+        dropdownColor: context.palette.panel,
+        iconEnabledColor: context.palette.textSub,
+        style: TextStyle(
+          color: context.palette.playerText,
+          fontSize: AppType.label,
+        ),
+        items: [
+          for (final protocol in DanmakuProtocol.values)
+            DropdownMenuItem(
+              value: protocol,
+              child: Text(
+                protocol.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+        ],
+        onChanged: (protocol) {
+          if (protocol == null || protocol == d.customApiProtocol) return;
+          _commit(_value.copyWith(customApiProtocol: protocol));
+        },
+      ),
+    ),
+  );
+
+  /// 弹幕字体（§43 扩展）：选一个本地字体文件，空 = 系统默认。
+  Widget _fontRow(DanmakuSettings d) => _row(
+    '弹幕字体',
+    Align(
+      alignment: Alignment.centerLeft,
+      child: TextButton(
+        key: const ValueKey('danmaku-drawer-font-pick'),
+        onPressed: () async {
+          final path = await pickDanmakuFontFile();
+          if (path == null || path.isEmpty || !mounted) return;
+          _commit(_value.copyWith(fontFamilyPath: path));
+        },
+        child: Text(
+          danmakuFontDisplayName(d.fontFamilyPath),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+      ),
+    ),
+    value: null,
+  );
 
   Widget _switchRow() {
     final palette = context.palette;
@@ -441,6 +537,80 @@ class _DanmakuSettingsPanelState extends State<DanmakuSettingsPanel> {
         },
       ),
       value: format(shown),
+    );
+  }
+}
+
+/// 自定义弹幕接口输入框：输入过程中不落盘，按回车或失焦才提交
+/// （输入即落盘会让每次按键都读写一遍 `player_settings.json`）。
+class _CustomApiField extends StatefulWidget {
+  const _CustomApiField({required this.value, required this.onCommit});
+
+  final String value;
+  final ValueChanged<String> onCommit;
+
+  @override
+  State<_CustomApiField> createState() => _CustomApiFieldState();
+}
+
+class _CustomApiFieldState extends State<_CustomApiField> {
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.value,
+  );
+  final FocusNode _focus = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    _focus.addListener(_onFocusChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant _CustomApiField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.value != widget.value && widget.value != _controller.text) {
+      _controller.text = widget.value;
+    }
+  }
+
+  @override
+  void dispose() {
+    _focus.removeListener(_onFocusChanged);
+    _focus.dispose();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _onFocusChanged() {
+    if (!_focus.hasFocus) _commit();
+  }
+
+  void _commit() {
+    final raw = _controller.text.trim();
+    if (raw == widget.value) return;
+    widget.onCommit(raw);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final raw = _controller.text.trim();
+    return TextField(
+      key: const ValueKey('danmaku-custom-url'),
+      controller: _controller,
+      focusNode: _focus,
+      autocorrect: false,
+      enableSuggestions: false,
+      onSubmitted: (_) => _commit(),
+      onChanged: (_) => setState(() {}),
+      style: TextStyle(color: palette.playerText, fontSize: AppType.label),
+      decoration: InputDecoration(
+        isDense: true,
+        hintText: 'https://你的弹幕服务/令牌',
+        hintStyle: TextStyle(color: palette.textDim, fontSize: AppType.label),
+        errorText: raw.isNotEmpty && !isValidDanmakuBase(raw) ? '地址无效' : null,
+        errorStyle: const TextStyle(fontSize: AppType.caption),
+      ),
     );
   }
 }

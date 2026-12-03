@@ -216,6 +216,41 @@ class _DanmakuSettingsRows extends StatelessWidget {
         ),
         const _RowDivider(),
         SettingsRow(
+          title: '弹幕字体',
+          description: d.fontFamilyPath.trim().isEmpty
+              ? '跟随系统默认字体；可选本地 .ttf / .otf / .ttc 文件（如思源黑体、柔光字体），只影响弹幕文字'
+              : '当前：${danmakuFontDisplayName(d.fontFamilyPath)}（只影响弹幕文字，不动字幕）',
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              CurtainButton(
+                key: const ValueKey('setting-danmaku-font-pick'),
+                icon: Icons.font_download_outlined,
+                label: d.fontFamilyPath.trim().isEmpty ? '选择字体' : '更换',
+                variant: CurtainButtonVariant.secondary,
+                size: CurtainButtonSize.small,
+                onPressed: () async {
+                  final path = await pickDanmakuFontFile();
+                  if (path == null || path.isEmpty) return;
+                  onChanged(d.copyWith(fontFamilyPath: path));
+                },
+              ),
+              if (d.fontFamilyPath.trim().isNotEmpty) ...[
+                SizedBox(width: AppSpacing.sm),
+                CurtainButton(
+                  key: const ValueKey('setting-danmaku-font-clear'),
+                  icon: Icons.close_rounded,
+                  label: '默认',
+                  variant: CurtainButtonVariant.text,
+                  size: CurtainButtonSize.small,
+                  onPressed: () => onChanged(d.copyWith(fontFamilyPath: '')),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const _RowDivider(),
+        SettingsRow(
           title: '滚动弹幕时长',
           description: '滚动弹幕横穿屏幕的时间，越小越快',
           trailing: _slider(
@@ -257,6 +292,86 @@ class _DanmakuSettingsRows extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// 自定义弹幕接口地址（§43 扩展）：填了就用用户自己的弹幕服务，与内置接口并存。
+///
+/// 输入过程中不落盘，按回车或点「保存」才写入（每次按键都写一遍
+/// `player_settings.json` 既浪费也会让播放中的重载抖动）。
+class _DanmakuCustomApiRow extends StatefulWidget {
+  const _DanmakuCustomApiRow({required this.value, required this.onCommit});
+
+  final String value;
+  final ValueChanged<String> onCommit;
+
+  @override
+  State<_DanmakuCustomApiRow> createState() => _DanmakuCustomApiRowState();
+}
+
+class _DanmakuCustomApiRowState extends State<_DanmakuCustomApiRow> {
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.value,
+  );
+
+  @override
+  void didUpdateWidget(covariant _DanmakuCustomApiRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.value != widget.value && widget.value != _controller.text) {
+      _controller.text = widget.value;
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _commit() {
+    final raw = _controller.text.trim();
+    if (raw == widget.value) return;
+    widget.onCommit(raw);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final raw = _controller.text.trim();
+    return SettingsRow(
+      title: '自定义接口',
+      description: '填自己部署的弹幕服务地址（形如 https://主机/令牌），留空只用内置接口；'
+          '填写后「弹幕接口」会多出「自定义接口」一项，自动模式优先用它，不可达时退回内置接口',
+      footer: SettingsFieldActions(
+        field: Semantics(
+          label: '自定义弹幕接口地址',
+          child: TextField(
+            key: const ValueKey('setting-danmaku-custom-url'),
+            controller: _controller,
+            autocorrect: false,
+            enableSuggestions: false,
+            onSubmitted: (_) => _commit(),
+            onChanged: (_) => setState(() {}),
+            style: TextStyle(fontSize: AppType.label, color: context.palette.t1),
+            decoration: InputDecoration(
+              prefixIcon: const Icon(Icons.dns_outlined, size: 16),
+              prefixIconConstraints: const BoxConstraints(minWidth: 36),
+              isDense: true,
+              hintText: 'https://example.com/token',
+              errorText: raw.isNotEmpty && !isValidDanmakuBase(raw)
+                  ? '地址无效：需要 http(s) 地址，不能带查询参数'
+                  : null,
+              errorMaxLines: 2,
+            ),
+          ),
+        ),
+        action: CurtainButton(
+          icon: Icons.save_outlined,
+          label: '保存地址',
+          variant: CurtainButtonVariant.secondary,
+          onPressed: _commit,
+        ),
+      ),
     );
   }
 }

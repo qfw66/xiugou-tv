@@ -726,13 +726,20 @@ final playbackIntentProvider = StateProvider<PlaybackIntent?>((ref) => null);
 /// §43 弹幕加载器（全应用一份；换集 / 退出由 [_DanmakuSessionSync] 驱动）。
 final danmakuControllerProvider = Provider<DanmakuController>((ref) {
   final settings = ref.watch(settingsRepositoryProvider);
-  final source = resolveDanmakuSource(settings.playerSettings.danmaku.source);
+  final initial = settings.playerSettings.danmaku;
+  final source = resolveDanmakuSource(initial.source);
   final controller = DanmakuController(
-    api: DanmakuApi(source: source),
     source: source,
+    // 自定义接口地址 / 协议是用户设置（不是构建配置）：填了就能用，改了就换客户端重拉。
+    customApiUrl: initial.customApiUrl,
+    customProtocol: initial.customApiProtocol,
     cache: DanmakuCache(p.join(DataDirectoryManager.currentPath, 'danmaku')),
   );
   final subscription = settings.playerSettingsStream.listen((next) {
+    unawaited(controller.updateCustomInterface(
+      next.danmaku.customApiUrl,
+      protocol: next.danmaku.customApiProtocol,
+    ));
     unawaited(controller.selectSource(resolveDanmakuSource(next.danmaku.source)));
   });
   ref.onDispose(() {
@@ -741,6 +748,10 @@ final danmakuControllerProvider = Provider<DanmakuController>((ref) {
   });
   return controller;
 });
+
+/// §43 弹幕入口是否可用：内置接口（构建配置）或用户自定义接口（设置里填的）任一可用即可。
+bool danmakuNavAvailable(DanmakuSettings settings) =>
+    danmakuServiceConfiguredWith(settings.customApiUrl);
 
 /// §43 本次播放的弹幕开关覆盖：null = 跟随设置默认值；退出播放页时复位。
 final danmakuSessionOverrideProvider = StateProvider<bool?>((ref) => null);
@@ -4355,8 +4366,8 @@ class XiugouTvApp extends ConsumerWidget {
                                       child: _DanmakuSessionSync(
                                         session:
                                             livePage ? null : activeSession,
-                                        // §43 弹幕可选：本次构建未配置弹幕服务时不加载、不挂入口
-                                        enabled: danmakuServiceConfigured &&
+                                        // §43 弹幕可选：本次构建未配置弹幕服务且用户没填自定义地址时，不加载、不挂入口
+                                        enabled: danmakuNavAvailable(danmakuSettings) &&
                                             !livePage &&
                                             (danmakuOverride ?? danmakuDefault),
                                         controller: danmakuController,
@@ -4502,11 +4513,14 @@ class XiugouTvApp extends ConsumerWidget {
                                                         ?.cancelToken.cancel,
                                                   )
                                                 : null,
-                                            onConfigureDanmaku: !livePage && danmakuServiceConfigured
+                                            onConfigureDanmaku: !livePage &&
+                                                    danmakuNavAvailable(
+                                                        danmakuSettings)
                                                 ? () => openSettingsPage(ref, section: SettingsSection.player)
                                                 : null,
                                             danmakuNav:
-                                                !danmakuServiceConfigured ||
+                                                !danmakuNavAvailable(
+                                                            danmakuSettings) ||
                                                         activeSession == null ||
                                                         livePage
                                                     ? null
