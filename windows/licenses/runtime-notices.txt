@@ -1,0 +1,35 @@
+XGTV Windows media runtime — pinned dependency notices
+
+libmpv-2.dll (Windows baseline x86_64, not x86_64-v3)
+Release: https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261111
+Asset: mpv-dev-x86_64-20261111-git-bcde6b93cc.7z
+Archive SHA-256: 273c079b11ea5575822f972756f4c9a71149a5c10130353abeb8586738938452
+DLL SHA-256: 88504ee5560942a955405e99dfb5971368e4cf851321f36565bf2a667271db1b
+Reported mpv: v0.42.0-38-gbcde6b93c; libmpv API 2.6
+Reported FFmpeg: N-128766-gcd4e96eb3
+mpv source: https://github.com/mpv-player/mpv/tree/bcde6b93cc
+FFmpeg source: https://github.com/FFmpeg/FFmpeg/tree/cd4e96eb3
+Build recipes: https://github.com/shinchiro/mpv-winbuild-cmake/tree/20261111
+mpv's Copyright and GPL license, and FFmpeg's GPLv3 license, accompany this file.
+The libxml2 Copyright is reproduced from upstream v2.15.0 as a license reference;
+it does not identify the exact libxml2 version compiled into this DLL.
+libxml2 source: https://github.com/GNOME/libxml2
+
+The precompiled asset and release recipes do not disclose an immutable complete
+set of transitive dependency revisions. These links are provenance references,
+not a claim that the recipes reproduce every byte of this binary or a complete
+corresponding-source offer. Complete that source record before public binary
+redistribution. This independent repair build is supplied for local validation.
+No diagnostic binary modifications are included.
+
+vulkan-1.dll (Windows x64, app-local loader; no installer/system modification)
+Upstream catalog: https://vulkan.lunarg.com/sdk/home#windows
+Archive: https://sdk.lunarg.com/sdk/download/1.4.363.0/windows/VulkanRT-X64-1.4.363.0-Components.zip
+Archive SHA-256: a25a927aa8b9f0371048f1861cf88ac3b9bc9b1fb332c42d897c8ab32695769a
+DLL SHA-256: e1fcfc9489beefa6a6d9d11d6c7517f6a2b7f16e0d3fb8f4103bee0210f314a3
+Source: https://github.com/KhronosGroup/Vulkan-Loader/tree/vulkan-sdk-1.4.363
+The archive's original VulkanRT-License.txt, loader LICENSE and Apache-2.0 text
+accompany this file. The loader does not replace the GPU vendor's driver/ICD.
+
+The existing media_kit/ANGLE Flutter plugin and other bundled runtimes are
+unchanged. Their own notices and licenses continue to apply.

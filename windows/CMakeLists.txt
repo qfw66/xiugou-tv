@@ -56,6 +56,7 @@ add_subdirectory("runner")
 # Generated plugin build rules, which manage building the plugins and adding
 # them to the application.
 include(flutter/generated_plugins.cmake)
+include(cmake/mpv_runtime.cmake)
 
 # package_info_plus uses JNI on Android, while its Windows implementation reads
 # version resources. jni 1.1.2 applies DELAYLOAD to an unset TARGET_NAME; keep the
@@ -99,6 +100,10 @@ if(PLUGIN_BUNDLED_LIBRARIES)
     DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
     COMPONENT Runtime)
 endif()
+
+install(FILES ${XGTV_RUNTIME_LICENSE_FILES}
+  DESTINATION "${CMAKE_INSTALL_PREFIX}/licenses/media-runtime"
+  COMPONENT Runtime)
 
 # Copy the native assets provided by the build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/windows/")
