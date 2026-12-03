@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'app.dart';
@@ -119,12 +120,14 @@ Future<void> main() async {
         await companionManager.shutdown();
       },
     );
-    final desktopIntegration = MethodChannelDesktopIntegration();
+    final DesktopIntegration desktopIntegration = Platform.isWindows
+        ? MethodChannelDesktopIntegration()
+        : WindowManagerDesktopIntegration();
     final desktopControls = DesktopControlsController(
       settings: settingsRepository,
       integration: desktopIntegration,
     );
-    windowManager.attachDesktopControls(desktopControls);
+    if (Platform.isWindows) windowManager.attachDesktopControls(desktopControls);
     // 首帧前按已保存主题给原生窗口底色，避免浅色主题启动时闪深色边
     final appearance = settingsRepository.appearancePreferences;
     final initialBrightness = switch (appearance.themeMode) {
@@ -141,12 +144,14 @@ Future<void> main() async {
     );
     // Startup readiness owns the same queue. Do not await tray reconciliation
     // here: readiness can require the first frame mounted by runApp below.
-    unawaited(desktopControls.initialize().catchError(
-      (Object error, StackTrace stack) {
-        debugPrint(
-            '[xiugou-tv] desktop controls initialization failed: $error\n$stack');
-      },
-    ));
+    if (Platform.isWindows) {
+      unawaited(desktopControls.initialize().catchError(
+        (Object error, StackTrace stack) {
+          debugPrint(
+              '[xiugou-tv] desktop controls initialization failed: $error\n$stack');
+        },
+      ));
+    }
 
     // 冷启动有效主入口：启动偏好 +「上次入口」解析（失败按点播首页）
     final startupEntry = settingsRepository.startupPreferences.effectiveEntry;

@@ -5,14 +5,17 @@ import 'dart:io';
 import '../config/app_env.dart';
 import '../net/http_client_factory.dart';
 import 'danmaku_models.dart';
+import 'danmaku_protocol.dart';
 import 'danmaku_source.dart';
 
 /// §43 弹幕服务地址与访问令牌：由维护者在 `config/app.env` 里配置，代码与仓库里不保存真实值。
 ///
 /// - 面向用户：用户用的是维护者打包好的安装包（打包时自动注入），**不需要也看不到**这项配置；
 /// - 维护者本机：`flutter run`（带不带其它参数都行）开发态会自动读 `config/app.env`，见 [AppEnv]；
-/// - 其他开发者：这是留给你的「可选」口子——不建 `config/app.env` 就是不启用弹幕，
-///   播放页没有弹幕按钮 / D 键、设置页没有「弹幕」分组、不发任何请求，其余功能照常；
+/// - 其他开发者：这是留给你的「可选」口子——不建 `config/app.env` 就是不用内置弹幕服务，
+///   播放页没有弹幕按钮 / D 键、不发任何请求，其余功能照常；
+///   想要弹幕可以二选一：按开发者指北自己部署服务并填这里，或者直接在
+///   「设置 → 播放器与解码 → 弹幕 → 自定义接口」里填地址（用户设置，见 [DanmakuSource.custom]）；
 /// - `config/app.env` 已被 `.gitignore` 排除，**不要提交**；入库的只有空值模板 `config/app.env.example`。
 ///
 /// 服务是自部署的 LogVar Danmu API（https://github.com/qfw66/danmu_api），令牌放在路径第一段。
@@ -21,7 +24,10 @@ String get kDanmakuApiBase => composeDanmakuApiBase(
     AppEnv.get('XIUGOU_DANMAKU_URL'), AppEnv.get('XIUGOU_DANMAKU_TOKEN'));
 
 /// 各接口独立取配置：备用地址已包含其访问路径，不复用默认接口的令牌。
-String danmakuApiBaseFor(DanmakuSource source) => switch (source) {
+///
+/// [customBase] 是用户在设置里填的自定义地址（已填未校验亦可，内部会规范化）。
+String danmakuApiBaseFor(DanmakuSource source, {String customBase = ''}) =>
+    switch (source) {
       DanmakuSource.automatic => '',
       DanmakuSource.primary => kDanmakuApiBase,
       DanmakuSource.secondary => _backupApiBase('XIUGOU_DANMAKU_SECONDARY_URL'),
@@ -30,13 +36,36 @@ String danmakuApiBaseFor(DanmakuSource source) => switch (source) {
         _backupApiBase('XIUGOU_DANMAKU_BACKUP_THREE_URL'),
       DanmakuSource.backupFour =>
         _backupApiBase('XIUGOU_DANMAKU_BACKUP_FOUR_URL'),
+      DanmakuSource.custom => normalizeDanmakuBase(customBase),
     };
 
 String _backupApiBase(String key) => composeDanmakuApiBase(AppEnv.get(key), '');
 
-List<DanmakuSource> get configuredDanmakuSources => [
+/// 规范化用户填写的自定义地址：去首尾空白与末尾斜杠，没写协议时按 `https://` 补全。
+///
+/// 只接受「协议 + 主机」的裸地址（令牌当作路径第一段，与内置接口同口径），
+/// 带查询串 / 片段或不是 http(s) 的一律当作未配置（返回空串）。
+String normalizeDanmakuBase(String raw) {
+  var base = raw.trim();
+  if (base.isEmpty) return '';
+  if (!base.contains('://')) base = 'https://$base';
+  while (base.endsWith('/')) {
+    base = base.substring(0, base.length - 1);
+  }
+  return _isHttpBase(base) ? base : '';
+}
+
+/// 设置页的即时校验：填了地址但不合法时给提示。
+bool isValidDanmakuBase(String raw) => normalizeDanmakuBase(raw).isNotEmpty;
+
+/// 当前可用的接口：用户自定义的排在最前（自动模式优先用它），其后是本次构建内置的。
+///
+/// 自定义接口是「用户显式指定」，所以比内置接口优先；它不可达时自动模式仍会退到内置接口。
+List<DanmakuSource> configuredDanmakuSources({String customBase = ''}) => [
+      if (normalizeDanmakuBase(customBase).isNotEmpty) DanmakuSource.custom,
       for (final source in DanmakuSource.values)
         if (source != DanmakuSource.automatic &&
+            source != DanmakuSource.custom &&
             _isHttpBase(danmakuApiBaseFor(source)))
           source,
     ];
@@ -54,7 +83,12 @@ bool _isHttpBase(String base) {
 DanmakuSource resolveDanmakuSource(DanmakuSource preferred) => preferred;
 
 /// 是否配置了弹幕服务（为 false 时弹幕功能整体不出现）。
-bool get danmakuServiceConfigured => configuredDanmakuSources.isNotEmpty;
+/// 只算本次构建内置的接口。
+bool get danmakuServiceConfigured => configuredDanmakuSources().isNotEmpty;
+
+/// 算上用户在设置里填的自定义接口后，弹幕功能是否可用。
+bool danmakuServiceConfiguredWith(String customBase) =>
+    configuredDanmakuSources(customBase: customBase).isNotEmpty;
 
 /// `https://host/` + `tk` → `https://host/tk`；地址为空返回空串；令牌可空（服务未设令牌时）。
 String composeDanmakuApiBase(String url, String token) {
@@ -116,15 +150,21 @@ class DanmakuApi {
   DanmakuApi({
     String? base,
     DanmakuSource source = DanmakuSource.primary,
+    String customBase = '',
+    DanmakuProtocol customProtocol = DanmakuProtocol.fongmi,
     HttpClient? client,
     String? Function()? proxy,
-  })  : _base = _trimSlash(base ?? danmakuApiBaseFor(source)),
+  })  : _base = _trimSlash(base ?? danmakuApiBaseFor(source, customBase: customBase)),
+        _source = source,
+        _protocol = customProtocol,
         _client = client,
         _proxy = proxy ?? systemProxy;
 
   static String _trimSlash(String s) => s.endsWith('/') ? s.substring(0, s.length - 1) : s;
 
   final String _base;
+  final DanmakuSource _source;
+  final DanmakuProtocol _protocol;
   final HttpClient? _client;
   final String? Function() _proxy;
   final _activeRequests = <void Function()>{};
@@ -145,14 +185,145 @@ class DanmakuApi {
 
   /// 按片名 + 集名搜索候选（已按匹配度排序）。
   Future<List<DanmakuCandidate>> search(String name, String episode,
-          {DanmakuCancelToken? cancel}) =>
-      _search({'name': name, 'episode': episode}, cancel);
+      {DanmakuCancelToken? cancel}) =>
+      _searchByProtocol(
+        fongmi: () => _search({'name': name, 'episode': episode}, cancel),
+        dandanplay: () => _searchDandanplay(name, cancel),
+        cancel: cancel,
+      );
 
   /// 只按关键词（片名）搜索候选：播放页「搜索弹幕」拿当前片名当关键词，
   /// 服务端会把该片各集的候选一起返回（实测 `?name=醉梦` 可用）。
   Future<List<DanmakuCandidate>> searchKeyword(String keyword,
           {DanmakuCancelToken? cancel}) =>
-      _search({'name': keyword}, cancel);
+      _searchByProtocol(
+        fongmi: () => _search({'name': keyword}, cancel),
+        dandanplay: () => _searchDandanplay(keyword, cancel),
+        cancel: cancel,
+      );
+
+  /// 按配置的协议方言选路：内置接口固定 FongMi；自定义接口可选弹弹play V2 或自动识别。
+  ///
+  /// 自动识别只看「服务端认不认」：FongMi 请求被拒（自部署实例常回 404）时，
+  /// 再用弹弹play V2 重试一次。
+  Future<List<DanmakuCandidate>> _searchByProtocol({
+    required Future<List<DanmakuCandidate>> Function() fongmi,
+    required Future<List<DanmakuCandidate>> Function() dandanplay,
+    DanmakuCancelToken? cancel,
+  }) async {
+    if (_source != DanmakuSource.custom) return fongmi();
+    switch (_protocol) {
+      case DanmakuProtocol.fongmi:
+        return fongmi();
+      case DanmakuProtocol.dandanplay:
+        return dandanplay();
+      case DanmakuProtocol.auto:
+        try {
+          return await fongmi();
+        } on DanmakuException catch (error) {
+          if (error.message == '已取消' || (cancel?.isCancelled ?? false)) rethrow;
+          return dandanplay();
+        }
+    }
+  }
+
+  /// 弹弹play V2「站点协议」：`search?keyword=` → `bangumi/<animeId>` → `comment/<episodeId>`。
+  ///
+  /// 这个协议没有「片名 + 集号」一次到位的接口（`/api/v2/search/episodes` 依赖弹弹play
+  /// 自己的弹幕库，自部署实例通常返回空），所以先搜作品、再取分集，把整部剧的分集
+  /// 都交给 [DanmakuMatcher] 按集号挑。
+  Future<List<DanmakuCandidate>> _searchDandanplay(
+      String keyword, DanmakuCancelToken? cancel) async {
+    final trimmed = keyword.trim();
+    if (trimmed.isEmpty) return const [];
+    final searchUri = Uri.tryParse('$_base/api/v2/search');
+    if (searchUri == null) throw const DanmakuException('未配置弹幕服务');
+    final body = await _get(
+      searchUri.replace(queryParameters: {'keyword': trimmed}),
+      searchTimeout,
+      cancel,
+    );
+    final animes = _parseDandanplayAnimes(body);
+    final out = <DanmakuCandidate>[];
+    String? firstError;
+    for (final anime in animes.take(_dandanplayAnimeLimit)) {
+      if (cancel?.isCancelled ?? false) throw const DanmakuException('已取消');
+      try {
+        final detailUri = Uri.tryParse('$_base/api/v2/bangumi/${anime.id}');
+        if (detailUri == null) continue;
+        final detail = await _get(detailUri, searchTimeout, cancel);
+        out.addAll(_parseDandanplayEpisodes(anime.title, detail));
+        if (out.length >= _dandanplayCandidateLimit) break;
+      } on DanmakuException catch (error) {
+        if (error.message == '已取消') rethrow;
+        firstError ??= error.message;
+      }
+    }
+    // 全部作品都取不到分集：把服务端的错误抛出去（而不是伪装成「无弹幕」）。
+    if (out.isEmpty && firstError != null) throw DanmakuException(firstError);
+    return out.length > _dandanplayCandidateLimit
+        ? out.sublist(0, _dandanplayCandidateLimit)
+        : out;
+  }
+
+  /// 一次搜索最多取几个作品：整部剧动辄 40+ 集，三个作品足够覆盖重名 / 重拍版。
+  static const int _dandanplayAnimeLimit = 3;
+  static const int _dandanplayCandidateLimit = 400;
+
+  /// `{"animes":[{"animeId":1,"animeTitle":"…"}]}` → 作品列表（忽略无法解析的项）。
+  static List<({int id, String title})> _parseDandanplayAnimes(String body) {
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(body);
+    } on FormatException {
+      throw const DanmakuException('弹幕搜索响应格式错误');
+    }
+    if (decoded is! Map) return const [];
+    if (decoded['success'] == false) throw const DanmakuException('弹幕服务返回失败');
+    final animes = decoded['animes'];
+    if (animes is! List) return const [];
+    final out = <({int id, String title})>[];
+    for (final item in animes) {
+      if (item is! Map) continue;
+      final id = item['animeId'];
+      final parsed = id is int ? id : int.tryParse('${id ?? ''}');
+      final title = item['animeTitle']?.toString().trim() ?? '';
+      if (parsed == null || title.isEmpty) continue;
+      out.add((id: parsed, title: title));
+    }
+    return out;
+  }
+
+  /// `{"bangumi":{"episodes":[{"episodeId":1,"episodeTitle":"…第1集"}]}}` → 候选。
+  ///
+  /// 候选名固定成「作品名 - 分集名」：[DanmakuMatcher.parseCandidate] 按 ` - ` 切出片名，
+  /// 分集名里的「第 N 集」再用于对集号。
+  List<DanmakuCandidate> _parseDandanplayEpisodes(String animeTitle, String body) {
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(body);
+    } on FormatException {
+      throw const DanmakuException('弹幕分集响应格式错误');
+    }
+    if (decoded is! Map) return const [];
+    if (decoded['success'] == false) throw const DanmakuException('弹幕服务返回失败');
+    final bangumi = decoded['bangumi'];
+    final episodes = bangumi is Map ? bangumi['episodes'] : null;
+    if (episodes is! List) return const [];
+    final out = <DanmakuCandidate>[];
+    for (final item in episodes) {
+      if (item is! Map) continue;
+      final id = item['episodeId'];
+      final parsed = id is int ? id : int.tryParse('${id ?? ''}');
+      if (parsed == null) continue;
+      final episodeTitle = item['episodeTitle']?.toString().trim() ?? '';
+      out.add(DanmakuCandidate(
+        name: episodeTitle.isEmpty ? animeTitle : '$animeTitle - $episodeTitle',
+        url: '$_base/api/v2/comment/$parsed',
+      ));
+    }
+    return out;
+  }
 
   Future<List<DanmakuCandidate>> _search(
       Map<String, String> queryParameters, DanmakuCancelToken? cancel) async {

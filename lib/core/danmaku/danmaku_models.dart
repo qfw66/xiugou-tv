@@ -98,6 +98,11 @@ class DanmakuTrack {
   /// 解析弹幕服务（LogVar Danmu API / dandanplay 兼容）的 JSON：
   /// `{"count":N,"comments":[{"cid":1,"p":"秒,模式,颜色[,来源]","m":"文本"}]}`。
   ///
+  /// `p` 有两种段数，颜色位置不同：
+  /// - B 站 / LogVar（FongMi）：`秒,模式,颜色[,用户]`，颜色在第 3 段；
+  /// - 弹弹play V2：`秒,模式,字号,颜色,时间戳,池,用户hash,cid`（8 段），颜色在第 4 段。
+  ///   按 FongMi 读会把字号（如 `25`）当成颜色，白字变成近黑字。
+  ///
   /// 容错：`p` 字段缺失 / 非法的条目跳过；模式只认 1/4/5（2、3 等滚动变体按滚动）；
   /// 文本去掉零宽字符与首尾空白，空文本跳过。
   static DanmakuTrack fromJson(Object? decoded, {bool strict = false}) {
@@ -148,7 +153,9 @@ class DanmakuTrack {
       6 || 7 || 8 || 9 => DanmakuMode.advanced,
       _ => DanmakuMode.scroll,
     };
-    final rawColor = parts.length > 2 ? int.tryParse(parts[2].trim()) : null;
+    // 弹弹play V2 的 p 固定 8 段（颜色在第 4 段）；B 站 / LogVar 是 3~4 段（颜色在第 3 段）。
+    final colorIndex = parts.length >= 8 ? 3 : 2;
+    final rawColor = parts.length > colorIndex ? int.tryParse(parts[colorIndex].trim()) : null;
     final color = rawColor == null || rawColor < 0 ? 0xFFFFFF : rawColor & 0xFFFFFF;
     return DanmakuItem(time: time, text: text, mode: mode, color: color);
   }

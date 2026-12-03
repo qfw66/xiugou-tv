@@ -260,7 +260,7 @@ class _PlayerShortcutsPanelState extends State<PlayerShortcutsPanel> {
           ),
         ],
         children: [
-          _globalSettings(),
+          if (Platform.isWindows) _globalSettings(),
           const SettingsInfo(
             icon: Icons.keyboard_outlined,
             child: Text(

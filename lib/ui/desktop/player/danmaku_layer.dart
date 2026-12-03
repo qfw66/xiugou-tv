@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
+import '../../../core/danmaku/danmaku_font.dart';
 import '../../../core/danmaku/danmaku_layout.dart';
 import '../../../core/danmaku/danmaku_merge.dart';
 import '../../../core/danmaku/danmaku_models.dart';
@@ -106,6 +107,22 @@ class _DanmakuLayerState extends State<DanmakuLayer> with SingleTickerProviderSt
   /// 文本排版缓存（同一条弹幕只排版一次；离屏即释放）
   final Map<DanmakuItem, TextPainter> _painters = {};
 
+  /// 自定义字体是否已注册。加载是异步的，加载完要丢弃旧的 TextPainter 重算。
+  bool _fontReady = false;
+
+  /// 把用户选的字体文件注册进引擎；失败就继续用默认字体（不抛、不遮挡弹幕）。
+  void _loadFont(String path) {
+    _fontReady = false;
+    ensureDanmakuFontLoaded(path).then((ok) {
+      if (!mounted || !ok) return;
+      setState(() {
+        _fontReady = true;
+        _disposePainters();
+        _layout?.reset(_config(_size), _time.value);
+      });
+    });
+  }
+
   /// 「合并重复弹幕」打开时排布的是合并后的轨道：每条轨道只算一次（载入 / 首次打开时），不逐帧算
   DanmakuTrack? _merged;
   DanmakuTrack get _track =>
@@ -118,6 +135,7 @@ class _DanmakuLayerState extends State<DanmakuLayer> with SingleTickerProviderSt
   @override
   void initState() {
     super.initState();
+    _loadFont(widget.settings.fontFamilyPath);
     _anchorPos = widget.initialPosition.inMilliseconds / 1000;
     _time.value = _anchorPos;
     _ticker = createTicker(_onTick)..start();
@@ -137,7 +155,11 @@ class _DanmakuLayerState extends State<DanmakuLayer> with SingleTickerProviderSt
   void didUpdateWidget(DanmakuLayer old) {
     super.didUpdateWidget(old);
     if (old.positionStream != widget.positionStream) _subscribe();
-    final styleChanged = old.settings.fontWeight != widget.settings.fontWeight ||
+    final fontChanged =
+        old.settings.fontFamilyPath != widget.settings.fontFamilyPath;
+    if (fontChanged) _loadFont(widget.settings.fontFamilyPath);
+    final styleChanged = fontChanged ||
+        old.settings.fontWeight != widget.settings.fontWeight ||
         old.settings.strokeWidth != widget.settings.strokeWidth ||
         (old.fontSize ?? old.settings.fontSize) != _fontSize;
     final layoutChanged = styleChanged ||
@@ -204,6 +226,10 @@ class _DanmakuLayerState extends State<DanmakuLayer> with SingleTickerProviderSt
               fontSize: _fontSize,
               fontWeight: weight,
               height: 1.2,
+              // 用户自选字体（§43 扩展）：没选 / 没加载成功时为 null，跟随系统默认
+              fontFamily: _fontReady
+                  ? danmakuFontFamily(s.fontFamilyPath)
+                  : null,
               shadows: shadows,
             ),
           ),

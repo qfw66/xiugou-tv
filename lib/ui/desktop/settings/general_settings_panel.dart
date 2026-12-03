@@ -199,7 +199,7 @@ class GeneralSettingsPanel extends StatelessWidget {
       title: '通用',
       subtitle: '启动与页面行为偏好。',
       children: [
-        _traySettings(),
+        if (Platform.isWindows) _traySettings(),
         SettingsGroup(
           title: '启动',
           children: [

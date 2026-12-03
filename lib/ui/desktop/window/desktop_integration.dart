@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
+import 'package:window_manager/window_manager.dart' as wm;
 
 import '../../../core/settings/models/desktop_controls_preferences.dart';
 import '../../../core/settings/models/player_shortcut_bindings.dart';
@@ -168,6 +169,51 @@ class DesktopIntegrationEvent {
         return DesktopIntegrationEvent._(type);
     }
   }
+}
+
+/// Other desktop platforms keep their existing window lifecycle and local focus.
+/// Tray and global hotkeys are implemented by the Windows runner only.
+class WindowManagerDesktopIntegration implements DesktopIntegration {
+  @override
+  Stream<DesktopIntegrationEvent> get events => const Stream.empty();
+
+  @override
+  Future<TrayStatus> setTrayEnabled(bool enabled) async =>
+      const TrayStatus(available: false);
+
+  @override
+  Future<List<HotkeyRegistration>> configureHotkeys(
+    Map<DesktopControlAction, PlayerKeyBinding> bindings,
+  ) async => [
+    for (final entry in bindings.entries)
+      HotkeyRegistration(
+        action: entry.key,
+        binding: entry.value,
+        registered: false,
+        message: 'Global hotkeys are available on Windows only',
+      ),
+  ];
+
+  @override
+  Future<DesktopWindowState> getWindowState() async => DesktopWindowState(
+    visible: await wm.windowManager.isVisible(),
+    minimized: await wm.windowManager.isMinimized(),
+    foreground: await wm.windowManager.isFocused(),
+  );
+
+  @override
+  Future<void> showWindow({required bool activate}) async {
+    await wm.windowManager.show(inactive: !activate);
+  }
+
+  @override
+  Future<void> hideWindow() => wm.windowManager.minimize();
+
+  @override
+  Future<void> restoreToTaskbar() => wm.windowManager.minimize();
+
+  @override
+  Future<void> dispose() async {}
 }
 
 class MethodChannelDesktopIntegration implements DesktopIntegration {

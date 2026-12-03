@@ -363,6 +363,7 @@ bool DesktopIntegration::MapChord(const DesktopHotkeyBinding& binding,
 
 std::vector<DesktopHotkeyRegistration> DesktopIntegration::ConfigureHotkeys(
     const std::vector<DesktopHotkeyBinding>& bindings) {
+  hotkey_cleanup_error_.reset();
   struct Desired { DesktopHotkeyBinding binding; UINT key = 0, modifiers = 0; bool valid = false; };
   std::vector<Desired> desired;
   std::set<std::string> actions;
@@ -381,10 +382,20 @@ std::vector<DesktopHotkeyRegistration> DesktopIntegration::ConfigureHotkeys(
              item.key == active.key && item.modifiers == active.modifiers;
     });
     if (same == desired.end()) {
-      api_.unregister_hotkey(window_, active.registration.token);
-      it = hotkeys_.erase(it);
+      if (api_.unregister_hotkey(window_, active.registration.token)) {
+        it = hotkeys_.erase(it);
+      } else {
+        // The OS still owns this chord. Keep its token so capture, retry and
+        // shutdown can attempt release again; never report an empty success.
+        const DWORD error = api_.last_error();
+        if (!hotkey_cleanup_error_) {
+          hotkey_cleanup_error_ = error == ERROR_SUCCESS ? ERROR_GEN_FAILURE : error;
+        }
+        ++it;
+      }
     } else { ++it; }
   }
+  if (hotkey_cleanup_error_) return {};
   std::vector<DesktopHotkeyRegistration> result;
   for (const auto& item : desired) {
     DesktopHotkeyRegistration registration{item.binding, false, 0, {}, {}};
@@ -492,13 +503,14 @@ std::optional<LRESULT> DesktopIntegration::HandleMessage(UINT message, WPARAM wp
   }
   return std::nullopt;
 }
-void DesktopIntegration::Dispose() {
-  if (disposed_) return;
+bool DesktopIntegration::Dispose() {
+  if (disposed_) return true;
   SetTrayEnabled(false);
-  for (const auto& entry : hotkeys_) api_.unregister_hotkey(window_, entry.second.registration.token);
-  hotkeys_.clear();
+  ConfigureHotkeys({});
+  if (hotkey_cleanup_error_) return false;
   disposed_ = true;
   sink_ = nullptr;
+  return true;
 }
 
 std::unique_ptr<flutter::MethodChannel<Value>> RegisterDesktopIntegrationChannel(
@@ -537,6 +549,11 @@ std::unique_ptr<flutter::MethodChannel<Value>> RegisterDesktopIntegrationChannel
       for (const auto& item : integration->ConfigureHotkeys(bindings)) {
         registrations.emplace_back(RegistrationMap(item));
       }
+      if (const auto error = integration->hotkey_cleanup_error()) {
+        result->Error("hotkey_cleanup_failed", "UnregisterHotKey failed",
+                      Value(static_cast<int64_t>(*error)));
+        return;
+      }
       result->Success(Value(registrations));
     } else if (method == "getWindowState") {
       result->Success(Value(StateMap(integration->GetWindowState())));
@@ -551,7 +568,10 @@ std::unique_ptr<flutter::MethodChannel<Value>> RegisterDesktopIntegrationChannel
     } else if (method == "restoreToTaskbar") {
       integration->RestoreToTaskbar(); result->Success();
     } else if (method == "dispose") {
-      integration->Dispose(); result->Success();
+      if (!integration->Dispose()) {
+        result->Error("hotkey_cleanup_failed", "UnregisterHotKey failed during disposal",
+                      Value(static_cast<int64_t>(*integration->hotkey_cleanup_error())));
+      } else { result->Success(); }
     } else { result->NotImplemented(); }
   });
   return channel;

@@ -87,7 +87,8 @@ class DesktopIntegration {
   bool ShowWindow(bool activate);
   void HideWindow();
   void RestoreToTaskbar();
-  void Dispose();
+  bool Dispose();
+  std::optional<DWORD> hotkey_cleanup_error() const { return hotkey_cleanup_error_; }
   std::optional<LRESULT> HandleMessage(UINT message, WPARAM wparam, LPARAM lparam);
 
  private:
@@ -113,6 +114,7 @@ class DesktopIntegration {
   UINT taskbar_created_ = 0;
   DesktopTrayStatus tray_status_;
   std::map<std::string, ActiveHotkey> hotkeys_;
+  std::optional<DWORD> hotkey_cleanup_error_;
   DesktopTrayStatus RebuildTray(bool explorer_restarted);
   void RemoveTray();
   void CaptureWindowPlacement();
