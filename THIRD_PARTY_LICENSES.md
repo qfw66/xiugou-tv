@@ -61,7 +61,9 @@
 | 组件 | 获取方式 | 许可 |
 | --- | --- | --- |
 | JRE（`runtime/jre`，构建期由 `jlink` 生成） | 本机 JDK，构建脚本产物，**不入仓** | 随所选 JDK 发行版（通常 GPL-2.0 + Classpath Exception） |
-| mpv / FFmpeg / ANGLE（媒体运行时） | `media_kit_libs_windows_video` 首次构建时下载 `mpv-dev`、`ANGLE` 归档，**不入仓** | 取决于其构建配置（LGPL-2.1+ 或 GPL-2.0+）；以该归档自带许可为准 |
+| mpv / FFmpeg（默认媒体运行时） | 项目 `windows/cmake/mpv_runtime.cmake` 固定 shinchiro `20261111` x86_64 归档及 SHA-256，替换插件携带的旧 libmpv，**不入仓** | mpv 为 GPL-2.0-or-later / LGPL-2.1-or-later（取决于构建），链接 FFmpeg 会影响最终许可；保留上游版权说明和 GPL 文本，见 §2.2 |
+| ANGLE（媒体渲染支持） | 保留 `media_kit_libs_windows_video` 原下载与打包流程，**不入仓** | 以该归档和插件自带许可为准 |
+| Vulkan loader（`vulkan-1.dll`） | 项目固定 LunarG 官方 `VulkanRT-X64-1.4.363.0-Components.zip`，仅分发 x64 loader，不运行安装程序 | Apache-2.0 / MIT；保留实际归档通知、loader 许可说明和 Apache 全文 |
 | Dart / Flutter 包（`pubspec.yaml` 声明的依赖） | 经 `pub` 获取，**不入仓**；每个包在 pub 缓存内自带 `LICENSE` | 逐包不同；已核实 `media_kit` = MIT |
 | Node.js（猫源运行时） | 构建时随包放置在 `companion/dist/noderuntime` | MIT 及所含第三方条款，随包 `LICENSE` |
 | CPython（Python 站源运行时） | 随包放置在 `companion/dist/pyruntime` | PSF 及所含第三方条款，随发行版许可文件 |
@@ -79,6 +81,13 @@
 - `ffmpeg-9.dll` 报告 LGPL version 2.1 or later，构建标识 `git-2026-10-25-464fc8c-avbuild`。**书面提供**：对应源码为 FFmpeg 提交 `464fc8c2ed53`（<https://github.com/FFmpeg/FFmpeg/tree/464fc8c2ed53>），Windows 构建脚本见 <https://github.com/wang-bin/avbuild>；自本版发布起三年内，向持有本发行版者提供上述源码副本（含所用构建配置），索取方式见仓库 Issue。许可全文随包在 `licenses/FFmpeg-COPYING.LGPLv2.1`。
 - MDK 以独立 DLL 动态加载 `ffmpeg-9.dll`，用户可用兼容构建直接替换该 DLL，无需重新链接本程序，满足 LGPL 的可替换要求。
 - MDK 的 FFmpeg 与默认 mpv 的 FFmpeg 是不同构建，不互相推断许可；各自保留上游通知与许可文件。PGS 独立预览内核未替换本版标准 mpv。
+
+### 2.2 默认 mpv 的 DASH 重入修复运行时
+
+- 归档来自 mpv 官方安装页列出的维护者 shinchiro，固定 release `20261111` 的通用 x86_64 开发包；归档 SHA-256 为 `273c079b11ea5575822f972756f4c9a71149a5c10130353abeb8586738938452`。项目同时校验解包后 DLL 的 SHA-256，不修改 Pub 缓存，不回退旧库。
+- 原生库自报 mpv `v0.42.0-38-gbcde6b93c`、FFmpeg `N-128766-gcd4e96eb3`，libmpv C API 为 2.6；源码入口、构建 recipe、DLL 摘要及许可随包放在 `licenses/media-runtime/`。
+- 官方 LunarG x64 loader 随应用目录分发，保留其 ZIP 内原始 `VulkanRT-License.txt`，不运行安装程序，也不替换系统驱动。
+- 维护者预编译归档未提供全部传递依赖的固定修订清单；本记录不以参考的 libxml2 许可版本代指实际编入版本，也不声称 recipe 能逐字节复现该 DLL。当前独立修复包用于本地验证；公开分发二进制前，需补齐完整对应源码记录。详细来源与边界见随包 `runtime-notices.txt`。
 
 ## 3. 已核实的许可文件位置（便于复查）
 

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'app.dart';
@@ -16,6 +17,8 @@ import 'core/settings/models/network_preferences.dart';
 import 'core/settings/settings_repository.dart';
 import 'core/storage/app_data_reset.dart';
 import 'core/storage/data_directory_manager.dart';
+import 'ui/desktop/window/desktop_controls_controller.dart';
+import 'ui/desktop/window/desktop_integration.dart';
 import 'ui/desktop/window/desktop_window_manager.dart';
 import 'ui/theme/app_icon_assets.dart';
 import 'ui/theme/app_palette.dart';
@@ -117,6 +120,14 @@ Future<void> main() async {
         await companionManager.shutdown();
       },
     );
+    final DesktopIntegration desktopIntegration = Platform.isWindows
+        ? MethodChannelDesktopIntegration()
+        : WindowManagerDesktopIntegration();
+    final desktopControls = DesktopControlsController(
+      settings: settingsRepository,
+      integration: desktopIntegration,
+    );
+    if (Platform.isWindows) windowManager.attachDesktopControls(desktopControls);
     // 首帧前按已保存主题给原生窗口底色，避免浅色主题启动时闪深色边
     final appearance = settingsRepository.appearancePreferences;
     final initialBrightness = switch (appearance.themeMode) {
@@ -131,6 +142,16 @@ Future<void> main() async {
           : AppPalette.light.background,
       iconPath: appIconFilePath(),
     );
+    // Startup readiness owns the same queue. Do not await tray reconciliation
+    // here: readiness can require the first frame mounted by runApp below.
+    if (Platform.isWindows) {
+      unawaited(desktopControls.initialize().catchError(
+        (Object error, StackTrace stack) {
+          debugPrint(
+              '[xiugou-tv] desktop controls initialization failed: $error\n$stack');
+        },
+      ));
+    }
 
     // 冷启动有效主入口：启动偏好 +「上次入口」解析（失败按点播首页）
     final startupEntry = settingsRepository.startupPreferences.effectiveEntry;
@@ -152,6 +173,7 @@ Future<void> main() async {
         overrides: [
           configRepositoryProvider.overrideWithValue(configRepository),
           windowManagerProvider.overrideWithValue(windowManager),
+          desktopControlsProvider.overrideWithValue(desktopControls),
           playerEngineProvider.overrideWithValue(playerEngine),
           settingsRepositoryProvider.overrideWithValue(settingsRepository),
           startupEntryProvider.overrideWithValue(startupEntry),

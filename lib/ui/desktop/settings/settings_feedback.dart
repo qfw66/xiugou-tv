@@ -57,6 +57,7 @@ class _SettingsSaveStatusState extends State<_SettingsSaveStatus> {
       if (targets.contains(SettingsSaveTarget.playSkip)) '片头片尾',
       if (targets.contains(SettingsSaveTarget.appearance)) '外观',
       if (targets.contains(SettingsSaveTarget.network)) '网络偏好',
+      if (targets.contains(SettingsSaveTarget.desktopControls)) '桌面控制',
     ].join('、');
     final sourceFailure = targets.contains(SettingsSaveTarget.sources);
     final onlySources = sourceFailure && targets.length == 1;
@@ -172,4 +173,37 @@ Future<void> _saveWithStatus(Future<void> save) async {
   } catch (_) {
     // 仓库保留失败状态，UI 统一通过状态栏反馈，而非抛出未处理异常。
   }
+}
+
+String _desktopNativeDetails(int? code, String? message) =>
+    [if (code != null) '错误码 $code', if (message != null) message].join(' · ');
+
+String _desktopControlLabel(DesktopControlAction action) => switch (action) {
+  DesktopControlAction.playPause => '播放 / 暂停',
+  DesktopControlAction.previousEpisode => '上一集',
+  DesktopControlAction.nextEpisode => '下一集',
+  DesktopControlAction.toggleWindow => '显示 / 隐藏窗口',
+};
+
+class _DesktopControlsReadFailure extends StatelessWidget {
+  const _DesktopControlsReadFailure({
+    required this.repository,
+    required this.reloadKey,
+  });
+  final SettingsRepository repository;
+  final Key reloadKey;
+
+  @override
+  Widget build(BuildContext context) => SettingsRow(
+    title: '桌面控制读取失败',
+    description: '原文件已保留；修复文件后重新读取，当前不可修改或覆盖。',
+    descriptionColor: context.palette.warning,
+    trailing: TextButton(
+      key: reloadKey,
+      onPressed: () => unawaited(
+        _saveWithStatus(repository.reloadDesktopControlsPreferences()),
+      ),
+      child: const Text('重新读取桌面控制'),
+    ),
+  );
 }

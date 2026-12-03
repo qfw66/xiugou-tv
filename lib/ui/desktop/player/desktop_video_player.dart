@@ -3,6 +3,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../app.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import '../../../core/config/models/vod_config.dart';
 import '../../../core/danmaku/danmaku_controller.dart';
@@ -14,6 +16,7 @@ import '../../../core/player/models/player_state.dart';
 import '../../../core/player/models/track_info.dart';
 import '../../../core/player/mpv_player_engine.dart';
 import '../../../core/player/playback_intent.dart';
+import '../../../core/player/playback_commands.dart';
 import '../../../core/player/seek_recovery_controller.dart';
 import '../../../core/segments/segment_models.dart';
 import '../../theme/app_palette.dart';
@@ -33,6 +36,7 @@ import '../window/desktop_window_manager.dart';
 import 'live_channel_drawer.dart';
 import 'live_danmaku_layer.dart';
 import 'native_playback_choices.dart';
+import 'player_focus_guard.dart';
 import 'playback_error_panel.dart';
 import 'playback_info_overlay.dart';
 import 'player_osd_overlay.dart';
@@ -353,13 +357,14 @@ buildPlayerTrackNavs(
 );
 
 /// Windows 桌面端高清视频渲染与交互控制播放器组件
-class DesktopVideoPlayer extends StatefulWidget {
+class DesktopVideoPlayer extends ConsumerStatefulWidget {
   final MpvPlayerEngine playerEngine;
   final DesktopWindowManager windowManager;
 
   /// 画面缩放模式（`PlayerSettings.scale`）：决定视频纹理在窗口中的适配方式
   final String scale;
   final VoidCallback? onBack;
+  final Future<PlaybackToggleResult?> Function()? onTogglePlayback;
 
   /// 可替换平台视频表面，控制栏与播放状态仍使用同一条真实渲染链路。
   /// 未提供时使用 MPV 视频纹理。
@@ -519,6 +524,7 @@ class DesktopVideoPlayer extends StatefulWidget {
     this.autoHideCursor = true,
     this.scale = 'fit',
     this.onBack,
+    this.onTogglePlayback,
     this.videoSurface,
     this.embeddedPlayback,
     this.episodeNav,
@@ -563,11 +569,13 @@ class DesktopVideoPlayer extends StatefulWidget {
   });
 
   @override
-  State<DesktopVideoPlayer> createState() => _DesktopVideoPlayerState();
+  ConsumerState<DesktopVideoPlayer> createState() => _DesktopVideoPlayerState();
 }
 
-class _DesktopVideoPlayerState extends State<DesktopVideoPlayer> {
+class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
   final FocusNode _focusNode = FocusNode();
+  late PlayerFocusGuard _focusGuard;
+  late int _panelFocusRevision;
   final OsdController _osdController = OsdController();
 
   bool _showControls = true;
@@ -620,8 +628,11 @@ class _DesktopVideoPlayerState extends State<DesktopVideoPlayer> {
   bool _loadingLocalSubtitle = false;
 
   bool get _drawerOrPanelOpen =>
-      _panelOpen || _lineMenuOpen || _liveSourceMenuOpen ||
-      _qualityMenuOpen || _speedMenuOpen;
+      _panelOpen ||
+      _lineMenuOpen ||
+      _liveSourceMenuOpen ||
+      _qualityMenuOpen ||
+      _speedMenuOpen;
 
   bool get _hasEditableFocus => playerShortcutHasEditableFocus();
 
@@ -676,9 +687,22 @@ class _DesktopVideoPlayerState extends State<DesktopVideoPlayer> {
   /// 静音起播检测用的引擎状态订阅（dispose 时取消）。
   StreamSubscription<PlaybackStatus>? _statusSubscription;
 
+  // The application owns this notifier/controller across player mounts.
+  late final ValueListenable<Set<PlayerKeyBinding>> _registeredBindings;
+
+  void _onRegisteredBindingsChanged() {
+    if (_registeredBindings.value.contains(
+      widget.shortcuts.primarySeekForward,
+    )) {
+      _holdGesture.cancel();
+    }
+    if (mounted) setState(() {});
+  }
+
   /// 主快进键临时倍速；进入长按前的倍速，松开 / 失焦时还原。
   late final HoldToSpeedGesture _holdGesture = HoldToSpeedGesture(
     getBinding: () => widget.shortcuts.primarySeekForward,
+    getExcludedBindings: () => _registeredBindings.value,
     isEnabled: () =>
         !_isLiveMode &&
         !_usingEmbedded &&
@@ -741,6 +765,10 @@ class _DesktopVideoPlayerState extends State<DesktopVideoPlayer> {
   @override
   void initState() {
     super.initState();
+    _focusGuard = ref.read(desktopControlsProvider).focusGuard;
+    _panelFocusRevision = _focusGuard.revision;
+    _registeredBindings = ref.read(desktopControlsProvider).registeredBindings;
+    _registeredBindings.addListener(_onRegisteredBindingsChanged);
     widget.windowManager.isPipNotifier.addListener(_onPipChanged);
     widget.windowManager.isImmersiveNotifier.addListener(_onImmersiveChanged);
     _immersive = widget.windowManager.isImmersiveNotifier.value;
@@ -785,8 +813,11 @@ class _DesktopVideoPlayerState extends State<DesktopVideoPlayer> {
     _focusNode.addListener(_onPlayerFocusChanged);
     FocusManager.instance.addListener(_onPlayerFocusChanged);
     _lifecycleListener = AppLifecycleListener(onInactive: _holdGesture.cancel);
+    final focusRevision = _focusGuard.revision;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && !_panelOpen) _focusNode.requestFocus();
+      if (mounted && !_panelOpen) {
+        unawaited(_requestPlayerFocus(revision: focusRevision));
+      }
     });
   }
 
@@ -870,7 +901,8 @@ class _DesktopVideoPlayerState extends State<DesktopVideoPlayer> {
       _lineMenuOpen = false;
     }
     if (widget.liveSourceNav == null) _liveSourceMenuOpen = false;
-    if (widget.segmentsNav == null || _isLiveMode ||
+    if (widget.segmentsNav == null ||
+        _isLiveMode ||
         widget.playerEngine != oldWidget.playerEngine) {
       _segmentUndoOpen = false;
     }
@@ -907,6 +939,7 @@ class _DesktopVideoPlayerState extends State<DesktopVideoPlayer> {
 
   @override
   void dispose() {
+    _registeredBindings.removeListener(_onRegisteredBindingsChanged);
     _holdGesture.dispose();
     _lifecycleListener?.dispose();
     _focusNode.removeListener(_onPlayerFocusChanged);
@@ -932,9 +965,31 @@ class _DesktopVideoPlayerState extends State<DesktopVideoPlayer> {
     super.dispose();
   }
 
-  void _onUserActivity() {
-    // 从设置中心等覆盖层返回后焦点不会自动回到播放器，用户一有操作即收回快捷键焦点
-    if (!_focusNode.hasFocus) _focusNode.requestFocus();
+  Future<void> _requestPlayerFocus({
+    required int revision,
+    FocusNode? target,
+  }) async {
+    final guard = _focusGuard;
+    if (!mounted || !await guard.mayRequestFocus(revision: revision)) {
+      return;
+    }
+    if (!mounted ||
+        !identical(guard, _focusGuard) ||
+        guard.revision != revision ||
+        _drawerOrPanelOpen) {
+      return;
+    }
+    final node = target ?? _focusNode;
+    if (node.context != null && node.canRequestFocus) node.requestFocus();
+  }
+
+  void _onUserActivity({int? revision}) {
+    // Callers can be asynchronous completions: only input handlers open epochs.
+    if (!_focusNode.hasFocus) {
+      unawaited(
+        _requestPlayerFocus(revision: revision ?? _focusGuard.revision),
+      );
+    }
     if (!_showControls) {
       setState(() => _showControls = true);
     }
@@ -1065,7 +1120,8 @@ class _DesktopVideoPlayerState extends State<DesktopVideoPlayer> {
   }
 
   void _onChromeFocusChanged() {
-    final hasFocus = _bottomBarFocusNode.hasFocus ||
+    final hasFocus =
+        _bottomBarFocusNode.hasFocus ||
         _topBarFocusNode.hasFocus ||
         _pillFocusNode.hasFocus;
     if (hasFocus == _chromeHasFocus) return;
@@ -1085,6 +1141,7 @@ class _DesktopVideoPlayerState extends State<DesktopVideoPlayer> {
   void _openPanel(_PlayerPage page) {
     if (widget.windowManager.isPipNotifier.value || widget.preparing != null)
       return;
+    _panelFocusRevision = _focusGuard.revision;
     if (!_panelOpen) _beforePanelFocus = FocusManager.instance.primaryFocus;
     _holdGesture.cancel();
     _hideControlsTimer?.cancel();
@@ -1096,6 +1153,7 @@ class _DesktopVideoPlayerState extends State<DesktopVideoPlayer> {
   }
 
   void _selectPanelPage(_PlayerPage page) {
+    _panelFocusRevision = _focusGuard.revision;
     setState(() {
       _panelPage = page;
       _focusEpisodePage = false;
@@ -1110,6 +1168,7 @@ class _DesktopVideoPlayerState extends State<DesktopVideoPlayer> {
 
   void _closePanel({bool restoreFocus = false}) {
     if (!_panelOpen) return;
+    final revision = _focusGuard.revision;
     final previous = _beforePanelFocus;
     _beforePanelFocus = null;
     setState(() => _panelPage = null);
@@ -1118,9 +1177,9 @@ class _DesktopVideoPlayerState extends State<DesktopVideoPlayer> {
         previous.context != null &&
         previous.canRequestFocus &&
         previous.ancestors.contains(_focusNode)) {
-      previous.requestFocus();
+      unawaited(_requestPlayerFocus(revision: revision, target: previous));
     } else {
-      _focusNode.requestFocus();
+      unawaited(_requestPlayerFocus(revision: revision));
     }
     _scheduleHide(_chromeExitDelay);
   }
@@ -1162,18 +1221,18 @@ class _DesktopVideoPlayerState extends State<DesktopVideoPlayer> {
     _togglePlayPause();
   }
 
-  void _togglePlayPause() {
-    final engine = widget.playerEngine;
-    final isPlaying = engine.status == PlaybackStatus.playing ||
-        (engine.isRecoveringPausedResume && !engine.isPlaybackPaused);
-    if (isPlaying) {
-      widget.playerEngine.pause();
+  Future<void> _togglePlayPause() async {
+    final focusRevision = _focusGuard.revision;
+    final result =
+        await (widget.onTogglePlayback?.call() ??
+            togglePlayback(widget.playerEngine));
+    if (!mounted || result == null) return;
+    if (result == PlaybackToggleResult.paused) {
       _osdController.show(Icons.pause_rounded, '已暂停');
     } else {
-      widget.playerEngine.resume();
       _osdController.show(Icons.play_arrow_rounded, '播放中');
     }
-    _onUserActivity();
+    _onUserActivity(revision: focusRevision);
   }
 
   void _handleSeek(Duration delta) {
@@ -1427,6 +1486,7 @@ class _DesktopVideoPlayerState extends State<DesktopVideoPlayer> {
   ) async {
     final nav = widget.skipNav;
     if (nav == null) return;
+    final focusRevision = _focusGuard.revision;
     final durMs = widget.playerEngine.duration.inMilliseconds;
     final blocked = durMs <= 0;
     final clickedMs = (fraction * durMs).round();
@@ -1472,7 +1532,7 @@ class _DesktopVideoPlayerState extends State<DesktopVideoPlayer> {
       ],
     );
     if (!mounted || choice == null) return;
-    _onUserActivity();
+    _onUserActivity(revision: focusRevision);
     if (choice == 0) {
       if (!blocked) nav.onSetOpeningAt(clickedMs);
     } else if (choice == 1) {
@@ -1574,6 +1634,8 @@ class _DesktopVideoPlayerState extends State<DesktopVideoPlayer> {
             right: 12,
             width: (constraints.maxWidth - 24).clamp(0.0, 340.0),
             child: _PlayerPanel(
+              focusGuard: _focusGuard,
+              focusRevision: _panelFocusRevision,
               page: _panelPage!,
               live: _hasLiveChannels || _isLiveMode,
               focusPageOnOpen:
@@ -1696,6 +1758,7 @@ class _DesktopVideoPlayerState extends State<DesktopVideoPlayer> {
         widget.preparing != null && widget.onCancelPrepare != null;
     return PlayerShortcutScope(
       bindings: widget.shortcuts,
+      excludedBindingsListenable: _registeredBindings,
       enabled: !_drawerOrPanelOpen,
       child: Actions(
         actions: {
@@ -1758,7 +1821,7 @@ class _DesktopVideoPlayerState extends State<DesktopVideoPlayer> {
         },
         child: Focus(
           focusNode: _focusNode,
-          autofocus: true,
+          autofocus: false,
           onKeyEvent: (_, event) => _handlePlayerKeyEvent(event),
           child: MouseRegion(
             // §37：显隐判定改为「指针在不在顶/底热区」，不再按活动续命。
@@ -1798,14 +1861,19 @@ class _DesktopVideoPlayerState extends State<DesktopVideoPlayer> {
                                     widget.windowManager.startDragging(),
                                   )
                                 : null,
-                            onDoubleTap: _panelOpen ? null : _handleSurfaceDoubleTap,
+                            onDoubleTap: _panelOpen
+                                ? null
+                                : _handleSurfaceDoubleTap,
                             child: session != null
                                 ? _embeddedVideo(session)
                                 : widget.videoSurface ??
                                       ValueListenableBuilder<int>(
-                                        valueListenable: widget.playerEngine.videoRevision,
+                                        valueListenable:
+                                            widget.playerEngine.videoRevision,
                                         builder: (context, _, _) {
-                                          final controller = widget.playerEngine.videoController;
+                                          final controller = widget
+                                              .playerEngine
+                                              .videoController;
                                           return Video(
                                             key: ObjectKey(controller),
                                             controller: controller,
@@ -1876,7 +1944,10 @@ class _DesktopVideoPlayerState extends State<DesktopVideoPlayer> {
                     descendantsAreFocusable: !pip,
                     child: _PlayerTopBar(
                       key: const ValueKey('player-top-bar'),
-                      title: widget.playbackTitle ?? widget.playerEngine.currentSpec?.title ?? '',
+                      title:
+                          widget.playbackTitle ??
+                          widget.playerEngine.currentSpec?.title ??
+                          '',
                       windowManager: _immersive ? widget.windowManager : null,
                       backKey: canCancelPrepare
                           ? const ValueKey('player-back-cancel')
@@ -1989,21 +2060,32 @@ class _DesktopVideoPlayerState extends State<DesktopVideoPlayer> {
                                                     ? '搜索弹幕'
                                                     : '开启弹幕后可搜索弹幕',
                                                 child: _ControlButton(
-                                                  key: const ValueKey('player-bottom-danmaku-search'),
-                                                  icon: Icons.manage_search_rounded,
-                                                  onPressed: _hasDanmakuSearch ? _openDanmakuSearch : null,
+                                                  key: const ValueKey(
+                                                    'player-bottom-danmaku-search',
+                                                  ),
+                                                  icon: Icons
+                                                      .manage_search_rounded,
+                                                  onPressed: _hasDanmakuSearch
+                                                      ? _openDanmakuSearch
+                                                      : null,
                                                 ),
                                               ),
                                             if (!_isLiveMode &&
-                                                (widget.skipNav != null || widget.segmentsNav != null))
+                                                (widget.skipNav != null ||
+                                                    widget.segmentsNav != null))
                                               _buildBottomControlTooltip(
                                                 iconOnly: true,
                                                 message: '片头片尾',
                                                 child: _ControlButton(
-                                                  key: const ValueKey('player-bottom-skip'),
+                                                  key: const ValueKey(
+                                                    'player-bottom-skip',
+                                                  ),
                                                   icon: Icons.flag_outlined,
-                                                  selected: _panelPage == _PlayerPage.skip,
-                                                  onPressed: widget.preparing == null
+                                                  selected:
+                                                      _panelPage ==
+                                                      _PlayerPage.skip,
+                                                  onPressed:
+                                                      widget.preparing == null
                                                       ? _toggleSkipPanel
                                                       : null,
                                                 ),
@@ -2026,7 +2108,8 @@ class _DesktopVideoPlayerState extends State<DesktopVideoPlayer> {
                     ),
                   ),
                 ),
-                if (!_isLiveMode && (widget.segmentsNav != null || widget.skipNav != null))
+                if (!_isLiveMode &&
+                    (widget.segmentsNav != null || widget.skipNav != null))
                   Positioned.fill(
                     child: Focus(
                       focusNode: _pillFocusNode,
@@ -2104,8 +2187,11 @@ class _DesktopVideoPlayerState extends State<DesktopVideoPlayer> {
               child: Offstage(
                 // 隐藏时不重挂图片，避免每次唤出控制条重新解析同一个 provider。
                 offstage:
-                    pip || !_chromeVisible || _isLiveMode ||
-                    widget.preparing != null || _hasPlaybackError,
+                    pip ||
+                    !_chromeVisible ||
+                    _isLiveMode ||
+                    widget.preparing != null ||
+                    _hasPlaybackError,
                 child: IgnorePointer(
                   child: Align(
                     alignment: Alignment.bottomLeft,
@@ -2240,78 +2326,89 @@ class _DesktopVideoPlayerState extends State<DesktopVideoPlayer> {
     // D4：真直播隐藏进度条（不是只禁用）——Slider 的 max 依赖 duration，
     // 直播下常为 1 或滑动窗口长度，位置显示会失真，且会诱导用户拖动。
     if (_isLiveMode) return _buildLiveProgressIndicator();
-    return _withDuration((duration) => _withBufferedPosition(
-      (buffer) => _withSegmentState(
-        (segments) => StreamBuilder<Duration>(
-          key: ObjectKey(widget.playerEngine),
-          stream: widget.playerEngine.positionStream,
-          initialData: widget.playerEngine.position,
-          builder: (context, snapshot) {
-            final durMs = duration.inMilliseconds.toDouble();
-            final hasDuration = durMs > 0;
-            final positionMs = (snapshot.data ?? Duration.zero).inMilliseconds.toDouble();
-            final posMs = (_dragSeekPositionMs >= 0 ? _dragSeekPositionMs : positionMs)
-                .clamp(0.0, hasDuration ? durMs : 0.0);
-            final bufferedMs = (buffer?.inMilliseconds.toDouble() ?? 0.0)
-                .clamp(0.0, hasDuration ? durMs : 0.0);
-            final localMarks = _chromeVisible ? _localSkipMarks(durMs) : const <SegmentMark>[];
-            final segmentMarks = _chromeVisible && segments != null
-                ? segmentMarksFor(segments, duration.inMilliseconds)
-                : const <SegmentMark>[];
-            return MouseRegion(
-              onEnter: (_) => setState(() => _progressHovered = true),
-              onExit: (_) => setState(() => _progressHovered = false),
-              child: TweenAnimationBuilder<double>(
-                // 悬停加粗（B5）：轨道 3.5→6、滑点 6→7，200ms 过渡。
-                tween: Tween<double>(end: _progressHovered ? 1.0 : 0.0),
-                duration: _chromeMotion(context, visible: true),
-                curve: AppMotion.ease,
-                builder: (context, t, _) => SliderTheme(
-                  data: SliderTheme.of(context).copyWith(
-                    padding: pip ? null : EdgeInsets.zero,
-                    trackHeight: 4 + 2 * t,
-                    trackShape: SegmentTrackShape([...segmentMarks, ...localMarks]),
-                    thumbShape: const RoundSliderThumbShape(
-                      enabledThumbRadius: 7,
+    return _withDuration(
+      (duration) => _withBufferedPosition(
+        (buffer) => _withSegmentState(
+          (segments) => StreamBuilder<Duration>(
+            key: ObjectKey(widget.playerEngine),
+            stream: widget.playerEngine.positionStream,
+            initialData: widget.playerEngine.position,
+            builder: (context, snapshot) {
+              final durMs = duration.inMilliseconds.toDouble();
+              final hasDuration = durMs > 0;
+              final positionMs = (snapshot.data ?? Duration.zero).inMilliseconds
+                  .toDouble();
+              final posMs =
+                  (_dragSeekPositionMs >= 0 ? _dragSeekPositionMs : positionMs)
+                      .clamp(0.0, hasDuration ? durMs : 0.0);
+              final bufferedMs = (buffer?.inMilliseconds.toDouble() ?? 0.0)
+                  .clamp(0.0, hasDuration ? durMs : 0.0);
+              final localMarks = _chromeVisible
+                  ? _localSkipMarks(durMs)
+                  : const <SegmentMark>[];
+              final segmentMarks = _chromeVisible && segments != null
+                  ? segmentMarksFor(segments, duration.inMilliseconds)
+                  : const <SegmentMark>[];
+              return MouseRegion(
+                onEnter: (_) => setState(() => _progressHovered = true),
+                onExit: (_) => setState(() => _progressHovered = false),
+                child: TweenAnimationBuilder<double>(
+                  // 悬停加粗（B5）：轨道 3.5→6、滑点 6→7，200ms 过渡。
+                  tween: Tween<double>(end: _progressHovered ? 1.0 : 0.0),
+                  duration: _chromeMotion(context, visible: true),
+                  curve: AppMotion.ease,
+                  builder: (context, t, _) => SliderTheme(
+                    data: SliderTheme.of(context).copyWith(
+                      padding: pip ? null : EdgeInsets.zero,
+                      trackHeight: 4 + 2 * t,
+                      trackShape: SegmentTrackShape([
+                        ...segmentMarks,
+                        ...localMarks,
+                      ]),
+                      thumbShape: const RoundSliderThumbShape(
+                        enabledThumbRadius: 7,
+                      ),
+                      overlayShape: const RoundSliderOverlayShape(
+                        overlayRadius: 11,
+                      ),
+                      activeTrackColor: AppPalette.dark.ink,
+                      inactiveTrackColor: AppPalette.dark.lineStrong,
+                      secondaryActiveTrackColor: AppPalette.dark.t3,
+                      thumbColor: _chromeInk,
+                      overlayColor: AppPalette.dark.ink.withValues(alpha: 0.32),
                     ),
-                    overlayShape: const RoundSliderOverlayShape(
-                      overlayRadius: 11,
-                    ),
-                    activeTrackColor: AppPalette.dark.ink,
-                    inactiveTrackColor: AppPalette.dark.lineStrong,
-                    secondaryActiveTrackColor: AppPalette.dark.t3,
-                    thumbColor: _chromeInk,
-                    overlayColor: AppPalette.dark.ink.withValues(alpha: 0.32),
-                  ),
-                  child: _TimelineHoverPreview(
-                    duration: duration,
-                    formatLabel: _formatDuration,
-                    skipMarks: localMarks,
-                    visible: _chromeVisible,
-                    onContextMenu: pip ? null : _showTimelineMenu,
-                    child: Slider(
-                      key: const ValueKey('player-timeline'),
-                      value: posMs,
-                      secondaryTrackValue: bufferedMs > posMs &&
-                              bufferedMs > positionMs &&
-                              widget.playerEngine.status != PlaybackStatus.completed
-                          ? bufferedMs
-                          : null,
-                      semanticFormatterCallback: (value) =>
-                          '播放进度 ${_formatDuration(Duration(milliseconds: value.round()))}',
-                      max: hasDuration ? durMs : 1.0,
-                      onChangeStart: hasDuration ? _previewSeek : null,
-                      onChanged: hasDuration ? _previewSeek : null,
-                      onChangeEnd: hasDuration ? _commitSeek : null,
+                    child: _TimelineHoverPreview(
+                      duration: duration,
+                      formatLabel: _formatDuration,
+                      skipMarks: localMarks,
+                      visible: _chromeVisible,
+                      onContextMenu: pip ? null : _showTimelineMenu,
+                      child: Slider(
+                        key: const ValueKey('player-timeline'),
+                        value: posMs,
+                        secondaryTrackValue:
+                            bufferedMs > posMs &&
+                                bufferedMs > positionMs &&
+                                widget.playerEngine.status !=
+                                    PlaybackStatus.completed
+                            ? bufferedMs
+                            : null,
+                        semanticFormatterCallback: (value) =>
+                            '播放进度 ${_formatDuration(Duration(milliseconds: value.round()))}',
+                        max: hasDuration ? durMs : 1.0,
+                        onChangeStart: hasDuration ? _previewSeek : null,
+                        onChanged: hasDuration ? _previewSeek : null,
+                        onChangeEnd: hasDuration ? _commitSeek : null,
+                      ),
                     ),
                   ),
                 ),
-              ),
-            );
-          },
+              );
+            },
+          ),
         ),
       ),
-    ));
+    );
   }
 
   /// 直播模式下的进度区：`LIVE` 徽标 + 提示，替代 Slider（D4）。
@@ -2357,35 +2454,40 @@ class _DesktopVideoPlayerState extends State<DesktopVideoPlayer> {
 
   Widget _buildMiniProgressLine(BuildContext context) {
     if (_isLiveMode) return const SizedBox.shrink();
-    return _withDuration((duration) => StreamBuilder<Duration>(
-      key: ObjectKey(widget.playerEngine),
-      stream: widget.playerEngine.positionStream,
-      initialData: widget.playerEngine.position,
-      builder: (context, snapshot) {
-        final durMs = duration.inMilliseconds;
-        if (durMs <= 0) return const SizedBox.shrink();
-        final visible = widget.showMiniProgress && !_chromeVisible;
-        final fraction = (snapshot.data?.inMilliseconds ?? 0).clamp(0, durMs) / durMs;
-        return IgnorePointer(
-          child: TweenAnimationBuilder<double>(
-            key: const ValueKey('player-mini-progress'),
-            tween: Tween<double>(end: visible ? 1.0 : 0.0),
-            duration: _chromeMotion(context, visible: visible),
-            builder: (context, alpha, _) => SizedBox(
-              height: 3,
-              child: ColoredBox(
-                color: AppPalette.dark.lineStrong.withValues(alpha: alpha),
-                child: FractionallySizedBox(
-                  alignment: AlignmentDirectional.centerStart,
-                  widthFactor: fraction,
-                  child: ColoredBox(color: AppPalette.dark.ink.withValues(alpha: alpha)),
+    return _withDuration(
+      (duration) => StreamBuilder<Duration>(
+        key: ObjectKey(widget.playerEngine),
+        stream: widget.playerEngine.positionStream,
+        initialData: widget.playerEngine.position,
+        builder: (context, snapshot) {
+          final durMs = duration.inMilliseconds;
+          if (durMs <= 0) return const SizedBox.shrink();
+          final visible = widget.showMiniProgress && !_chromeVisible;
+          final fraction =
+              (snapshot.data?.inMilliseconds ?? 0).clamp(0, durMs) / durMs;
+          return IgnorePointer(
+            child: TweenAnimationBuilder<double>(
+              key: const ValueKey('player-mini-progress'),
+              tween: Tween<double>(end: visible ? 1.0 : 0.0),
+              duration: _chromeMotion(context, visible: visible),
+              builder: (context, alpha, _) => SizedBox(
+                height: 3,
+                child: ColoredBox(
+                  color: AppPalette.dark.lineStrong.withValues(alpha: alpha),
+                  child: FractionallySizedBox(
+                    alignment: AlignmentDirectional.centerStart,
+                    widthFactor: fraction,
+                    child: ColoredBox(
+                      color: AppPalette.dark.ink.withValues(alpha: alpha),
+                    ),
+                  ),
                 ),
               ),
             ),
-          ),
-        );
-      },
-    ));
+          );
+        },
+      ),
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -2422,7 +2524,8 @@ class _DesktopVideoPlayerState extends State<DesktopVideoPlayer> {
       initialData: widget.playerEngine.status,
       builder: (context, snapshot) {
         final engine = widget.playerEngine;
-        final isPlaying = snapshot.data == PlaybackStatus.playing ||
+        final isPlaying =
+            snapshot.data == PlaybackStatus.playing ||
             (engine.isRecoveringPausedResume && !engine.isPlaybackPaused);
         return _buildBottomControlTooltip(
           iconOnly: true,
@@ -2487,7 +2590,9 @@ class _DesktopVideoPlayerState extends State<DesktopVideoPlayer> {
   ///
   /// 关着弹幕时不显示：搜索完也看不见效果，先开弹幕再换源（与「弹」按钮一致）。
   bool get _canSearchDanmaku =>
-      widget.liveDanmakuNav == null && !_isLiveMode && widget.danmakuNav?.searchController != null;
+      widget.liveDanmakuNav == null &&
+      !_isLiveMode &&
+      widget.danmakuNav?.searchController != null;
 
   bool get _hasDanmakuSearch => _canSearchDanmaku && widget.danmakuNav!.enabled;
 
@@ -3222,7 +3327,9 @@ class _DesktopVideoPlayerState extends State<DesktopVideoPlayer> {
   /// 跳过片头胶囊：仅在已设片头且当前播放位置仍落在片头区间内时出现。
   Widget _buildSkipIntroPill() {
     final nav = widget.skipNav;
-    if (nav == null || nav.openingMs <= 0 || !nav.enabled ||
+    if (nav == null ||
+        nav.openingMs <= 0 ||
+        !nav.enabled ||
         nav.openingMs >= widget.playerEngine.duration.inMilliseconds) {
       return const SizedBox.shrink();
     }
@@ -3253,7 +3360,9 @@ class _DesktopVideoPlayerState extends State<DesktopVideoPlayer> {
               },
               child: Container(
                 key: const ValueKey('player-skip-intro'),
-                constraints: const BoxConstraints(minHeight: _skipIntroPillMinHeight),
+                constraints: const BoxConstraints(
+                  minHeight: _skipIntroPillMinHeight,
+                ),
                 padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
                 child: const Row(
                   mainAxisSize: MainAxisSize.min,

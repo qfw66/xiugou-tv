@@ -4,6 +4,7 @@ part of 'settings_page.dart';
 class GeneralSettingsPanel extends StatelessWidget {
   final ConfigRepository configRepository;
   final SettingsRepository settingsRepository;
+  final DesktopControlsController desktopControls;
   final CacheMaintenance? cacheMaintenance;
   final EpgRepository? epgRepository;
   final DataBackupService? dataBackupService;
@@ -16,6 +17,7 @@ class GeneralSettingsPanel extends StatelessWidget {
     super.key,
     required this.configRepository,
     required this.settingsRepository,
+    required this.desktopControls,
     this.cacheMaintenance,
     this.epgRepository,
     this.dataBackupService,
@@ -144,12 +146,60 @@ class GeneralSettingsPanel extends StatelessWidget {
     await configRepository.setHistoryLimit(value);
   }
 
+  Widget _traySettings() => StreamBuilder<DesktopControlsPreferences>(
+    stream: settingsRepository.desktopControlsPreferencesStream,
+    initialData: settingsRepository.desktopControlsPreferences,
+    builder: (context, _) => ValueListenableBuilder<TrayStatus>(
+      valueListenable: desktopControls.trayStatus,
+      builder: (context, status, _) {
+        final preferences = settingsRepository.desktopControlsPreferences;
+        final readFailed = settingsRepository.desktopControlsReadFailed;
+        final details = _desktopNativeDetails(status.errorCode, status.message);
+        return SettingsGroup(
+          title: '桌面控制',
+          children: [
+            SettingsRow(
+              title: '最小化到托盘',
+              description: status.available
+                  ? '托盘可用，最小化时隐藏窗口。'
+                  : '${preferences.minimizeToTray ? '托盘不可用' : '托盘未启用'}，最小化时回退到任务栏。${details.isEmpty ? '' : '\n$details'}',
+              descriptionColor: preferences.minimizeToTray && !status.available
+                  ? context.palette.warning
+                  : null,
+              controlWidth: 56,
+              trailing: Switch(
+                key: const ValueKey('minimize-to-tray'),
+                value: preferences.minimizeToTray,
+                onChanged: readFailed
+                    ? null
+                    : (value) => unawaited(
+                        _saveWithStatus(
+                          settingsRepository.updateDesktopControlsPreferences(
+                            settingsRepository.desktopControlsPreferences
+                                .copyWith(minimizeToTray: value),
+                          ),
+                        ),
+                      ),
+              ),
+            ),
+            if (readFailed)
+              _DesktopControlsReadFailure(
+                repository: settingsRepository,
+                reloadKey: const ValueKey('reload-tray-preferences'),
+              ),
+          ],
+        );
+      },
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     return _PanelScaffold(
       title: '通用',
       subtitle: '启动与页面行为偏好。',
       children: [
+        if (Platform.isWindows) _traySettings(),
         SettingsGroup(
           title: '启动',
           children: [

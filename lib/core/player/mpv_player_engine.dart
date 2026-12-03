@@ -169,6 +169,8 @@ class MpvPlayerEngine
   /// User pause intent survives buffering and source replacement.
   bool get isPlaybackPaused => _pauseIntent;
 
+  bool get isExternalPlaybackPaused => _externalPlaybackPaused;
+
   bool get _acceptMediaEvents =>
       !_disposed &&
       _mpvOwnsPlayback &&

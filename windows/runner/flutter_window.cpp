@@ -9,6 +9,11 @@ FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
 
 FlutterWindow::~FlutterWindow() {
+  if (desktop_integration_channel_) {
+    desktop_integration_channel_->SetMethodCallHandler(nullptr);
+    desktop_integration_channel_.reset();
+  }
+  desktop_integration_.reset();
   site_detail_webview_.reset();
   native_playback_.reset();
   if (webdav_secrets_channel_) {
@@ -38,6 +43,16 @@ bool FlutterWindow::OnCreate() {
   }
   RegisterPlugins(flutter_controller_->engine());
   auto* engine = flutter_controller_->engine();
+  desktop_integration_ = std::make_unique<DesktopIntegration>(
+      GetHandle(), DesktopWin32Api::System(),
+      [this](const flutter::EncodableMap& event) {
+        if (desktop_integration_channel_) {
+          desktop_integration_channel_->InvokeMethod(
+              "onEvent", std::make_unique<flutter::EncodableValue>(event));
+        }
+      });
+  desktop_integration_channel_ = RegisterDesktopIntegrationChannel(
+      engine->messenger(), desktop_integration_.get());
   native_playback_ = std::make_unique<native_playback::PlaybackChannel>(
       engine->messenger(), engine->GetRegistrarForPlugin("XiugouNativePlayback"), GetHandle());
   site_detail_webview_ =
@@ -65,6 +80,11 @@ bool FlutterWindow::OnCreate() {
 
 void FlutterWindow::OnDestroy() {
   // Drop native channels while their engine and messenger are still alive.
+  if (desktop_integration_channel_) {
+    desktop_integration_channel_->SetMethodCallHandler(nullptr);
+    desktop_integration_channel_.reset();
+  }
+  desktop_integration_.reset();
   site_detail_webview_.reset();
   native_playback_.reset();
   if (webdav_secrets_channel_) {
@@ -92,6 +112,12 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   if (message == WM_TIMER && native_playback_ && native_playback_->HandleTimer(wparam)) return 0;
+
+  if (desktop_integration_) {
+    if (auto handled = desktop_integration_->HandleMessage(message, wparam, lparam)) {
+      return *handled;
+    }
+  }
 
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {

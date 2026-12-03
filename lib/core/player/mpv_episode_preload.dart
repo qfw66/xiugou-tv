@@ -1,7 +1,7 @@
 part of 'mpv_player_engine.dart';
 
 /// A paused player whose decoded first frame and demux buffers can be adopted.
-final class MpvEpisodePreload {
+class MpvEpisodePreload {
   MpvEpisodePreload._(this._from, this.spec, this._settings, int bufferMiB)
       : _bytes = bufferMiB.clamp(PlayerSettings.minNextEpisodePreloadBufferMiB,
             PlayerSettings.maxNextEpisodePreloadBufferMiB).toInt() * 1024 * 1024 {

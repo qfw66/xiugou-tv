@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'player_focus_guard.dart';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -103,6 +104,8 @@ class EpisodeDrawerLayer extends StatefulWidget {
   final VoidCallback? onToggleOrder;
   final Widget? footer;
   final bool focusOnOpen;
+  final PlayerFocusGuard? focusGuard;
+  final int? focusRevision;
 
   const EpisodeDrawerLayer({
     super.key,
@@ -110,6 +113,8 @@ class EpisodeDrawerLayer extends StatefulWidget {
     required this.nav,
     required this.onClose,
     required this.child,
+    this.focusGuard,
+    this.focusRevision,
   }) : inline = false,
        descending = false,
        onToggleOrder = null,
@@ -124,6 +129,8 @@ class EpisodeDrawerLayer extends StatefulWidget {
     required this.onToggleOrder,
     this.footer,
     this.focusOnOpen = false,
+    this.focusGuard,
+    this.focusRevision,
   }) : inline = true,
        open = true,
        child = const SizedBox.shrink();
@@ -188,16 +195,31 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
       ? (widget.nav?.episodes.length ?? 0) - 1 - index
       : index;
 
+  Future<void> _requestDrawerFocus(int? revision) async {
+    final guard = widget.focusGuard;
+    if (guard != null &&
+        (revision == null ||
+            !await guard.mayRequestFocus(revision: revision))) {
+      return;
+    }
+    if (!mounted || !widget.open || !identical(guard, widget.focusGuard)) {
+      return;
+    }
+    if (guard != null && guard.revision != revision) return;
+    _focusNode.requestFocus();
+  }
+
   @override
   void initState() {
     super.initState();
     _cursor = _currentIndex;
     _panelMounted = widget.open;
     if (widget.open) {
+      final revision = widget.focusRevision;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || !widget.open) return;
         _scrollToCursor(animate: false);
-        if (widget.focusOnOpen) _focusNode.requestFocus();
+        if (widget.focusOnOpen) unawaited(_requestDrawerFocus(revision));
       });
     }
   }
@@ -208,10 +230,11 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
     if (widget.open && !oldWidget.open) {
       _panelMounted = true;
       _cursor = _currentIndex;
+      final revision = widget.focusRevision;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || !widget.open) return;
         _scrollToCursor(animate: false);
-        if (widget.focusOnOpen) _focusNode.requestFocus();
+        if (widget.focusOnOpen) unawaited(_requestDrawerFocus(revision));
       });
     } else if (!widget.open && oldWidget.open) {
       _focusNode.unfocus();
@@ -304,6 +327,7 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
     if (_cursor != index) {
       setState(() => _cursor = index);
     }
+    final revision = widget.focusGuard?.revision;
     final palette = context.palette;
     final choice = await showMenu<int>(
       context: context,
@@ -344,7 +368,7 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
     );
     if (!mounted) return;
     // 菜单是独立路由：关闭后把焦点还给抽屉，键盘游标才能继续用（方案 §4.3）。
-    _focusNode.requestFocus();
+    unawaited(_requestDrawerFocus(revision));
     if (choice != 0) return;
     await _copyEpisode(copyText);
   }
@@ -897,7 +921,8 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
     PlayerLineChoice line,
     AppPalette palette,
   ) {
-    final selected = line.browsing ||
+    final selected =
+        line.browsing ||
         (line.current && !nav.lines.any((choice) => choice.browsing));
     final label = line.unavailable ? '${line.name}（不可用）' : line.name;
     return ConstrainedBox(
@@ -909,50 +934,62 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
           selected: selected,
           child: TextButton(
             key: ValueKey('episode-drawer-line-${line.index}'),
-            onPressed: nav.switching || line.unavailable ? null : () {
-              if (!line.browsing) nav.onSelectLine(line.index);
-            },
-            style: TextButton.styleFrom(
-              animationDuration: Duration.zero,
-              foregroundColor: selected ? palette.ink : palette.t2,
-              disabledForegroundColor: palette.t3,
-              backgroundColor: Colors.transparent,
-              overlayColor: Colors.transparent,
-              splashFactory: NoSplash.splashFactory,
-              shape: const RoundedRectangleBorder(),
-              side: BorderSide.none,
-              minimumSize: const Size(32, 32),
-              padding: const EdgeInsets.symmetric(horizontal: 14),
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              visualDensity: VisualDensity.standard,
-              textStyle: const TextStyle(
-                fontSize: AppType.label,
-                fontWeight: FontWeight.w500,
-              ),
-            ).copyWith(backgroundBuilder: (_, states, child) {
-              final focused = states.contains(WidgetState.focused);
-              if (!selected && !focused) return child!;
-              return Stack(
-                alignment: Alignment.bottomCenter,
-                children: [
-                  child!,
-                  Positioned(
-                    bottom: 1,
-                    child: SizedBox(
-                      width: focused ? 26 : 20,
-                      height: focused ? 3 : 2,
-                      child: ColoredBox(color: palette.ink),
-                    ),
+            onPressed: nav.switching || line.unavailable
+                ? null
+                : () {
+                    if (!line.browsing) nav.onSelectLine(line.index);
+                  },
+            style:
+                TextButton.styleFrom(
+                  animationDuration: Duration.zero,
+                  foregroundColor: selected ? palette.ink : palette.t2,
+                  disabledForegroundColor: palette.t3,
+                  backgroundColor: Colors.transparent,
+                  overlayColor: Colors.transparent,
+                  splashFactory: NoSplash.splashFactory,
+                  shape: const RoundedRectangleBorder(),
+                  side: BorderSide.none,
+                  minimumSize: const Size(32, 32),
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  visualDensity: VisualDensity.standard,
+                  textStyle: const TextStyle(
+                    fontSize: AppType.label,
+                    fontWeight: FontWeight.w500,
                   ),
-                ],
-              );
-            }),
+                ).copyWith(
+                  backgroundBuilder: (_, states, child) {
+                    final focused = states.contains(WidgetState.focused);
+                    if (!selected && !focused) return child!;
+                    return Stack(
+                      alignment: Alignment.bottomCenter,
+                      children: [
+                        child!,
+                        Positioned(
+                          bottom: 1,
+                          child: SizedBox(
+                            width: focused ? 26 : 20,
+                            height: focused ? 3 : 2,
+                            child: ColoredBox(color: palette.ink),
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (line.current) const Icon(Icons.play_arrow_rounded, size: 13),
-                Flexible(child: Text(line.name, semanticsLabel: label,
-                    maxLines: 1, overflow: TextOverflow.ellipsis)),
+                if (line.current)
+                  const Icon(Icons.play_arrow_rounded, size: 13),
+                Flexible(
+                  child: Text(
+                    line.name,
+                    semanticsLabel: label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
               ],
             ),
           ),

@@ -21,6 +21,8 @@ final _playerDarkTheme = buildAppTheme(
 class _PlayerPanel extends StatefulWidget {
   const _PlayerPanel({
     required this.page,
+    required this.focusGuard,
+    required this.focusRevision,
     required this.live,
     required this.focusPageOnOpen,
     required this.onSelect,
@@ -29,6 +31,8 @@ class _PlayerPanel extends StatefulWidget {
   });
 
   final _PlayerPage page;
+  final PlayerFocusGuard focusGuard;
+  final int focusRevision;
   final bool live;
   final bool focusPageOnOpen;
   final ValueChanged<_PlayerPage> onSelect;
@@ -47,12 +51,26 @@ class _PlayerPanelState extends State<_PlayerPanel> {
   final _tabScroll = ScrollController();
   bool _showTabFocus = true;
 
+  Future<void> _requestTabFocus(_PlayerPage page, int revision) async {
+    final guard = widget.focusGuard;
+    if (!await guard.mayRequestFocus(revision: revision)) return;
+    if (mounted &&
+        identical(guard, widget.focusGuard) &&
+        guard.revision == revision &&
+        widget.page == page &&
+        widget.focusRevision == revision) {
+      _tabs[page]!.requestFocus();
+    }
+  }
+
   @override
   void initState() {
     super.initState();
     if (!widget.focusPageOnOpen) {
+      final page = widget.page;
+      final revision = widget.focusRevision;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _tabs[widget.page]!.requestFocus();
+        if (mounted) unawaited(_requestTabFocus(page, revision));
       });
     }
   }
@@ -61,8 +79,10 @@ class _PlayerPanelState extends State<_PlayerPanel> {
   void didUpdateWidget(covariant _PlayerPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.page != widget.page && !widget.focusPageOnOpen) {
+      final page = widget.page;
+      final revision = widget.focusRevision;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _tabs[widget.page]!.requestFocus();
+        if (mounted) unawaited(_requestTabFocus(page, revision));
       });
     }
   }
@@ -92,7 +112,7 @@ class _PlayerPanelState extends State<_PlayerPanel> {
       child: Theme(
         data: _playerDarkTheme,
         child: FocusScope(
-          autofocus: !widget.focusPageOnOpen,
+          autofocus: false,
           onKeyEvent: (_, event) {
             if (event is KeyDownEvent &&
                 event.logicalKey == LogicalKeyboardKey.escape) {
@@ -200,33 +220,34 @@ class _PlayerPanelState extends State<_PlayerPanel> {
               key: ValueKey('player-panel-tab-${page.name}'),
               focusNode: focusNode,
               onPressed: () {
-                focusNode.requestFocus();
+                unawaited(_requestTabFocus(page, widget.focusGuard.revision));
                 widget.onSelect(page);
               },
-              style: TextButton.styleFrom(
-                animationDuration: AppMotion.hover,
-                backgroundColor: Colors.transparent,
-                overlayColor: Colors.transparent,
-                splashFactory: NoSplash.splashFactory,
-                // 主题 baseButton 是 StadiumBorder + focused 描边：不压掉时
-                // 焦点态会在文字周围画一圈药丸外框（看起来像圆底）。
-                shape: const RoundedRectangleBorder(),
-                side: BorderSide.none,
-                padding: EdgeInsets.zero,
-                minimumSize: const Size(24, 44),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                visualDensity: VisualDensity.standard,
-                textStyle: const TextStyle(
-                  fontSize: AppType.label,
-                  // 选中只加下方短横，字重固定，避免宽度/字形跳动。
-                  fontWeight: FontWeight.w600,
-                ),
-              ).copyWith(
-                foregroundColor: WidgetStateProperty.fromMap({
-                  WidgetState.hovered: palette.t1,
-                  WidgetState.any: selected ? palette.t1 : palette.t2,
-                }),
-              ),
+              style:
+                  TextButton.styleFrom(
+                    animationDuration: AppMotion.hover,
+                    backgroundColor: Colors.transparent,
+                    overlayColor: Colors.transparent,
+                    splashFactory: NoSplash.splashFactory,
+                    // 主题 baseButton 是 StadiumBorder + focused 描边：不压掉时
+                    // 焦点态会在文字周围画一圈药丸外框（看起来像圆底）。
+                    shape: const RoundedRectangleBorder(),
+                    side: BorderSide.none,
+                    padding: EdgeInsets.zero,
+                    minimumSize: const Size(24, 44),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    visualDensity: VisualDensity.standard,
+                    textStyle: const TextStyle(
+                      fontSize: AppType.label,
+                      // 选中只加下方短横，字重固定，避免宽度/字形跳动。
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ).copyWith(
+                    foregroundColor: WidgetStateProperty.fromMap({
+                      WidgetState.hovered: palette.t1,
+                      WidgetState.any: selected ? palette.t1 : palette.t2,
+                    }),
+                  ),
               child: Text(label, maxLines: 1),
             ),
           ),
@@ -423,6 +444,8 @@ Widget _buildSelectionPage(_DesktopVideoPlayerState player) {
       open: true,
       inline: true,
       focusOnOpen: player._focusEpisodePage,
+      focusGuard: player._focusGuard,
+      focusRevision: player._panelFocusRevision,
       onSelect: (index) {
         widget.onLiveSelect?.call(index);
         player._closePanel();
@@ -464,6 +487,8 @@ Widget _buildSelectionPage(_DesktopVideoPlayerState player) {
           : null,
       onClose: () => player._closePanel(restoreFocus: true),
       focusOnOpen: player._focusEpisodePage,
+      focusGuard: player._focusGuard,
+      focusRevision: player._panelFocusRevision,
       footer: footerRows.isEmpty
           ? null
           : Column(mainAxisSize: MainAxisSize.min, children: footerRows),
