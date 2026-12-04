@@ -222,6 +222,8 @@ class _DetailEpisodes extends StatefulWidget {
 class _DetailEpisodesState extends State<_DetailEpisodes> {
   static const _perPage = 24;
   final _sourceScroll = ScrollController();
+  final _rangeScroll = ScrollController(keepScrollOffset: false);
+  final _rangeKeys = <int, GlobalKey>{};
   final _lineKeys = <int, GlobalKey>{};
   int _page = 0;
   bool _descending = false;
@@ -338,7 +340,11 @@ class _DetailEpisodesState extends State<_DetailEpisodes> {
             series?.seasonNumbers ?? const [],
           )
         : _DetailEpisodeNumbers.empty;
-    _page = _page.clamp(0, _pages - 1);
+    final validPage = _page.clamp(0, _pages - 1);
+    if (validPage != _page) {
+      _page = validPage;
+      _revealSelectedRange();
+    }
     final season = _numbers.season;
     final target = load != null && series != null && season != null
         ? (series.id, season)
@@ -396,14 +402,23 @@ class _DetailEpisodesState extends State<_DetailEpisodes> {
     _page = position < 0
         ? (_descending ? _pages - 1 : 0)
         : position ~/ _perPage;
+    _revealSelectedRange();
   }
 
-  void _revealSelectedLine() => WidgetsBinding.instance.addPostFrameCallback((
-    _,
-  ) {
-    final r = _lineKeys[widget.source]?.currentContext?.findRenderObject();
-    if (!mounted || !_sourceScroll.hasClients || r == null) return;
-    final position = _sourceScroll.position;
+  void _revealSelectedLine() =>
+      _revealHorizontal(_sourceScroll, () => _lineKeys[widget.source]);
+
+  void _revealSelectedRange() =>
+      _revealHorizontal(_rangeScroll, () => _rangeKeys[_page]);
+
+  void _revealHorizontal(
+    ScrollController controller,
+    GlobalKey? Function() key,
+  ) => WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (!mounted || !controller.hasClients) return;
+    final r = key()?.currentContext?.findRenderObject();
+    if (r == null) return;
+    final position = controller.position;
     // Ensure only the horizontal position changes; the detail stays at the top.
     unawaited(
       position.ensureVisible(
@@ -424,6 +439,7 @@ class _DetailEpisodesState extends State<_DetailEpisodes> {
     _seriesCancel?.cancel();
     _seasonCancel?.cancel();
     _sourceScroll.dispose();
+    _rangeScroll.dispose();
     super.dispose();
   }
 
@@ -548,6 +564,7 @@ class _DetailEpisodesState extends State<_DetailEpisodes> {
           onPressed: () => setState(() {
             _descending = descending;
             _page = descending ? _pages - 1 : 0;
+            _revealSelectedRange();
           }),
           style: TextButton.styleFrom(
             animationDuration: Duration.zero,
@@ -578,37 +595,32 @@ class _DetailEpisodesState extends State<_DetailEpisodes> {
       _pages,
       (i) => _descending ? _pages - 1 - i : i,
     );
-    if (_pages > 8) {
-      return FocusOutline(
-        child: DropdownButton<int>(
-          key: const ValueKey('curtain-detail-range'),
-          value: _page,
-          menuMaxHeight: 320,
-          items: [
+    return HorizontalScrollArea(
+      controller: _rangeScroll,
+      child: SingleChildScrollView(
+        key: const ValueKey('curtain-detail-range'),
+        controller: _rangeScroll,
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          spacing: AppSpacing.sm,
+          children: [
             for (final p in order)
-              DropdownMenuItem(value: p, child: Text(range(p))),
+              FocusOutline(
+                key: _rangeKeys.putIfAbsent(p, GlobalKey.new),
+                radius: AppRadii.sm,
+                child: ChoiceChip(
+                  label: Text(range(p)),
+                  selected: p == _page,
+                  onSelected: (_) => setState(() {
+                    _page = p;
+                    _revealSelectedRange();
+                  }),
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+              ),
           ],
-          onChanged: (p) {
-            if (p != null) setState(() => _page = p);
-          },
         ),
-      );
-    }
-    return Wrap(
-      spacing: AppSpacing.sm,
-      runSpacing: AppSpacing.xs,
-      children: [
-        for (final p in order)
-          FocusOutline(
-            radius: AppRadii.sm,
-            child: ChoiceChip(
-              label: Text(range(p)),
-              selected: p == _page,
-              onSelected: (_) => setState(() => _page = p),
-              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
-          ),
-      ],
+      ),
     );
   }
 

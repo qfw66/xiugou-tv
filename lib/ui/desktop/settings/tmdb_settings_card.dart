@@ -85,7 +85,7 @@ class _TmdbSettingsCardState extends State<TmdbSettingsCard> {
           controlWidth: 56,
           trailing: Semantics(
             label: '补充 TMDB 在线资料',
-            child: Switch(
+            child: Switch.adaptive(
               value: prefs.cinematic,
               onChanged: _saving ? null : (value) => _save(cinematic: value),
             ),

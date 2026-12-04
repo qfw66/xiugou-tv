@@ -17,7 +17,9 @@ import 'live_playlist_parser.dart';
 import 'live_script_catalog.dart';
 import 'live_source.dart';
 import 'live_source_history.dart';
+import 'live_switch_reconcile.dart';
 import 'live_text_loader.dart';
+import 'local_live_services.dart';
 
 /// 接收已还原相对地址的脚本描述，返回原始 liveContent 结果。
 typedef LiveScriptLoader = Future<Object?> Function(Live source);
@@ -30,18 +32,23 @@ class _ChannelOrigin {
   final Live? descriptor;
   final LiveSource? stored;
 
-  const _ChannelOrigin(this.id, this.name, {this.descriptor, this.stored});
+  final bool? serviceEnabled;
 
-  bool get canRefresh => descriptor != null || stored?.location != null;
+  const _ChannelOrigin(this.id, this.name, {this.descriptor, this.stored, this.serviceEnabled});
+
+  bool get canRefresh => serviceEnabled != false &&
+      (descriptor != null || stored?.location != null || stored?.service != null);
   bool get merges => stored?.id != LiveRepository.manualSourceId;
 }
 
 List<Live> _merge(Iterable<_SourcedChannel> entries) => mergeLiveChannels(
-      entries.map((entry) => (
-            channel: entry.channel,
-            source: entry.source.merges ? entry.source : null,
-          )),
-    );
+  entries.map(
+    (entry) => (
+      channel: entry.channel,
+      source: entry.source.merges ? entry.source : null,
+    ),
+  ),
+);
 
 class _LoadedCatalog extends LiveCatalog {
   final LiveRepository owner;
@@ -51,6 +58,7 @@ class _LoadedCatalog extends LiveCatalog {
   final int revision;
   final List<_SourcedChannel> configured;
   final List<_SourcedChannel> entries;
+  final List<_ChannelOrigin> storedOrigins;
 
   _LoadedCatalog({
     required this.owner,
@@ -60,6 +68,7 @@ class _LoadedCatalog extends LiveCatalog {
     required this.revision,
     required this.configured,
     required this.entries,
+    required this.storedOrigins,
     required super.warnings,
   }) : super(channels: _merge(entries));
 
@@ -71,6 +80,9 @@ class _LoadedCatalog extends LiveCatalog {
     for (final entry in entries) {
       (bySource[entry.source] ??= []).add(entry);
     }
+    for (final origin in storedOrigins) {
+      bySource.putIfAbsent(origin, () => []);
+    }
     return List.unmodifiable([
       for (final entry in bySource.entries)
         LiveCatalogSource(
@@ -78,6 +90,7 @@ class _LoadedCatalog extends LiveCatalog {
           name: entry.key.name,
           canRefresh: entry.key.canRefresh,
           importedSourceId: entry.key.stored?.id,
+          serviceEnabled: entry.key.serviceEnabled,
           channels: _merge(entry.value),
         ),
     ]);
@@ -96,8 +109,21 @@ class LiveRepository {
   final Dio _dio;
   final bool _ownsDio;
   final LiveScriptLoader? _loadScript;
+  late final LocalLiveServices _serviceHost;
+  final _serviceChannels = <String, List<Live>>{};
+  final _enabledServices = <String>{};
+  final _serviceErrors = <String, String>{};
+  final _stopRequested = <String>{};
+  final _lastServiceChecks = <String, DateTime>{};
+  final _restartTimers = <String, Timer>{};
+  Timer? _serviceTimer;
+  late final StreamSubscription<LiveServiceSpec> _serviceExitSubscription;
+  final DateTime Function() _serviceClock;
+  final Duration servicePollInterval, serviceRestartDelay;
+  bool _checkingServices = false;
   final _scriptCatalog = const LiveScriptCatalog();
   final _parser = const LivePlaylistParser();
+
   /// 拉取失败时回退用的频道缓存（每源可达数千频道）；按 [_maxConfiguredSources] 淘汰最早的源。
   final _configuredCache = <String, List<Live>>{};
   static const int _maxConfiguredSources = 16;
@@ -106,8 +132,10 @@ class LiveRepository {
   Future<void> _writeQueue = Future.value();
   String? _storageWarning;
   String? _lastChannelKey;
+
   /// 直链「按主机记忆播放方式」（D3：仅直链 + host，≤32 条）。
   LiveDirectModeMemory _directModes = LiveDirectModeMemory();
+
   /// 独立直播源（当前项 + 历史）；当前项为空时直播跟随主配置源。
   LiveSourceHistory _sourceHistory = LiveSourceHistory.empty;
   String? _sourceHistoryWarning;
@@ -121,16 +149,233 @@ class LiveRepository {
     WindowsConfigStorage? storage,
     Dio? dio,
     LiveScriptLoader? loadScript,
-  })  : _storage = storage ?? WindowsConfigStorage(),
-        _loadScript = loadScript,
-        _ownsDio = dio == null,
-        _dio = dio ??
-            HttpClientFactory.createDio(BaseOptions(
-              connectTimeout: const Duration(seconds: 10),
-              receiveTimeout: const Duration(seconds: 20),
-            ));
+    LocalLiveServices? serviceHost,
+    DateTime Function()? serviceClock,
+    this.servicePollInterval = const Duration(minutes: 1),
+    this.serviceRestartDelay = const Duration(seconds: 2),
+  }) : _storage = storage ?? WindowsConfigStorage(),
+       _serviceClock = serviceClock ?? DateTime.now,
+       _loadScript = loadScript,
+       _ownsDio = dio == null,
+       _dio =
+           dio ??
+           HttpClientFactory.createDio(
+             BaseOptions(
+               connectTimeout: const Duration(seconds: 10),
+               receiveTimeout: const Duration(seconds: 20),
+             ),
+           ) {
+    _serviceHost =
+        serviceHost ?? LocalLiveServices(_storage.getStorageDirectory);
+    _serviceExitSubscription = _serviceHost.unexpectedExits.listen(
+      _serviceExited,
+    );
+  }
 
   List<LiveSource> get sources => List.unmodifiable(_sources);
+
+  bool isServiceEnabled(LiveSource source) =>
+      _enabledServices.contains(source.id);
+
+  bool isServiceRunning(LiveSource source) =>
+      isServiceEnabled(source) && _serviceHost.running(source.service!.digest);
+
+  /// 只读取已安装服务和本机授权，不启动任何脚本。
+  Future<void> loadLocalServices() => _initialize();
+
+  String? serviceError(LiveSource source) => _serviceErrors[source.id];
+
+  LiveSource? serviceForEntry(LiveSourceEntry entry) => _sources
+      .where((source) => source.service != null && source.id == entry.serviceId &&
+          source.service!.endpoint.toString() == entry.location)
+      .firstOrNull;
+
+  LiveSource? _serviceAt(String location) => _sources
+      .where((source) => source.service?.endpoint.toString() == location)
+      .firstOrNull;
+
+  LiveSourceEntry _serviceEntry(LiveSource source, int count) => LiveSourceEntry(
+    location: source.service!.endpoint.toString(),
+    kind: LiveSourceKind.playlist,
+    lastUsedAt: _serviceClock().millisecondsSinceEpoch,
+    channelCount: count,
+    serviceId: source.id,
+    serviceName: source.name,
+  );
+
+  LiveSourceHistory _registerServiceEntry(
+    LiveSourceHistory history, LiveSource source, int count, String? previousLocation,
+  ) {
+    final entry = _serviceEntry(source, count);
+    bool matches(LiveSourceEntry item) => item.serviceId == source.id ||
+        item.location == entry.location || item.location == previousLocation;
+    final old = history.entries.where(matches).firstOrNull;
+    final saved = entry.copyWith(note: old?.note, category: old?.category);
+    final remaining = history.entries.where((item) => !matches(item)).toList();
+    final position = old == null ? 0 : history.entries.indexOf(old).clamp(0, remaining.length);
+    remaining.insert(position, saved);
+    return LiveSourceHistory(
+      active: old != null && history.active == old.location ? saved.location : history.active,
+      entries: List.unmodifiable(remaining.take(LiveSourceHistory.maxEntries)),
+      categories: history.categoryNames,
+    );
+  }
+
+  Future<LiveSourceEntry> _useServiceEntry(LiveSource source) async {
+    await setServiceEnabled(source, true);
+    return _changeService(() async {
+      if (!_sources.contains(source) || !isServiceRunning(source)) {
+        throw const FormatException('本地服务已变更或停用，请重新选择');
+      }
+      return _activateSource(_serviceEntry(source, _serviceChannels[source.id]?.length ?? 0));
+    });
+  }
+
+  /// Call once after application storage is ready. Only locally approved,
+  /// enabled snapshots are restored; errors are suitable for the management UI.
+  Future<List<String>> restoreLocalServices() async {
+    await _initialize();
+    final warnings = <String>[];
+    for (final source in List<LiveSource>.of(
+      _sources.where(isServiceEnabled),
+    )) {
+      await _loadService(source, warnings);
+    }
+    _scheduleServiceUpdates();
+    await checkServiceUpdates();
+    return warnings;
+  }
+
+  void _scheduleServiceUpdates() {
+    final needed =
+        !_disposed &&
+        _sources.any(
+          (s) => isServiceEnabled(s) && (s.service?.config?.canUpdate ?? false),
+        );
+    if (!needed) {
+      _serviceTimer?.cancel();
+      _serviceTimer = null;
+    } else {
+      _serviceTimer ??= Timer.periodic(
+        servicePollInterval,
+        (_) => unawaited(checkServiceUpdates()),
+      );
+    }
+  }
+
+  bool _serviceWanted(LiveSource source) =>
+      !_disposed &&
+      !dataRestorePendingRestart &&
+      !_stopRequested.contains(source.id) &&
+      _sources.contains(source) &&
+      isServiceEnabled(source);
+
+  void _serviceExited(LiveServiceSpec spec) {
+    final source = _sources.where((s) => s.service == spec).firstOrNull;
+    if (source == null || !_serviceWanted(source)) return;
+    _serviceChannels.remove(source.id);
+    _serviceErrors[source.id] = '脚本进程已退出';
+    _notifySourceChanged();
+    if (!(spec.config?.restartOnExit ?? false) || spec.servesOutput) return;
+    _restartTimers.remove(source.id)?.cancel();
+    _restartTimers[source.id] = Timer(serviceRestartDelay, () async {
+      _restartTimers.remove(source.id);
+      if (!_serviceWanted(source)) return;
+      final warnings = <String>[];
+      await _loadService(source, warnings);
+      if (!_disposed) _notifySourceChanged();
+      if (warnings.isNotEmpty && _serviceWanted(source)) _serviceExited(spec);
+    });
+  }
+
+  /// Uses the same serialized transaction as manual updates. A failed check
+  /// waits the configured interval and leaves the approved snapshot intact.
+  Future<void> checkServiceUpdates() async {
+    if (_disposed || _checkingServices || dataRestorePendingRestart) return;
+    _checkingServices = true;
+    try {
+      await _initialize();
+      for (final source in List<LiveSource>.of(_sources)) {
+        final config = source.service?.config;
+        if (config == null || !config.canUpdate || !_serviceWanted(source))
+          continue;
+        final last = _lastServiceChecks[source.id];
+        if (last != null &&
+            _serviceClock().difference(last) <
+                Duration(hours: config.updateHours))
+          continue;
+        try {
+          await updateService(source);
+        } catch (_) {
+          /* Published as serviceError. */
+        }
+      }
+    } finally {
+      _checkingServices = false;
+    }
+  }
+
+  Future<LiveSource> updateService(LiveSource source) =>
+      _changeService(() async {
+        _requireServiceWritable();
+        if (!_serviceWanted(source)) throw const FormatException('服务已停用或变更');
+        final old = source.service!;
+        final config = old.config;
+        if (config == null || config.source == LiveServiceCodeSource.inline) {
+          throw const FormatException('此服务没有可更新的代码来源');
+        }
+        if (!await _serviceHost.isApproved(old, forStart: true)) {
+          throw const FormatException('此脚本未在本机授权，请重新导入确认');
+        }
+        final now = _serviceClock();
+        _lastServiceChecks[source.id] = now;
+        try {
+          await _serviceHost.recordUpdateCheck(old, now);
+          final prepared = await PreparedLiveService.read(
+            config.location,
+            extension: old.extension,
+            userAgent: config.userAgent,
+            proxy: config.proxy,
+          );
+          if (!_serviceWanted(source)) throw const FormatException('服务更新已取消');
+          if ((old.servesOutput ? LiveServiceMode.standalone : old.mode) !=
+              prepared.mode) {
+            throw const FormatException('新版本改变了运行模式，请重新导入授权');
+          }
+          if (prepared.digest == old.digest) {
+            _serviceErrors.remove(source.id);
+            return source;
+          }
+          if (_sources.any(
+            (s) => s.id != source.id && s.service?.digest == prepared.digest,
+          )) {
+            throw const FormatException('新版本与另一服务重复');
+          }
+          final spec = await _serviceHost.install(
+            prepared,
+            old.route,
+            existing: old,
+            serveOutput: old.servesOutput,
+            config: config,
+            replace: true,
+          );
+          await _serviceHost.recordUpdateCheck(spec, now);
+          final result = await _activateService(
+            prepared,
+            spec,
+            old: source,
+            name: source.name,
+            enabled: true,
+          );
+          _serviceErrors.remove(source.id);
+          return result;
+        } catch (_) {
+          _serviceErrors[source.id] = '更新失败，已保留原版本；可重试或检查代码来源';
+          rethrow;
+        } finally {
+          if (!_disposed) _notifySourceChanged();
+        }
+      });
 
   /// 「手动添加」分组里的频道（单个播放地址），按添加顺序；需已初始化。
   List<Live> get manualChannels {
@@ -144,6 +389,7 @@ class LiveRepository {
   LiveSourceHistory get sourceHistory => _sourceHistory;
   List<String> get sourceCategories => _sourceHistory.categoryNames;
   String? get sourceHistoryWarning => _sourceHistoryWarning;
+
   /// 元数据保存通知，仅供管理界面刷新，不驱动频道或播放加载。
   Stream<void> get sourceHistoryChanges => _sourceHistoryChanges.stream;
 
@@ -197,8 +443,7 @@ class LiveRepository {
       final encoded = jsonEncode(next.toJson());
       if (encoded == jsonEncode(_directModes.toJson())) return;
       final directory = await _storage.getStorageDirectory();
-      final file =
-          File(p.join(directory.path, LiveDirectModeMemory.fileName));
+      final file = File(p.join(directory.path, LiveDirectModeMemory.fileName));
       final temp = File('${file.path}.tmp-${++_sequence}');
       try {
         await temp.writeAsString(encoded, flush: true);
@@ -224,8 +469,10 @@ class LiveRepository {
       final file = File(p.join(directory.path, 'live_last.json'));
       final temp = File('${file.path}.tmp-${++_sequence}');
       try {
-        await temp.writeAsString(jsonEncode({'lastChannelKey': value}),
-            flush: true);
+        await temp.writeAsString(
+          jsonEncode({'lastChannelKey': value}),
+          flush: true,
+        );
         await temp.rename(file.path);
       } finally {
         if (await temp.exists()) await temp.delete();
@@ -252,8 +499,9 @@ class LiveRepository {
       final directory = await _storage.getStorageDirectory();
       final file = File(p.join(directory.path, sourceHistoryFileName));
       if (!await file.exists()) return;
-      _sourceHistory =
-          LiveSourceHistory.fromJson(jsonDecode(await file.readAsString()));
+      _sourceHistory = LiveSourceHistory.fromJson(
+        jsonDecode(await file.readAsString()),
+      );
     } catch (_) {
       _sourceHistoryWarning = '直播源设置无法读取，已暂时使用主配置源的直播';
     }
@@ -266,10 +514,27 @@ class LiveRepository {
       if (!await file.exists()) return;
       final raw = jsonDecode(await file.readAsString());
       if (raw is! List) throw const FormatException('直播源缓存格式无效');
-      _sources = List.unmodifiable(raw
-          .whereType<Map<String, dynamic>>()
-          .map(LiveSource.fromJson)
-          .where((source) => source.id.isNotEmpty));
+      final sources = List<LiveSource>.unmodifiable(
+        raw
+            .whereType<Map<String, dynamic>>()
+            .map(LiveSource.fromJson)
+            .where((source) => source.id.isNotEmpty),
+      );
+      // 订阅备份只记录服务描述；本机授权文件决定是否启用。
+      for (final source in sources) {
+        final spec = source.service;
+        if (spec == null) continue;
+        try {
+          if (await _serviceHost.isApproved(spec, forStart: true)) {
+            _enabledServices.add(source.id);
+            _lastServiceChecks[source.id] =
+                await _serviceHost.lastUpdateCheck(spec) ?? _serviceClock();
+          }
+        } catch (_) {
+          // 无法读回本机授权时不能从订阅备份恢复启用状态。
+        }
+      }
+      _sources = sources;
     } catch (_) {
       _storageWarning = '自定义直播源缓存无法读取，可重新导入；点播数据未受影响';
     }
@@ -293,11 +558,11 @@ class LiveRepository {
   Future<void> _readDirectModes() async {
     try {
       final directory = await _storage.getStorageDirectory();
-      final file =
-          File(p.join(directory.path, LiveDirectModeMemory.fileName));
+      final file = File(p.join(directory.path, LiveDirectModeMemory.fileName));
       if (!await file.exists()) return;
-      _directModes =
-          LiveDirectModeMemory.fromJson(jsonDecode(await file.readAsString()));
+      _directModes = LiveDirectModeMemory.fromJson(
+        jsonDecode(await file.readAsString()),
+      );
     } catch (_) {
       // 读失败按空表处理：只影响「少探测一次」，不影响播放。
     }
@@ -318,40 +583,77 @@ class LiveRepository {
     final livesBase = active == null ? baseUri : Uri.tryParse(active.location);
     List<_SourcedChannel>? refreshedChannels;
     if (active != null && refresh && active.kind == LiveSourceKind.config) {
-      (refreshedChannels, revision) =
-          await _refreshConfigSource(active, revision, warnings);
+      (refreshedChannels, revision) = await _refreshConfigSource(
+        active,
+        revision,
+        warnings,
+      );
     }
-    if (revision != _activeSourceRevision) return load(configured, baseUri: baseUri);
+    if (revision != _activeSourceRevision)
+      return load(configured, baseUri: baseUri);
 
     // 空列表不进 async 辅助方法：保留直播起播的微任务时序。
-    final resolved = refreshedChannels ?? (lives.isEmpty
-        ? const <_SourcedChannel>[]
-        : await _resolveConfigured(lives, livesBase, refresh, warnings,
-            active: active, isCurrent: () => revision == _activeSourceRevision));
+    final resolved =
+        refreshedChannels ??
+        (lives.isEmpty
+            ? const <_SourcedChannel>[]
+            : await _resolveConfigured(
+                lives,
+                livesBase,
+                refresh,
+                warnings,
+                active: active,
+                isCurrent: () => revision == _activeSourceRevision,
+              ));
+    for (final source in _sources.where(isServiceEnabled)) {
+      if (refresh ||
+          !isServiceRunning(source) ||
+          !_serviceChannels.containsKey(source.id)) {
+        await _loadService(source, warnings, refresh: refresh);
+      }
+    }
     if (refresh) await _refreshImported(_sources, warnings);
-    if (revision != _activeSourceRevision) return load(configured, baseUri: baseUri);
+    if (revision != _activeSourceRevision)
+      return load(configured, baseUri: baseUri);
     return _catalog(configured, baseUri, livesBase, resolved, warnings);
   }
 
   /// 刷新浏览目录中的一个来源，不重新执行其他配置清单或脚本。
-  Future<LiveCatalog> refreshCatalogSource(LiveCatalog catalog, String id) async {
+  Future<LiveCatalog> refreshCatalogSource(
+    LiveCatalog catalog,
+    String id,
+  ) async {
     if (catalog is! _LoadedCatalog || !identical(catalog.owner, this)) {
       throw ArgumentError('目录与直播源仓库不匹配');
     }
     if (catalog.revision != _activeSourceRevision) {
       return load(catalog.mainLives, baseUri: catalog.mainBase);
     }
-    final origin = catalog.entries.where((entry) => entry.source.id == id)
-        .firstOrNull?.source;
+    final origin = catalog.entries
+        .where((entry) => entry.source.id == id)
+        .firstOrNull
+        ?.source ?? catalog.storedOrigins.where((source) => source.id == id).firstOrNull;
     if (origin == null || !origin.canRefresh) return catalog;
 
     final warnings = _catalogWarnings();
     var configured = catalog.configured;
     if (origin.stored case final stored?) {
-      if (_sources.contains(stored)) await _refreshImported([stored], warnings);
+      if (_sources.contains(stored)) {
+        if (stored.service != null) {
+          if (isServiceEnabled(stored)) {
+            await _loadService(stored, warnings, refresh: true);
+          }
+        } else {
+          await _refreshImported([stored], warnings);
+        }
+      }
     } else if (origin.descriptor case final descriptor?) {
       final channels = await _loadConfigured(
-        descriptor, catalog.configuredBase, true, warnings, origin.id,
+        descriptor,
+        catalog.configuredBase,
+        true,
+        warnings,
+        origin.id,
         isCurrent: () => catalog.revision == _activeSourceRevision,
       );
       // 每个清单或脚本的条目在解析结果中连续，替换时保留目录顺序。
@@ -366,28 +668,53 @@ class LiveRepository {
     if (catalog.revision != _activeSourceRevision) {
       return load(catalog.mainLives, baseUri: catalog.mainBase);
     }
-    return _catalog(catalog.mainLives, catalog.mainBase, catalog.configuredBase,
-        configured, warnings);
+    return _catalog(
+      catalog.mainLives,
+      catalog.mainBase,
+      catalog.configuredBase,
+      configured,
+      warnings,
+    );
   }
 
   List<String> _catalogWarnings() => [
-        if (_storageWarning != null) _storageWarning!,
-        if (_sourceHistoryWarning != null) _sourceHistoryWarning!,
-      ];
+    if (_storageWarning != null) _storageWarning!,
+    if (_sourceHistoryWarning != null) _sourceHistoryWarning!,
+  ];
 
-  LiveCatalog _catalog(List<Live> mainLives, Uri? mainBase, Uri? configuredBase,
-      List<_SourcedChannel> configured, List<String> warnings) {
+  LiveCatalog _catalog(
+    List<Live> mainLives,
+    Uri? mainBase,
+    Uri? configuredBase,
+    List<_SourcedChannel> configured,
+    List<String> warnings,
+  ) {
+    final origins = {
+      for (final source in _sources) source.id: _ChannelOrigin(
+        'stored:${source.id}', source.name, stored: source,
+        serviceEnabled: source.service == null ? null : isServiceEnabled(source),
+      ),
+    };
     Iterable<_SourcedChannel> storedEntries(LiveSource source) sync* {
-      final origin = _ChannelOrigin('stored:${source.id}', source.name, stored: source);
-      for (final channel in source.channels) {
+      final origin = origins[source.id]!;
+      final channels = source.service == null
+          ? source.channels
+          : isServiceEnabled(source)
+          ? (_serviceChannels[source.id] ?? const <Live>[])
+          : const <Live>[];
+      for (final channel in channels) {
         yield (channel: channel, source: origin);
       }
     }
 
     return _LoadedCatalog(
-      owner: this, mainLives: mainLives, mainBase: mainBase,
-      configuredBase: configuredBase, revision: _activeSourceRevision,
+      owner: this,
+      mainLives: mainLives,
+      mainBase: mainBase,
+      configuredBase: configuredBase,
+      revision: _activeSourceRevision,
       configured: configured,
+      storedOrigins: origins.values.toList(growable: false),
       entries: [
         ...configured.where((entry) => _isPlayable(entry.channel)),
         for (final source in _sources)
@@ -397,18 +724,30 @@ class LiveRepository {
     );
   }
 
-  Future<void> _refreshImported(List<LiveSource> sources, List<String> warnings) async {
+  Future<void> _refreshImported(
+    List<LiveSource> sources,
+    List<String> warnings,
+  ) async {
     final updates = <LiveSource, LiveSource>{};
     for (final source in sources) {
-      if (source.location == null) continue;
+      if (source.location == null || source.service != null) continue;
       try {
         final document = await loadLiveText(
-          Uri.parse(source.location!), dio: _dio, allowFile: true,
+          Uri.parse(source.location!),
+          dio: _dio,
+          allowFile: true,
           maxBytes: 5 * 1024 * 1024,
         );
         updates[source] = LiveSource(
-          id: source.id, name: source.name, location: source.location, epg: source.epg,
-          channels: _parser.parse(document.content, baseUri: document.uri, epg: source.epg),
+          id: source.id,
+          name: source.name,
+          location: source.location,
+          epg: source.epg,
+          channels: _parser.parse(
+            document.content,
+            baseUri: document.uri,
+            epg: source.epg,
+          ),
         );
       } catch (error) {
         warnings.add('${source.name}：更新失败，保留缓存。${liveErrorMessage(error)}');
@@ -417,9 +756,11 @@ class LiveRepository {
     if (updates.isEmpty) return;
     try {
       // 按快照对象应用，避免慢请求复活已删除或覆盖已重新导入的源。
-      await _commit((current) => current.any(updates.containsKey)
-          ? current.map((source) => updates[source] ?? source).toList()
-          : current);
+      await _commit(
+        (current) => current.any(updates.containsKey)
+            ? current.map((source) => updates[source] ?? source).toList()
+            : current,
+      );
     } catch (error) {
       warnings.add('直播源更新未保存：${liveErrorMessage(error)}');
     }
@@ -434,7 +775,10 @@ class LiveRepository {
     bool Function()? isCurrent,
   }) async {
     final scope = jsonEncode([active?.location, baseUri?.toString()]);
-    final inline = _ChannelOrigin('inline:$scope', active?.displayName ?? '主配置内置频道');
+    final inline = _ChannelOrigin(
+      'inline:$scope',
+      active?.displayName ?? '主配置内置频道',
+    );
     final occurrences = <String, int>{};
     final origins = [
       for (final source in configured)
@@ -449,9 +793,14 @@ class LiveRepository {
       final end = (offset + 4).clamp(0, configured.length);
       await Future.wait([
         for (var index = offset; index < end; index++)
-          _loadConfigured(configured[index], baseUri, refresh, warnings,
-                  origins[index].id, isCurrent: isCurrent)
-              .then((value) => results[index] = value),
+          _loadConfigured(
+            configured[index],
+            baseUri,
+            refresh,
+            warnings,
+            origins[index].id,
+            isCurrent: isCurrent,
+          ).then((value) => results[index] = value),
       ]);
     }
     return [
@@ -462,12 +811,23 @@ class LiveRepository {
   }
 
   static _ChannelOrigin _configuredOrigin(
-      Live source, String scope, Map<String, int> occurrences) {
-    final identity = sha256.convert(utf8.encode(jsonEncode([scope, source.toJson()]))).toString();
-    final occurrence = occurrences.update(identity, (count) => count + 1, ifAbsent: () => 1);
-    return _ChannelOrigin('configured:$identity:$occurrence',
-        _nonEmpty(source.name) ?? (source.isScripted ? '脚本直播' : '配置清单'),
-        descriptor: source);
+    Live source,
+    String scope,
+    Map<String, int> occurrences,
+  ) {
+    final identity = sha256
+        .convert(utf8.encode(jsonEncode([scope, source.toJson()])))
+        .toString();
+    final occurrence = occurrences.update(
+      identity,
+      (count) => count + 1,
+      ifAbsent: () => 1,
+    );
+    return _ChannelOrigin(
+      'configured:$identity:$occurrence',
+      _nonEmpty(source.name) ?? (source.isScripted ? '脚本直播' : '配置清单'),
+      descriptor: source,
+    );
   }
 
   static bool _isPlayable(Live channel) =>
@@ -479,8 +839,9 @@ class LiveRepository {
       channels.where(_isPlayable).map((channel) => channel.key).toSet().length;
 
   /// 独立直播源对应的 lives：配置类型用快照，清单类型就是清单地址本身。
-  List<Live> _livesOf(LiveSourceEntry entry) => entry.kind ==
-          LiveSourceKind.config
+  List<Live> _livesOf(LiveSourceEntry entry) => entry.serviceId != null
+      ? const []
+      : entry.kind == LiveSourceKind.config
       ? entry.lives
       : [Live(name: entry.displayName, url: entry.location, isPlaylist: true)];
 
@@ -500,27 +861,41 @@ class LiveRepository {
       if (revision != _activeSourceRevision) return (null, revision);
       final refreshWarnings = <String>[];
       final channels = await _resolveConfigured(
-          detected.lives, sourceUri, true, refreshWarnings,
-          active: entry, isCurrent: () => revision == _activeSourceRevision);
+        detected.lives,
+        sourceUri,
+        true,
+        refreshWarnings,
+        active: entry,
+        isCurrent: () => revision == _activeSourceRevision,
+      );
       if (_playableCount(channels.map((entry) => entry.channel)) == 0) {
-        throw FormatException(refreshWarnings.isEmpty
-            ? '配置里的直播没有可播放的频道'
-            : '配置里的直播都无法加载：${refreshWarnings.first}');
+        throw FormatException(
+          refreshWarnings.isEmpty
+              ? '配置里的直播没有可播放的频道'
+              : '配置里的直播都无法加载：${refreshWarnings.first}',
+        );
       }
       if (jsonEncode(detected.lives.map((live) => live.toJson()).toList()) !=
           jsonEncode(entry.lives.map((live) => live.toJson()).toList())) {
-        await _commitSourceHistory((history) {
-          if (revision != _activeSourceRevision) return history;
-          return history.replace(history.activeEntry!.copyWith(
-            lives: List.unmodifiable(detected.lives),
-          ));
-        }, notify: false, onCommitted: () => revision = _activeSourceRevision);
+        await _commitSourceHistory(
+          (history) {
+            if (revision != _activeSourceRevision) return history;
+            return history.replace(
+              history.activeEntry!.copyWith(
+                lives: List.unmodifiable(detected.lives),
+              ),
+            );
+          },
+          notify: false,
+          onCommitted: () => revision = _activeSourceRevision,
+        );
       }
       warnings.addAll(refreshWarnings);
       return (channels, revision);
     } catch (error) {
       warnings.add(
-          '${entry.displayName}：更新失败，保留上次的直播源配置。${liveErrorMessage(error)}');
+        '${entry.displayName}：更新失败，保留上次的直播源配置。${liveErrorMessage(error)}',
+      );
       return (null, revision);
     }
   }
@@ -542,7 +917,11 @@ class LiveRepository {
         final resolved = _scriptCatalog.resolveSource(source, baseUri);
         final content = await loader(resolved);
         // 代理地址包含进程注册令牌，脚本结果不能进入静态清单缓存。
-        return _scriptCatalog.parse(content, source: resolved, baseUri: baseUri);
+        return _scriptCatalog.parse(
+          content,
+          source: resolved,
+          baseUri: baseUri,
+        );
       } catch (error) {
         warnings.add('${source.name}：脚本直播加载失败。${liveErrorMessage(error)}');
         return const [];
@@ -568,7 +947,7 @@ class LiveRepository {
           lines: List.unmodifiable(lines),
           logo: LivePlaylistParser.resolveAddress(source.logo ?? '', baseUri),
           epg: LivePlaylistParser.resolveAddress(source.epg ?? '', baseUri),
-        )
+        ),
       ];
     }
     if (!refresh && _configuredCache.containsKey(cacheKey)) {
@@ -597,7 +976,8 @@ class LiveRepository {
     } catch (error) {
       final cached = _configuredCache[cacheKey];
       warnings.add(
-          '${source.name}：${liveErrorMessage(error)}${cached == null ? '' : '，已保留缓存频道'}');
+        '${source.name}：${liveErrorMessage(error)}${cached == null ? '' : '，已保留缓存频道'}',
+      );
       return cached ?? const [];
     }
   }
@@ -613,93 +993,135 @@ class LiveRepository {
     await _initialize();
     final parsed = _parseSourceInput(input);
     final uri = parsed.uri;
+    final service = _serviceAt(uri.toString());
+    if (service != null) return LiveSourceApplyResult.source(await _useServiceEntry(service));
     if (!const {'http', 'https', 'file'}.contains(uri.scheme) ||
         _isMediaPath(uri)) {
       return _saveManualChannel(
-          _manualChannel(parsed.name ?? _streamName(uri), uri.toString()));
+        _manualChannel(parsed.name ?? _streamName(uri), uri.toString()),
+      );
     }
     final detected = await _detectSource(uri, allowSingle: true);
     if (detected.value case final Live single) {
-      return _saveManualChannel(Live(
-        name: parsed.name ?? single.name,
-        url: single.url,
-        group: manualSourceName,
-        logo: single.logo,
-        epg: single.epg,
-        headers: single.headers,
-      ));
+      return _saveManualChannel(
+        Live(
+          name: parsed.name ?? single.name,
+          url: single.url,
+          group: manualSourceName,
+          logo: single.logo,
+          epg: single.epg,
+          headers: single.headers,
+        ),
+      );
     }
-    return LiveSourceApplyResult.source(await _activateSource(
+    return LiveSourceApplyResult.source(
+      await _activateSource(
         detected.value as LiveSourceEntry,
-        onCommitted: detected.warmCache));
+        onCommitted: detected.warmCache,
+      ),
+    );
   }
 
   /// 从历史切换：重新拉取并识别；失败抛出，当前直播源不变。
   Future<LiveSourceEntry> useSourceEntry(String location) async {
     await _initialize();
+    final linked = _sourceHistory.entries.where((entry) => entry.location == location).firstOrNull;
+    final service = linked?.serviceId == null ? _serviceAt(location) : serviceForEntry(linked!);
+    if (service != null) return _useServiceEntry(service);
+    if (linked?.serviceId != null) throw const FormatException('对应本地服务已不存在或地址已变更，请重新部署');
     final uri = Uri.tryParse(location);
     if (uri == null || !const {'http', 'https', 'file'}.contains(uri.scheme)) {
       throw const FormatException('直播源地址无效');
     }
     final detected = await _detectSource(uri, allowSingle: false);
-    return _activateSource(detected.value as LiveSourceEntry,
-        onCommitted: detected.warmCache);
+    return _activateSource(
+      detected.value as LiveSourceEntry,
+      onCommitted: detected.warmCache,
+    );
   }
 
   Future<void> updateSourceNote(String location, String note) =>
       _commitSourceHistory((history) {
         final index = history.entries.indexWhere(
-            (entry) => entry.location == location);
+          (entry) => entry.location == location,
+        );
         if (index < 0) return history;
-        return history.replace(history.entries[index].copyWith(note: note.trim()));
+        return history.replace(
+          history.entries[index].copyWith(note: note.trim()),
+        );
       }, notify: false);
 
-  Future<void> createSourceCategory(String name) =>
-      _commitSourceHistory((history) => LiveSourceHistory(
-        active: history.active,
-        entries: history.entries,
-        categories: SourceCategories(history.categoryNames).create(name).names,
-      ), notify: false);
+  Future<void> createSourceCategory(String name) => _commitSourceHistory(
+    (history) => LiveSourceHistory(
+      active: history.active,
+      entries: history.entries,
+      categories: SourceCategories(history.categoryNames).create(name).names,
+    ),
+    notify: false,
+  );
 
   /// 重命名直播分类：目录与条目归属一次提交，不触发播放通知。
   Future<void> renameSourceCategory(String from, String name) =>
       _commitSourceHistory((history) {
         final value = SourceCategories.validate(name);
-        final categories = SourceCategories(history.categoryNames).rename(from, value);
+        final categories = SourceCategories(
+          history.categoryNames,
+        ).rename(from, value);
         return LiveSourceHistory(
           active: history.active,
           categories: categories.names,
-          entries: List.unmodifiable(history.entries.map((entry) =>
-              entry.category == from ? entry.copyWith(category: value) : entry)),
+          entries: List.unmodifiable(
+            history.entries.map(
+              (entry) => entry.category == from
+                  ? entry.copyWith(category: value)
+                  : entry,
+            ),
+          ),
         );
       }, notify: false);
 
   /// 删除直播分类：其下条目回到「未分类」，当前活动源不变。
-  Future<void> deleteSourceCategory(String name) =>
-      _commitSourceHistory((history) {
-        final value = SourceCategories.validate(name);
-        final categories = SourceCategories(history.categoryNames).remove(value);
-        return LiveSourceHistory(
-          active: history.active,
-          categories: categories.names,
-          entries: List.unmodifiable(history.entries.map((entry) =>
-              entry.category == value ? entry.copyWith(category: '') : entry)),
-        );
-      }, notify: false);
+  Future<void> deleteSourceCategory(String name) => _commitSourceHistory((
+    history,
+  ) {
+    final value = SourceCategories.validate(name);
+    final categories = SourceCategories(history.categoryNames).remove(value);
+    return LiveSourceHistory(
+      active: history.active,
+      categories: categories.names,
+      entries: List.unmodifiable(
+        history.entries.map(
+          (entry) =>
+              entry.category == value ? entry.copyWith(category: '') : entry,
+        ),
+      ),
+    );
+  }, notify: false);
 
   /// 一个批次一次原子替换，保留顺序、备注与当前源；不触发播放通知。
-  Future<void> assignSourceCategory(Iterable<String> locations, String category) {
+  Future<void> assignSourceCategory(
+    Iterable<String> locations,
+    String category,
+  ) {
     final ids = locations.toSet();
     return _commitSourceHistory((history) {
       final value = SourceCategories.validate(category, allowEmpty: true);
-      if (ids.isEmpty || !ids.every((id) => history.entries.any((e) => e.location == id))) {
+      if (ids.isEmpty ||
+          !ids.every((id) => history.entries.any((e) => e.location == id))) {
         throw StateError('所选源已变化，请重新选择后再分配');
       }
       return LiveSourceHistory(
         active: history.active,
-        categories: SourceCategories(history.categoryNames).include([value]).names,
-        entries: List.unmodifiable(history.entries.map((entry) => ids.contains(entry.location)
-            ? entry.copyWith(category: value) : entry)),
+        categories: SourceCategories(
+          history.categoryNames,
+        ).include([value]).names,
+        entries: List.unmodifiable(
+          history.entries.map(
+            (entry) => ids.contains(entry.location)
+                ? entry.copyWith(category: value)
+                : entry,
+          ),
+        ),
       );
     }, notify: false);
   }
@@ -720,12 +1142,16 @@ class LiveRepository {
   ///
   /// 清单的预热频道通过 `warmCache` 交给调用方，只能在源历史成功提交后写入缓存：
   /// 同一地址重新导入时缓存键不变，提前写入会让保存失败后的 load 看到候选频道。
-  Future<({Object value, void Function()? warmCache})> _detectSource(Uri uri,
-      {required bool allowSingle}) async {
+  Future<({Object value, void Function()? warmCache})> _detectSource(
+    Uri uri, {
+    required bool allowSingle,
+  }) async {
     final document = await _fetchSourceText(uri);
     final location = uri.toString();
-    final detected =
-        _classifySourceText(document.content, baseUri: document.uri);
+    final detected = _classifySourceText(
+      document.content,
+      baseUri: document.uri,
+    );
     final now = DateTime.now().millisecondsSinceEpoch;
     if (detected.kind == LiveSourceKind.config) {
       final entry = LiveSourceEntry(
@@ -735,19 +1161,27 @@ class LiveRepository {
         lives: List.unmodifiable(detected.lives),
       );
       final warnings = <String>[];
-      final channels = await _resolveConfigured(detected.lives, uri, false, warnings,
-          active: entry);
+      final channels = await _resolveConfigured(
+        detected.lives,
+        uri,
+        false,
+        warnings,
+        active: entry,
+      );
       final count = _playableCount(channels.map((entry) => entry.channel));
       if (count == 0) {
-        throw FormatException(warnings.isEmpty
-            ? '配置里的直播没有可播放的频道'
-            : '配置里的直播都无法加载：${warnings.first}');
+        throw FormatException(
+          warnings.isEmpty ? '配置里的直播没有可播放的频道' : '配置里的直播都无法加载：${warnings.first}',
+        );
       }
       return (value: entry.copyWith(channelCount: count), warmCache: null);
     }
     if (detected.lives.isEmpty) {
       if (allowSingle) {
-        return (value: _manualChannel(_streamName(uri), location), warmCache: null);
+        return (
+          value: _manualChannel(_streamName(uri), location),
+          warmCache: null,
+        );
       }
       throw const FormatException('该地址是单个播放流，不是频道清单');
     }
@@ -764,7 +1198,11 @@ class LiveRepository {
     );
     // 预热缓存：提交成功后 load() 直接用这次的结果，不再重复下载。
     final playlist = _livesOf(entry).single;
-    final key = _configuredOrigin(playlist, jsonEncode([location, uri.toString()]), {}).id;
+    final key = _configuredOrigin(
+      playlist,
+      jsonEncode([location, uri.toString()]),
+      {},
+    ).id;
     final channels = List<Live>.unmodifiable(detected.lives);
     return (
       value: entry,
@@ -803,7 +1241,8 @@ class LiveRepository {
         return (kind: LiveSourceKind.playlist, lives: const <Live>[]);
       }
       throw const FormatException(
-          '无法识别：请填写 txt / m3u 频道清单，或包含 lives 的配置 JSON 地址');
+        '无法识别：请填写 txt / m3u 频道清单，或包含 lives 的配置 JSON 地址',
+      );
     }
   }
 
@@ -823,19 +1262,26 @@ class LiveRepository {
 
   Future<LiveTextDocument> _fetchSourceText(Uri uri) async {
     try {
-      return await loadLiveText(uri,
-          dio: _dio, allowFile: true, maxBytes: 5 * 1024 * 1024);
+      return await loadLiveText(
+        uri,
+        dio: _dio,
+        allowFile: true,
+        maxBytes: 5 * 1024 * 1024,
+      );
     } catch (error) {
       throw FormatException(liveErrorMessage(error));
     }
   }
 
-  Future<LiveSourceEntry> _activateSource(LiveSourceEntry entry,
-      {void Function()? onCommitted}) async {
+  Future<LiveSourceEntry> _activateSource(
+    LiveSourceEntry entry, {
+    void Function()? onCommitted,
+  }) async {
     var activated = entry;
     await _commitSourceHistory((history) {
       final index = history.entries.indexWhere(
-          (item) => item.location == entry.location);
+        (item) => item.location == entry.location,
+      );
       if (index >= 0) {
         activated = entry.copyWith(
           note: history.entries[index].note,
@@ -890,9 +1336,9 @@ class LiveRepository {
   // 备注和分类不参与频道来源比较。
   static bool _sameEntry(LiveSourceEntry? a, LiveSourceEntry? b) =>
       a == null || b == null
-          ? a == b
-          : jsonEncode(a.copyWith(note: '', category: '').toJson()) ==
-              jsonEncode(b.copyWith(note: '', category: '').toJson());
+      ? a == b
+      : jsonEncode(a.copyWith(note: '', category: '').toJson()) ==
+            jsonEncode(b.copyWith(note: '', category: '').toJson());
 
   /// 单个播放地址：追加到「手动添加」，同地址只更新名称。
   Future<LiveSourceApplyResult> _saveManualChannel(Live channel) async {
@@ -935,8 +1381,9 @@ class LiveRepository {
       final index = current.indexWhere((source) => source.id == manualSourceId);
       if (index < 0) return current;
       final source = current[index];
-      final channels =
-          source.channels.where((channel) => channel.url != url).toList();
+      final channels = source.channels
+          .where((channel) => channel.url != url)
+          .toList();
       removed = channels.length != source.channels.length;
       if (!removed) return current;
       final next = List<LiveSource>.of(current);
@@ -980,7 +1427,8 @@ class LiveRepository {
       if (uri != null && name.isNotEmpty) return (name: name, uri: uri);
     }
     throw const FormatException(
-        '地址无效：请填写 http(s) 链接、本地文件路径或 rtmp / rtsp 等播放地址');
+      '地址无效：请填写 http(s) 链接、本地文件路径或 rtmp / rtsp 等播放地址',
+    );
   }
 
   static Uri? _sourceUri(String value) {
@@ -1020,12 +1468,313 @@ class LiveRepository {
   }
 
   static final _hlsTag = RegExp(
-      r'^#EXT-X-(TARGETDURATION|MEDIA-SEQUENCE|STREAM-INF|ENDLIST|BYTERANGE|DISCONTINUITY|KEY|MAP)',
-      multiLine: true,
-      caseSensitive: false);
+    r'^#EXT-X-(TARGETDURATION|MEDIA-SEQUENCE|STREAM-INF|ENDLIST|BYTERANGE|DISCONTINUITY|KEY|MAP)',
+    multiLine: true,
+    caseSensitive: false,
+  );
 
-  Future<LiveSource> importInput(String input,
-      {String? name, String? epg}) async {
+  Future<void> _loadService(
+    LiveSource source,
+    List<String> warnings, {
+    bool refresh = false,
+  }) => _changeService(() async {
+    if (!_serviceWanted(source)) {
+      return;
+    }
+    try {
+      final spec = source.service!;
+      if (refresh && spec.servesOutput && _serviceHost.running(spec.digest)) {
+        await _serviceHost.stop(spec.digest);
+      }
+      final document = await _serviceHost.start(spec);
+      final channels = _parseService(document, spec);
+      if (_serviceWanted(source)) {
+        _serviceChannels[source.id] = channels;
+        _serviceErrors.remove(source.id);
+      } else {
+        await _serviceHost.stop(spec.digest);
+      }
+    } catch (error) {
+      await _serviceHost.stop(source.service!.digest);
+      _serviceChannels.remove(source.id);
+      _serviceErrors[source.id] = liveErrorMessage(error);
+      warnings.add('${source.name}：${liveErrorMessage(error)}');
+    }
+  });
+
+  Future<Live> resolveServiceFavorite(Live favorite) async {
+    await _initialize();
+    final source = _sources
+        .where((s) => s.service != null && s.id == favorite.scriptKey)
+        .firstOrNull;
+    if (source == null ||
+        !isServiceEnabled(source) ||
+        dataRestorePendingRestart) {
+      throw const FormatException('请先在直播脚本服务中启用此收藏的来源');
+    }
+    final warnings = <String>[];
+    await _loadService(source, warnings);
+    final channels = _serviceChannels[source.id] ?? const <Live>[];
+    final exact = channels
+        .where((channel) => channel.matchesKey(favorite.key))
+        .firstOrNull;
+    if (exact != null) return exact;
+    final same = channels
+        .where(
+          (channel) =>
+              liveChannelBookmark(channel) == liveChannelBookmark(favorite),
+        )
+        .toList();
+    if (same.length == 1) return same.single;
+    throw FormatException(warnings.firstOrNull ?? '本机服务已移除此频道，或频道不再唯一');
+  }
+
+  List<Live> _parseService(LiveTextDocument document, LiveServiceSpec spec) {
+    if (_looksLikeHtml(document.content) ||
+        _hlsTag.hasMatch(document.content)) {
+      throw const FormatException('本机订阅未提供 M3U / TXT 频道清单');
+    }
+    final List<Live> channels;
+    try {
+      channels = _parser.parse(
+        document.content,
+        baseUri: spec.servesOutput ? null : document.uri,
+      );
+    } on FormatException {
+      if (!spec.servesOutput) rethrow;
+      throw const FormatException('标准输出必须是含绝对网络媒体地址的 M3U / TXT 频道清单');
+    }
+    final id = spec.sourceId;
+    final accepted = channels
+        .where((channel) {
+          final urls = [
+            channel.url,
+            for (final line in channel.lines) line.url,
+          ];
+          return urls.every((url) => !Uri.parse(url).isScheme('file'));
+        })
+        .map((channel) => channel.copyWith(scriptKey: id));
+    final merged = mergeLiveChannels(
+      accepted.map((channel) => (channel: channel, source: id)),
+    );
+    if (merged.isEmpty) throw const FormatException('本机直播清单必须提供网络媒体地址');
+    return merged;
+  }
+
+  Future<void> _serviceChanges = Future.value();
+
+  Future<T> _changeService<T>(Future<T> Function() action) {
+    final next = _serviceChanges.then((_) => action());
+    _serviceChanges = next.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return next;
+  }
+
+  /// Saves an authorized snapshot without running it until explicitly enabled.
+  Future<LiveSource> deployService(
+    PreparedLiveService prepared, {
+    required String route,
+    String? name,
+    bool serveOutput = false,
+    LiveServiceConfig? config,
+    int? port,
+    bool enabled = false,
+  }) => enableService(
+    prepared,
+    route: route,
+    name: name,
+    serveOutput: serveOutput,
+    config: config,
+    port: port,
+    enabled: enabled,
+  );
+
+  /// Configured imports may be saved disabled without executing user code.
+  /// Legacy callers retain the fixed-version deployment contract.
+  Future<LiveSource> enableService(
+    PreparedLiveService prepared, {
+    required String route,
+    String? name,
+    bool serveOutput = false,
+    LiveServiceConfig? config,
+    int? port,
+    bool enabled = true,
+  }) => _changeService(() async {
+    await _initialize();
+    _requireServiceWritable();
+    final old = _sources
+        .where((s) => s.service?.digest == prepared.digest)
+        .firstOrNull;
+    final spec = await _serviceHost.install(
+      prepared,
+      route,
+      existing: old?.service,
+      serveOutput: serveOutput,
+      config: config,
+      port: port,
+      replace: config != null,
+    );
+    if (_sources.any(
+      (s) => s.id != spec.sourceId && s.service?.port == spec.port,
+    )) {
+      throw const FormatException('端口已由另一已保存服务使用，请更换端口');
+    }
+    _stopRequested.remove(spec.sourceId);
+    final now = _serviceClock();
+    await _serviceHost.recordUpdateCheck(spec, now);
+    _lastServiceChecks[spec.sourceId] = now;
+    return _activateService(
+      prepared,
+      spec,
+      old: old,
+      name: _nonEmpty(name) ?? old?.name ?? prepared.name,
+      enabled: enabled,
+    );
+  });
+
+  Future<LiveSource> _activateService(
+    PreparedLiveService prepared,
+    LiveServiceSpec spec, {
+    required LiveSource? old,
+    required String name,
+    required bool enabled,
+  }) async {
+    final wasEnabled = old != null && isServiceEnabled(old);
+    final oldSpec = old?.service;
+    final replacing = oldSpec != null && oldSpec != spec;
+    final wasRunning = oldSpec != null && _serviceHost.running(oldSpec.digest);
+    var approved = false;
+    if (replacing || !enabled) {
+      _restartTimers.remove(spec.sourceId)?.cancel();
+      if (oldSpec != null) await _serviceHost.stop(oldSpec.digest);
+    }
+    try {
+      if (_stopRequested.contains(spec.sourceId)) {
+        throw const FormatException('服务已停止');
+      }
+      final channels = enabled
+          ? _parseService(await _serviceHost.start(spec, confirmed: true), spec)
+          : <Live>[];
+      _requireServiceWritable();
+      if (_stopRequested.contains(spec.sourceId)) {
+        throw const FormatException('服务已停止');
+      }
+      await _serviceHost.approve(spec, enabled: enabled);
+      approved = true;
+      final source = LiveSource(
+        id: spec.sourceId,
+        name: name,
+        service: spec,
+        channels: const [],
+      );
+      await _commit(
+        (list) => [...list.where((s) => s.id != source.id), source],
+        updateHistory: (history) => _registerServiceEntry(
+          history, source, channels.length, oldSpec?.endpoint.toString()),
+      );
+      if (enabled) {
+        _enabledServices.add(source.id);
+        _serviceChannels[source.id] = channels;
+      } else {
+        _enabledServices.remove(source.id);
+        _serviceChannels.remove(source.id);
+      }
+      _serviceErrors.remove(source.id);
+      _scheduleServiceUpdates();
+      _notifySourceChanged();
+      return source;
+    } catch (_) {
+      if (replacing || !wasRunning) await _serviceHost.stop(spec.digest);
+      if (approved) {
+        if (oldSpec != null) {
+          await _serviceHost.approve(oldSpec, enabled: wasEnabled);
+        } else {
+          await _serviceHost.revoke(spec);
+        }
+      }
+      if (replacing && wasRunning && old != null && _serviceWanted(old)) {
+        try {
+          _serviceChannels[old.id] = _parseService(
+            await _serviceHost.start(oldSpec),
+            oldSpec,
+          );
+        } catch (_) {
+          _serviceErrors[old.id] = '原版本仍已保留，但恢复启动失败';
+        }
+      }
+      rethrow;
+    }
+  }
+
+  void _requireServiceWritable() {
+    if (_disposed) throw StateError('直播源仓库已关闭');
+    if (dataRestorePendingRestart) {
+      throw const DataRestorePendingRestartException();
+    }
+  }
+
+  Future<void> setServiceEnabled(LiveSource source, bool enabled) {
+    if (!enabled) {
+      _stopRequested.add(source.id);
+      _restartTimers.remove(source.id)?.cancel();
+    }
+    return _changeService(() async {
+      _requireServiceWritable();
+      final current = _sources.where((s) => s.id == source.id).firstOrNull;
+      if (current == null ||
+          current.service == null ||
+          (enabled && current != source)) {
+        throw const FormatException('脚本服务已变更，请重新选择');
+      }
+      source = current;
+      final spec = source.service!;
+      final wasEnabled = isServiceEnabled(source);
+      if (enabled && isServiceRunning(source)) return;
+      if (!enabled) {
+        // 停用先落盘；授权写失败时不得暂时停掉旧进程再冷启动。
+        await _serviceHost.approve(spec, enabled: false);
+        _enabledServices.remove(source.id);
+        _serviceChannels.remove(source.id);
+        await _serviceHost.stop(spec.digest);
+        _serviceErrors.remove(source.id);
+        _scheduleServiceUpdates();
+        _notifySourceChanged();
+        return;
+      }
+      if (!await _serviceHost.isApproved(spec, forStart: wasEnabled)) {
+        throw const FormatException('此脚本未在本机授权，请重新导入确认');
+      }
+      _stopRequested.remove(source.id);
+      try {
+        final document = await _serviceHost.start(spec, confirmed: true);
+        final channels = _parseService(document, spec);
+        _requireServiceWritable();
+        if (_stopRequested.contains(source.id)) {
+          throw const FormatException('服务已停止');
+        }
+        if (!wasEnabled) await _serviceHost.approve(spec, enabled: true);
+        _enabledServices.add(source.id);
+        _serviceChannels[source.id] = channels;
+        _serviceErrors.remove(source.id);
+        _scheduleServiceUpdates();
+        _notifySourceChanged();
+      } catch (error) {
+        await _serviceHost.stop(spec.digest);
+        _serviceChannels.remove(source.id);
+        _serviceErrors[source.id] = liveErrorMessage(error);
+        _notifySourceChanged();
+        rethrow;
+      }
+    });
+  }
+
+  Future<LiveSource> importInput(
+    String input, {
+    String? name,
+    String? epg,
+  }) async {
     final value = input.trim();
     if (value.isEmpty) throw const FormatException('请输入直播清单地址或内容');
     final uri = Uri.tryParse(value);
@@ -1033,26 +1782,43 @@ class LiveRepository {
         uri != null &&
         const {'http', 'https'}.contains(uri.scheme) &&
         uri.host.isNotEmpty) {
-      final document =
-          await loadLiveText(uri, dio: _dio, maxBytes: 5 * 1024 * 1024);
-      return _import(document,
-          name: _nonEmpty(name) ?? uri.host,
-          location: uri.toString(),
-          epg: epg);
+      final document = await loadLiveText(
+        uri,
+        dio: _dio,
+        maxBytes: 5 * 1024 * 1024,
+      );
+      return _import(
+        document,
+        name: _nonEmpty(name) ?? uri.host,
+        location: uri.toString(),
+        epg: epg,
+      );
     }
-    return _import(LiveTextDocument(value, Uri()),
-        name: _nonEmpty(name) ?? '自定义直播', epg: epg);
+    return _import(
+      LiveTextDocument(value, Uri()),
+      name: _nonEmpty(name) ?? '自定义直播',
+      epg: epg,
+    );
   }
 
-  Future<LiveSource> importFile(String path,
-      {String? name, String? epg}) async {
+  Future<LiveSource> importFile(
+    String path, {
+    String? name,
+    String? epg,
+  }) async {
     final uri = File(path).absolute.uri;
-    final document = await loadLiveText(uri,
-        dio: _dio, allowFile: true, maxBytes: 5 * 1024 * 1024);
-    return _import(document,
-        name: _nonEmpty(name) ?? p.basename(path),
-        location: uri.toString(),
-        epg: epg);
+    final document = await loadLiveText(
+      uri,
+      dio: _dio,
+      allowFile: true,
+      maxBytes: 5 * 1024 * 1024,
+    );
+    return _import(
+      document,
+      name: _nonEmpty(name) ?? p.basename(path),
+      location: uri.toString(),
+      epg: epg,
+    );
   }
 
   Future<LiveSource> importFetchedHttpPlaylist(
@@ -1069,8 +1835,12 @@ class LiveRepository {
     if (utf8.encode(document.content).length > 5 * 1024 * 1024) {
       throw const FormatException('返回内容过大，请缩小清单范围');
     }
-    return _import(document, name: _nonEmpty(name) ?? source.host,
-        location: source.toString(), epg: epg);
+    return _import(
+      document,
+      name: _nonEmpty(name) ?? source.host,
+      location: source.toString(),
+      epg: epg,
+    );
   }
 
   Future<LiveSource> _import(
@@ -1080,34 +1850,41 @@ class LiveRepository {
     String? epg,
   }) async {
     final selectedEpg = _nonEmpty(epg);
-    final channels = _parser.parse(document.content,
-        baseUri: document.uri.hasScheme ? document.uri : null,
-        epg: selectedEpg);
-    final id = location ??
+    final channels = _parser.parse(
+      document.content,
+      baseUri: document.uri.hasScheme ? document.uri : null,
+      epg: selectedEpg,
+    );
+    final id =
+        location ??
         'inline-${DateTime.now().microsecondsSinceEpoch}-${++_sequence}';
     var imported = LiveSource(
-        id: id,
-        name: name,
-        location: location,
-        epg: selectedEpg,
-        channels: channels);
+      id: id,
+      name: name,
+      location: location,
+      epg: selectedEpg,
+      channels: channels,
+    );
     await _commit((current) {
-      final index = current.indexWhere((source) => location != null
-          ? source.location == location
-          : source.location == null &&
-              source.name == name &&
-              jsonEncode(source.channels.map((e) => e.toJson()).toList()) ==
-                  jsonEncode(channels.map((e) => e.toJson()).toList()));
+      final index = current.indexWhere(
+        (source) => location != null
+            ? source.location == location
+            : source.location == null &&
+                  source.name == name &&
+                  jsonEncode(source.channels.map((e) => e.toJson()).toList()) ==
+                      jsonEncode(channels.map((e) => e.toJson()).toList()),
+      );
       final next = List<LiveSource>.of(current);
       if (index < 0) {
         next.add(imported);
       } else {
         imported = LiveSource(
-            id: current[index].id,
-            name: name,
-            location: location,
-            epg: selectedEpg,
-            channels: channels);
+          id: current[index].id,
+          name: name,
+          location: location,
+          epg: selectedEpg,
+          channels: channels,
+        );
         next[index] = imported;
       }
       return next;
@@ -1117,25 +1894,65 @@ class LiveRepository {
 
   /// 移除自定义源；[expected] 防止确认打开后同地址重导入时误删新快照。
   Future<void> removeSource(String id, {LiveSource? expected}) async {
-    var removed = false;
-    await _commit((current) {
-      if (expected != null && (expected.id != id || !current.contains(expected))) {
-        throw StateError('直播源已变更，请重新选择后再移除');
-      }
-      final next = current.where((source) => source.id != id).toList();
-      removed = next.length != current.length;
-      return removed ? next : current;
-    });
-    if (removed) _notifySourceChanged();
+    await _initialize();
+    if (_sources.any((source) => source.id == id && source.service != null)) {
+      await _changeService(() => _removeSource(id, expected));
+    } else {
+      await _removeSource(id, expected);
+    }
   }
 
-  Future<void> _commit(List<LiveSource> Function(List<LiveSource>) change) {
+  Future<void> _removeSource(String id, LiveSource? expected) async {
+    if (expected != null &&
+        (expected.id != id || !_sources.contains(expected))) {
+      throw StateError('直播源已变更，请重新选择后再移除');
+    }
+    final service = _sources.where((s) => s.id == id).firstOrNull?.service;
+    if (service != null) {
+      _requireServiceWritable();
+      await _serviceHost.revoke(service);
+      _enabledServices.remove(id);
+      _serviceChannels.remove(id);
+      await _serviceHost.stop(service.digest);
+    }
+    var removed = false;
+    try {
+      await _commit((current) {
+        if (expected != null &&
+            (expected.id != id || !current.contains(expected))) {
+          throw StateError('直播源已变更，请重新选择后再移除');
+        }
+        final next = current.where((source) => source.id != id).toList();
+        removed = next.length != current.length;
+        return removed ? next : current;
+      }, updateHistory: service == null ? null : (history) {
+        var next = history;
+        for (final entry in history.entries) {
+          if (entry.serviceId == id || entry.location == service.endpoint.toString()) {
+            next = next.remove(entry.location);
+          }
+        }
+        return next;
+      });
+    } finally {
+      // 撤销已经生效时，即使元数据删除失败也要更新目录和管理界面。
+      if (removed || service != null) _notifySourceChanged();
+    }
+  }
+
+  Future<void> _commit(List<LiveSource> Function(List<LiveSource>) change, {
+    LiveSourceHistory Function(LiveSourceHistory)? updateHistory,
+  }) {
     final future = _writeQueue.catchError((_) {}).then((_) async {
       if (_disposed) throw StateError('直播源仓库已关闭');
       await _initialize();
       final changed = change(_sources);
       if (identical(changed, _sources)) return;
       final next = List<LiveSource>.unmodifiable(changed);
+      if (updateHistory != null && _sourceHistoryWarning != null) {
+        throw StateError('直播源目录读取失败，请修复文件后重启再部署');
+      }
+      final nextHistory = updateHistory?.call(_sourceHistory);
       if (dataRestorePendingRestart) {
         // 恢复后禁止落盘，避免旧内存快照覆盖刚恢复的 live_sources.json。
         // 用户主动导入 / 删除：抛出让对话框提示「本次修改未保存」，内存保持不变。
@@ -1144,17 +1961,39 @@ class LiveRepository {
       final directory = await _storage.getStorageDirectory();
       final file = File(p.join(directory.path, 'live_sources.json'));
       final temp = File('${file.path}.tmp-${++_sequence}');
+      final historyFile = File(p.join(directory.path, sourceHistoryFileName));
+      final historyTemp = nextHistory == null ? null : File('${historyFile.path}.tmp-${++_sequence}');
+      final previousBytes = historyTemp != null && await file.exists() ? await file.readAsBytes() : null;
+      var sourceWritten = false;
       try {
-        await temp.writeAsString(
-            jsonEncode(next.map((source) => source.toJson()).toList()),
-            flush: true);
-        // rename 替换成功后再发布内存快照；不提前删除旧文件。
+        await temp.writeAsString(jsonEncode(next.map((source) => source.toJson()).toList()), flush: true);
+        if (historyTemp != null) await historyTemp.writeAsString(jsonEncode(nextHistory!.toJson()), flush: true);
         await temp.rename(file.path);
+        sourceWritten = true;
+        if (historyTemp != null) await historyTemp.rename(historyFile.path);
+      } catch (_) {
+        // A failed companion record must not leave a deployment reported as saved.
+        if (sourceWritten && historyTemp != null) {
+          if (previousBytes == null) {
+            await file.delete();
+          } else {
+            await temp.writeAsBytes(previousBytes, flush: true);
+            await temp.rename(file.path);
+          }
+        }
+        rethrow;
       } finally {
         if (await temp.exists()) await temp.delete();
+        if (historyTemp != null && await historyTemp.exists()) await historyTemp.delete();
       }
       _sources = next;
       _storageWarning = null;
+      if (nextHistory != null) {
+        final changed = !_sameEntry(_sourceHistory.activeEntry, nextHistory.activeEntry);
+        _sourceHistory = nextHistory;
+        if (changed) _activeSourceRevision++;
+        if (!_disposed) _sourceHistoryChanges.add(null);
+      }
     });
     _writeQueue = future;
     return future;
@@ -1163,8 +2002,41 @@ class LiveRepository {
   /// 等待当前直播源写入落定（SET-10 备份一致性）。
   Future<void> flushPendingWrites() => _writeQueue.catchError((_) {});
 
-  void dispose() {
+  Future<void>? _shutdown;
+  bool _resourcesDisposed = false;
+
+  /// Prevent new starts before waiting for pending service work and child exits.
+  Future<void> shutdown() => _shutdown ??= _shutdownServices();
+
+  Future<void> _shutdownServices() async {
     _disposed = true;
+    _serviceTimer?.cancel();
+    for (final timer in _restartTimers.values) {
+      timer.cancel();
+    }
+    try {
+      await _serviceChanges;
+      await Future.wait([
+        for (final source in _sources)
+          if (source.service case final spec?) _serviceHost.stop(spec.digest),
+      ]);
+      await flushPendingWrites();
+    } finally {
+      dispose();
+    }
+  }
+
+  void dispose() {
+    if (_resourcesDisposed) return;
+    _resourcesDisposed = true;
+    _disposed = true;
+    _serviceTimer?.cancel();
+    for (final timer in _restartTimers.values) {
+      timer.cancel();
+    }
+    _restartTimers.clear();
+    unawaited(_serviceExitSubscription.cancel());
+    _serviceHost.dispose();
     unawaited(_sourceChanges.close());
     unawaited(_sourceHistoryChanges.close());
     if (_ownsDio) _dio.close(force: true);

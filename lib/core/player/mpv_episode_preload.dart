@@ -49,6 +49,7 @@ class MpvEpisodePreload {
         'demuxer-max-bytes': '$_bytes',
         'demuxer-max-back-bytes': '0',
         'network-timeout': '10',
+        'stream-lavf-o': mpvVodManifestStreamOptions(spec.url),
       };
       for (final entry in properties.entries) {
         if (!active()) return;
@@ -92,9 +93,14 @@ class MpvEpisodePreload {
   }
 
   bool _matches(MediaPlaySpec source, MediaPlaySpec target, PlayerSettings settings) =>
-      ready && identical(_from, source) && _settings == settings &&
-      !target.isLive && target.url == spec.url &&
-      target.startPosition == spec.startPosition && mapEquals(target.headers, spec.headers);
+      ready &&
+      identical(_from, source) &&
+      _settings == settings &&
+      !target.isLive &&
+      target.url == spec.url &&
+      target.startPosition == spec.startPosition &&
+      target.subtitleGroupKey == spec.subtitleGroupKey &&
+      mapEquals(target.headers, spec.headers);
 
   Future<void> _close() {
     if (_taken) return Future<void>.value();
@@ -127,25 +133,40 @@ Future<void> _disposeInactivePlayer(Player player) async {
 Media _mpvMedia(MediaPlaySpec spec, {
   required bool browserHeaders,
   Duration? resumePosition,
-}) => Media(
-  spec.url,
-  httpHeaders: withBrowserHeaderFallbacks(
-    spec.headers, spec.url, enabled: browserHeaders,
-  ),
-  start: spec.isLive ? null : (resumePosition ?? spec.startPosition),
-);
+}) {
+  final start = resumePosition ?? spec.startPosition;
+  return Media(
+    spec.url,
+    httpHeaders: withBrowserHeaderFallbacks(
+      spec.headers, spec.url, enabled: browserHeaders,
+    ),
+    // media_kit serializes start in milliseconds; an explicit zero still seeks.
+    start: spec.isLive || start?.inMilliseconds == 0 ? null : start,
+  );
+}
 
-Future<void> _setMpvMediaProxy(NativePlayer player, String url) async {
+Future<bool> _setMpvMediaProxy(
+  NativePlayer player,
+  String url, {
+  bool forceDirect = false,
+  String? Function() systemProxy = DanmakuApi.systemProxy,
+}) async {
+  if (forceDirect) {
+    await player.setProperty('http-proxy', '');
+    return false;
+  }
   final host = Uri.tryParse(url)?.host ?? '';
   final loopback = host.isEmpty || host == 'localhost' || host == '::1' ||
       host.startsWith('127.');
-  final proxy = loopback ? '' : DanmakuApi.systemProxy();
-  if (proxy == null || (!loopback && proxy.isEmpty)) return;
+  final proxy = loopback ? '' : systemProxy();
+  if (proxy == null || (!loopback && proxy.isEmpty)) return false;
   final value = proxy.isEmpty || proxy.contains('://') ? proxy : 'http://$proxy';
   try {
     await player.setProperty('http-proxy', value);
+    return !loopback && proxy.isNotEmpty;
   } catch (_) {
     // Optional on some builds; keep the same fallback as a normal open.
+    return false;
   }
 }
 
@@ -167,6 +188,9 @@ extension _MpvEpisodePreloadHandoff on MpvPlayerEngine {
     }
     _subscriptions.clear();
     final subtitle = _localSubtitles.pending;
+    // A warm handoff is a new media open too. Invalidate subtitle dialogs and
+    // native reads that still carry the previous player's open identifier.
+    _openEpoch++;
     _player = warm._player;
     _videoController = warm._video;
     _bindNativeStreams();
@@ -185,7 +209,7 @@ extension _MpvEpisodePreloadHandoff on MpvPlayerEngine {
 
     await settingsApplication.replaceTarget(MpvSettingsTarget(_player));
     if (!_isCurrentSession(epoch)) return;
-    await _applySessionStreamProperties(false, epoch);
+    await _applySessionStreamProperties(spec, epoch);
     if (!_isCurrentSession(epoch)) return;
     final native = _player.platform;
     if (native is NativePlayer) {
@@ -209,6 +233,8 @@ extension _MpvEpisodePreloadHandoff on MpvPlayerEngine {
     _dimensions = VideoDimensions(width: state.width ?? 0, height: state.height ?? 0);
     _dimensionsController.add(_dimensions);
     _publishNativeTracks(state.tracks);
+    await _refreshSubtitleTracks();
+    if (!_isCurrentSession(epoch)) return;
     _recentLogs.add('[preload] 已接管下一集的首帧与缓冲');
     if (!_pauseIntent) await _player.play();
   }

@@ -4,6 +4,35 @@
 /// 便于单元测试锁定取值。
 library;
 
+/// HLS manifests are read sequentially; the demuxer still ranges media segments.
+String mpvVodManifestStreamOptions(String? url) {
+  final uri = url == null ? null : Uri.tryParse(url.trim());
+  if (uri == null ||
+      uri.host.isEmpty ||
+      !(uri.isScheme('http') || uri.isScheme('https')) ||
+      !uri.path.toLowerCase().endsWith('.m3u8')) {
+    return '';
+  }
+  return 'seekable=0';
+}
+
+/// Only an implicit Windows system proxy may be bypassed for one TLS retry.
+/// Explicit app routing remains authoritative; HTTP errors are never retried.
+bool shouldRetryDirectAfterSystemProxyTlsFailure({
+  required String error,
+  required bool isHttps,
+  required bool hasSystemProxy,
+  required bool explicitProxy,
+}) {
+  if (!isHttps || !hasSystemProxy || explicitProxy) return false;
+  return RegExp(
+    r'(?:ssl connect error|tls(?: handshake)? (?:error|failure|failed)|'
+    r'handshake (?:error|failure|failed|terminated)|'
+    r'mbedtls_ssl_handshake returned -)',
+    caseSensitive: false,
+  ).hasMatch(error);
+}
+
 /// 每次打开媒体前按会话类型写入的 mpv 属性。
 ///
 /// - `cache-on-disk`：media_kit 默认 `yes`，会把解复用缓存落到临时文件；直播是实时流，
@@ -12,11 +41,14 @@ library;
 ///   抖动时会出现「播 1 秒卡一下」的连续微卡；直播攒 3s 再恢复，卡顿次数显著减少。
 /// - `network-timeout`：直播 15s 无数据即报错，交给断流重连；点播保持 60s（④ 诊断约定）。
 /// - `stream-lavf-o`：让 ffmpeg http 层对直播流断开自动重连（HLS 分片重试由 media_kit
-///   的 `seg_max_retry=5` 负责）。点播写空串恢复默认。
+///   的 `seg_max_retry=5` 负责）。仅点播 HTTP(S) m3u8 清单关闭自动 Range，其他点播恢复默认。
 /// - `demuxer-max-bytes`：预读上限。全局是 16 MB（⑥ 内存批）；`cache-secs`（默认 30s）的预读
 ///   会先撞上这个字节上限 —— 4K 网盘片约 2 MB/s，16 MB 只够预读 8 秒，CDN 一抖就「播到哪
 ///   加载到哪」（§57 用户反馈）。点播放到 64 MiB 让 30 秒预读真正生效；直播是实时流，保持 16 MB。
-Map<String, String> sessionStreamProperties({required bool isLive}) => isLive
+Map<String, String> sessionStreamProperties({
+  required bool isLive,
+  String? url,
+}) => isLive
     ? const {
         'cache-on-disk': 'no',
         'cache-pause-wait': '3',
@@ -25,11 +57,11 @@ Map<String, String> sessionStreamProperties({required bool isLive}) => isLive
             'reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5',
         'demuxer-max-bytes': '16777216', // 16 MiB
       }
-    : const {
+    : {
         'cache-on-disk': 'yes',
         'cache-pause-wait': '1',
         'network-timeout': '60',
-        'stream-lavf-o': '',
+        'stream-lavf-o': mpvVodManifestStreamOptions(url),
         'demuxer-max-bytes': '67108864', // 64 MiB
       };
 

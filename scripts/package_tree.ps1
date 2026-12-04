@@ -18,6 +18,12 @@ function Get-MdkEntries {
     'mdk/mdk.dll', 'mdk/ffmpeg-9.dll', 'mdk/Xiugou-MDK-SDK-notice.txt'
 }
 
+function Get-UdfEntries {
+    foreach ($file in @('xiugou-udf.exe', 'COPYING', 'libudfread_1.2.0.orig.tar.xz', 'udf_main.c', 'udf_msvc.h', 'build.ps1')) {
+        'companion/dist/udf/' + $file
+    }
+}
+
 function Test-PackageRequiresMdk($Selection, [switch]$IncludeMdk) {
     # A non-MDK CMake install can leave an empty mdk/ directory behind.
     return $IncludeMdk -or [bool]($Selection.Files -like 'mdk/*')
@@ -64,13 +70,14 @@ function Get-PackagePathDisposition([string]$RelativePath, [bool]$IsDirectory) {
     if ($RelativePath -match '(^|/)(\.env(\.[^/]*)?|\.git|\.ssh|\.aws|id_rsa|id_ed25519)(/|$)') { return 'Unknown' }
     $license = '(LICENSES?|LICENCE|COPYING|COPYRIGHT|NOTICE|THIRD[_-]PARTY[_-]NOTICES)([._-][^/]+)?'
     if ($IsDirectory) {
-        if ($RelativePath -eq 'mdk') { return 'Include' }
+        if ($RelativePath -in @('mdk', 'companion/dist/udf')) { return 'Include' }
         if ($RelativePath -match '^(data|data/flutter_assets(/.*)?|companion|companion/dist|runtime|runtime/jre)$') { return 'Include' }
         if ($RelativePath -match '^companion/dist/(lib-unidbg|noderuntime|phpruntime|pyshell|pyruntime)(/.*)?$') { return 'Include' }
         if ($RelativePath -match '^runtime/jre/(bin|conf|legal|lib)(/.*)?$') { return 'Include' }
         if ($RelativePath -match '^(licenses|legal)(/.*)?$') { return 'Include' }
     } else {
         if ($RelativePath -like 'mdk/*' -and $RelativePath -in (Get-MdkEntries)) { return 'Include' }
+        if ($RelativePath -like 'companion/dist/udf/*' -and $RelativePath -in (Get-UdfEntries)) { return 'Include' }
         if ($RelativePath -match '^(xiugou_tv\.exe|[^/]+\.dll|native_assets\.json)$' -or $RelativePath -match "^$license$") { return 'Include' }
         if ($RelativePath -match '^data/(app\.so|icudtl\.dat|flutter_assets/.+)$') { return 'Include' }
         if ($RelativePath -match '^companion/dist/[^/]+\.jar$' -or $RelativePath -match "^companion/dist/$license$") { return 'Include' }
@@ -122,7 +129,9 @@ function Assert-PackageRuntimeFiles($Selection, [Alias('LocalMdkPreview')][switc
     $present = @{}
     foreach ($rel in $Selection.Files) { $present[$rel] = $true }
     $requireMdk = Test-PackageRequiresMdk $Selection -IncludeMdk:$IncludeMdk
-    foreach ($rel in (Get-PackageRequiredEntries -IncludeMdk:$requireMdk)) {
+    $required = @(Get-PackageRequiredEntries -IncludeMdk:$requireMdk)
+    if ($Selection.Files -like 'companion/dist/udf/*') { $required += @(Get-UdfEntries) }
+    foreach ($rel in $required) {
         if (-not $present.ContainsKey($rel)) { throw "Required package runtime missing: $rel" }
         if ((Get-Item -LiteralPath (Join-Path $Selection.Root $rel)).Length -eq 0) { throw "Required package runtime empty: $rel" }
     }

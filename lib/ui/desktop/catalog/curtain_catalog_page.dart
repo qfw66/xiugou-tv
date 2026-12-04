@@ -1,19 +1,27 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../../../core/api/models/vod_models.dart';
+import '../../theme/app_appearance.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
 import '../components/curtain_components.dart';
+import '../widgets/app_motion.dart';
 import '../widgets/desktop_config_loading.dart';
 import '../widgets/horizontal_scroll_area.dart';
 import '../widgets/focus_ring.dart';
 import 'category_filter_bar.dart';
+import 'classic_catalog_grid.dart';
+import 'classic_filter_pill.dart';
 import 'curtain_catalog_header.dart';
 import 'search_site_bar.dart';
 import 'search_site_groups.dart';
 import 'vod_grid_skeleton.dart';
 import 'vod_grid_view.dart';
 import 'vod_list_view.dart';
+
+part 'classic_catalog_page.dart';
 
 class CurtainBrowsePage extends StatelessWidget {
   const CurtainBrowsePage({
@@ -32,6 +40,7 @@ class CurtainBrowsePage extends StatelessWidget {
     required this.ratingPick,
     required this.onRefresh,
     this.onSource,
+    this.onBackToRecommendations,
   });
 
   final String? sourceName, categoryId;
@@ -43,90 +52,93 @@ class CurtainBrowsePage extends StatelessWidget {
   final bool filtersExpanded;
   final VoidCallback onToggleFilters, onRefresh;
   final ValueChanged<BuildContext>? onSource;
+  final VoidCallback? onBackToRecommendations;
   final ValueChanged<Map<String, String>> onFilters;
   final CurtainCatalogResults results;
   final Widget ratingPick;
 
   @override
-  Widget build(BuildContext context) => results.buildPage(
-    context,
-    showBackToTop: true,
-    header: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        CurtainCatalogHeader(
-          sourceName: sourceName,
-          onSource: onSource,
-          list: results.list,
-          onListChanged: results.onListChanged,
-          ratingPick: ratingPick,
-          onRefresh: results.loading ? null : onRefresh,
-        ),
-        if (categories.isNotEmpty || filters.isNotEmpty)
-          Column(
-            key: const ValueKey('category-filter-section'),
+  Widget build(BuildContext context) => AppAppearance.of(context).isClassic
+      ? _buildClassicBrowse(context, this)
+      : results.buildPage(
+          context,
+          showBackToTop: true,
+          header: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  border: Border(
-                    bottom: BorderSide(color: context.palette.line),
-                  ),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.only(bottom: 1),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: SizedBox(
-                          height: 40,
-                          child: HorizontalScrollArea(
-                            controller: categoryScroll,
-                            child: ListView.separated(
-                              key: const ValueKey('category-bar'),
-                              controller: categoryScroll,
-                              scrollDirection: Axis.horizontal,
-                              itemCount: categories.length,
-                              separatorBuilder: (_, _) =>
-                                  const SizedBox(width: 28),
-                              itemBuilder: (context, index) {
-                                final category = categories[index];
-                                return CurtainTab(
-                                  label: category.name,
-                                  selected: category.id == categoryId,
-                                  onPressed: () => onCategory(category),
-                                );
-                              },
-                            ),
-                          ),
+              CurtainCatalogHeader(
+                sourceName: sourceName,
+                onSource: onSource,
+                list: results.list,
+                onListChanged: results.onListChanged,
+                ratingPick: ratingPick,
+                onRefresh: results.loading ? null : onRefresh,
+              ),
+              if (categories.isNotEmpty || filters.isNotEmpty)
+                Column(
+                  key: const ValueKey('category-filter-section'),
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        border: Border(
+                          bottom: BorderSide(color: context.palette.line),
                         ),
                       ),
-                      if (filters.isNotEmpty && !filtersExpanded) ...[
-                        const SizedBox(width: AppSpacing.sm),
-                        CategoryFilterToggle(
-                          filters: filters,
-                          selection: selection,
-                          expanded: false,
-                          onToggle: onToggleFilters,
+                      child: Padding(
+                        padding: const EdgeInsets.only(bottom: 1),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: SizedBox(
+                                height: 40,
+                                child: HorizontalScrollArea(
+                                  controller: categoryScroll,
+                                  child: ListView.separated(
+                                    key: const ValueKey('category-bar'),
+                                    controller: categoryScroll,
+                                    scrollDirection: Axis.horizontal,
+                                    itemCount: categories.length,
+                                    separatorBuilder: (_, _) =>
+                                        const SizedBox(width: 28),
+                                    itemBuilder: (context, index) {
+                                      final category = categories[index];
+                                      return CurtainTab(
+                                        label: category.name,
+                                        selected: category.id == categoryId,
+                                        onPressed: () => onCategory(category),
+                                      );
+                                    },
+                                  ),
+                                ),
+                              ),
+                            ),
+                            if (filters.isNotEmpty && !filtersExpanded) ...[
+                              const SizedBox(width: AppSpacing.sm),
+                              CategoryFilterToggle(
+                                filters: filters,
+                                selection: selection,
+                                expanded: false,
+                                onToggle: onToggleFilters,
+                              ),
+                            ],
+                          ],
                         ),
-                      ],
-                    ],
-                  ),
+                      ),
+                    ),
+                    if (filtersExpanded && filters.isNotEmpty)
+                      CategoryFilterBar(
+                        filters: filters,
+                        selection: selection,
+                        onChanged: onFilters,
+                        onCollapse: onToggleFilters,
+                      ),
+                    const SizedBox(height: 20),
+                  ],
                 ),
-              ),
-              if (filtersExpanded && filters.isNotEmpty)
-                CategoryFilterBar(
-                  filters: filters,
-                  selection: selection,
-                  onChanged: onFilters,
-                  onCollapse: onToggleFilters,
-                ),
-              const SizedBox(height: 20),
             ],
           ),
-      ],
-    ),
-  );
+        );
 }
 
 class CurtainSearchPage extends StatelessWidget {
@@ -159,6 +171,9 @@ class CurtainSearchPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (AppAppearance.of(context).isClassic) {
+      return _buildClassicSearch(context, this);
+    }
     final onStop = this.onStop;
     final notice = this.notice;
     return results.buildPage(
@@ -243,6 +258,7 @@ class CurtainCatalogResults {
     required this.emptyAction,
     required this.onEmptyAction,
     required this.onRetry,
+    this.onItemSearch,
     this.list = false,
     this.search = false,
     this.loadingMore = false,
@@ -256,6 +272,7 @@ class CurtainCatalogResults {
 
   final List<VodItem> items;
   final ValueChanged<VodItem> onItem;
+  final ValueChanged<VodItem>? onItemSearch;
   final bool loading, list, search, loadingMore;
   final bool switchingSite;
   final IconData emptyIcon;
@@ -321,6 +338,7 @@ class CurtainCatalogResults {
               VodListView(
                 items: items,
                 onItemTap: onItem,
+                onItemSearch: onItemSearch,
                 asSliver: true,
                 gutter: inset,
               )
@@ -328,6 +346,7 @@ class CurtainCatalogResults {
               VodGridView(
                 items: items,
                 onItemTap: onItem,
+                onItemSearch: onItemSearch,
                 asSliver: true,
                 searchResults: search,
                 horizontalRows: list || search,

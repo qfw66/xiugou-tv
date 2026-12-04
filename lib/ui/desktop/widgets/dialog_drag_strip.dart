@@ -109,7 +109,7 @@ class DialogDragStrip extends StatelessWidget {
                 top: 0,
                 left: 0,
                 right: 0,
-                height: kDesktopTitleBarHeight,
+                height: desktopTitleBarHeightOf(context),
                 child: _handle(key: const ValueKey('dialog-drag-strip')),
               ),
             ],

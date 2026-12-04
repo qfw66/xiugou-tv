@@ -241,27 +241,70 @@ class CompanionSpiderApi {
 
   /// 获取视频详情
   Future<VodDetail?> fetchDetail(Site site, {required String vodId}) async {
-    final rawJson = await _callSpiderWithRetry(
+    final rawDetail = (await _callSpiderWithRetry(
       site: site,
       method: 'detailContent',
       params: {'id': vodId},
-    );
-    if (rawJson.trim().isEmpty) return null;
-    try {
-      final decoded = jsonDecode(rawJson);
-      if (decoded is Map && decoded['list'] is List) {
-        for (final entry in decoded['list']) {
-          if (entry is Map<String, dynamic>) {
-            return VodDetail.fromJson({
-              ...entry,
-              'site_key': site.key,
-              'site_name': site.name,
-            });
-          }
+    )).trimLeft();
+    if (rawDetail.isEmpty) return null;
+    Object? decoded = rawDetail;
+    // Wogg 有原始 HTML、JSON 字符串和 data 包装三种响应；只拆声明的容器。
+    // 不将 HTML 简介片段、任意脚本或响应字段递归当作详情。
+    for (var depth = 0; depth < (site.api == 'csp_Wogg' ? 6 : 1); depth++) {
+      if (decoded is String) {
+        final text = decoded.trim();
+        if (site.api == 'csp_Wogg' && text.startsWith('<')) {
+          throw SpiderDetailHtml(text);
         }
+        try {
+          decoded = jsonDecode(text);
+        } on FormatException {
+          throw const FormatException('站源详情响应格式无效');
+        }
+      } else if (site.api == 'csp_Wogg' && decoded is Map &&
+          !decoded.containsKey('list') &&
+          (decoded.containsKey('data') || decoded.containsKey('html'))) {
+        final code = decoded['code'];
+        if (code != null && code.toString() != '0' && code.toString() != '200') {
+          throw const FormatException('站源详情响应格式无效');
+        }
+        decoded = decoded['data'] ?? decoded['html'];
+      } else {
+        break;
       }
-    } on FormatException {
-      throw const FormatException('站源详情响应格式无效');
+    }
+    if (decoded is Map && decoded['list'] is List) {
+      for (final entry in decoded['list']) {
+        if (entry is! Map<String, dynamic>) continue;
+        final id = entry['vod_id'];
+        final htmlId = site.api == 'csp_Wogg' && id is String &&
+            id.trimLeft().startsWith('<');
+        final body = entry['vod_content'];
+        final embeddedHtml = htmlId
+            ? id
+            : site.api == 'csp_Wogg' && body is String &&
+                    RegExp(r'^\s*(?:<!doctype\s+html|<html\b)', caseSensitive: false)
+                        .hasMatch(body)
+                ? body
+                : null;
+        final detail = VodDetail.fromJson({
+          ...entry,
+          if (htmlId) 'vod_id': vodId,
+          'site_key': site.key,
+          'site_name': site.name,
+        });
+        if (embeddedHtml != null && detail.sources.isEmpty) {
+          if (!htmlId && id != null && id != vodId) {
+            throw const FormatException('站源详情响应格式无效');
+          }
+          throw SpiderDetailHtml(embeddedHtml,
+              item: htmlId ? detail.item : VodItem.fromJson({
+                ...entry, 'vod_content': '',
+                'site_key': site.key, 'site_name': site.name,
+              }));
+        }
+        return detail;
+      }
     }
     return null;
   }
@@ -961,6 +1004,14 @@ class SpiderPlayResult {
             ]),
     );
   }
+}
+
+/// 详情正文需由持有原卡片的调用方核对；异常文本不回显响应内容。
+class SpiderDetailHtml extends FormatException {
+  const SpiderDetailHtml(this.document, {this.item}) : super('站源详情响应格式无效');
+
+  final String document;
+  final VodItem? item;
 }
 
 /// 伴随服务给出的明确失败原因（SpiderServer 的 code/stage/detail 契约）。

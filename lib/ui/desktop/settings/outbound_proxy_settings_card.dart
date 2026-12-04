@@ -103,31 +103,36 @@ class _OutboundProxySettingsCardState extends State<OutboundProxySettingsCard> {
   );
 
   Widget _manualAddress(NetworkPreferences current) {
-    final field = KeyedSubtree(
-      key: const ValueKey('setting-outbound-proxy-address'),
-      child: TextFormField(
-        key: ValueKey(current.customProxyAddress),
-        initialValue: current.customProxyAddress,
-        focusNode: _addressFocus,
-        enabled: !_saving,
-        autocorrect: false,
-        enableSuggestions: false,
-        validator: (value) =>
-            NetworkPreferences.validateCustomProxyAddress(value ?? ''),
-        onSaved: (value) =>
-            unawaited(_save(OutboundProxyMode.manual, address: value!.trim())),
-        onFieldSubmitted: (_) => _applyManual(),
-        decoration: InputDecoration(
-          labelText: '代理地址（主机:端口）',
-          hintText: '127.0.0.1:8080',
-          prefixIcon: const Icon(Icons.dns_outlined, size: 16),
-          prefixIconConstraints: const BoxConstraints(minWidth: 36),
-          helperText: _manualDraft
-              ? '未应用'
-              : current.manualProxyEndpoint == null
-              ? '自定义代理地址无效'
-              : null,
-          errorMaxLines: 3,
+    const addressLabel = '代理地址（主机:端口）';
+    final field = SettingsSearchTarget(
+      title: addressLabel,
+      child: KeyedSubtree(
+        key: const ValueKey('setting-outbound-proxy-address'),
+        child: TextFormField(
+          key: ValueKey(current.customProxyAddress),
+          initialValue: current.customProxyAddress,
+          focusNode: _addressFocus,
+          enabled: !_saving,
+          autocorrect: false,
+          enableSuggestions: false,
+          validator: (value) =>
+              NetworkPreferences.validateCustomProxyAddress(value ?? ''),
+          onSaved: (value) => unawaited(
+            _save(OutboundProxyMode.manual, address: value!.trim()),
+          ),
+          onFieldSubmitted: (_) => _applyManual(),
+          decoration: InputDecoration(
+            labelText: addressLabel,
+            hintText: '127.0.0.1:8080',
+            prefixIcon: const Icon(Icons.dns_outlined, size: 16),
+            prefixIconConstraints: const BoxConstraints(minWidth: 36),
+            helperText: _manualDraft
+                ? '未应用'
+                : current.manualProxyEndpoint == null
+                ? '自定义代理地址无效'
+                : null,
+            errorMaxLines: 3,
+          ),
         ),
       ),
     );

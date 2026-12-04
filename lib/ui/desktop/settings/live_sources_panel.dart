@@ -130,10 +130,30 @@ class _LiveSourcesPanelState extends State<LiveSourcesPanel> {
     }
   }
 
+  Future<void> _manageServices([String? location]) async {
+    final source = await showLiveServiceDialog(
+      context: context,
+      repository: _repo,
+      initialPath: location,
+    );
+    if (!mounted || source == null) return;
+    _toast(
+      _repo.isServiceEnabled(source)
+          ? '已启用直播服务：${source.name}'
+          : '已保存直播服务：${source.name}（已停用，启用后才运行和加载频道）',
+      type: AppMessageType.success,
+    );
+  }
+
   Future<void> _apply() => _run('apply', () async {
     setState(() => _inputError = null);
     final repository = _repo;
     try {
+      final input = _input.text.trim();
+      if (LocalLiveServices.isSupported && PreparedLiveService.isScriptLocation(input)) {
+        await _manageServices(input);
+        return;
+      }
       final result = await repository.applySourceInput(_input.text);
       if (!mounted || !identical(repository, _repo)) return;
       _input.clear();
@@ -163,7 +183,20 @@ class _LiveSourcesPanelState extends State<LiveSourcesPanel> {
   Future<String?> _defaultPickImportPath() async {
     final file = await openFile(
       acceptedTypeGroups: const [
-        XTypeGroup(label: '直播频道清单', extensions: ['txt', 'm3u', 'm3u8', 'json']),
+        XTypeGroup(
+          label: '直播清单或脚本',
+          extensions: [
+            'txt',
+            'm3u',
+            'm3u8',
+            'json',
+            'js',
+            'mjs',
+            'cjs',
+            'py',
+            'php',
+          ],
+        ),
       ],
     );
     return file?.path;
@@ -175,6 +208,10 @@ class _LiveSourcesPanelState extends State<LiveSourcesPanel> {
       final path = await (widget.pickImportPath ?? _defaultPickImportPath)();
       if (path == null || !mounted || !identical(repository, _repo)) return;
       setState(() => _inputError = null);
+      if (LocalLiveServices.isSupported && PreparedLiveService.isLocalScriptPath(path)) {
+        await _manageServices(path);
+        return;
+      }
       final source = await repository.useSourceEntry(
         File(path).absolute.uri.toString(),
       );
@@ -356,6 +393,11 @@ class _LiveSourcesPanelState extends State<LiveSourcesPanel> {
                         isCurrent: entry.location == history.active,
                         busy: _busyKey == entry.location,
                         disabled: _busyKey != null,
+                        serviceEnabled: entry.serviceId == null ? null :
+                            switch (_repo.serviceForEntry(entry)) {
+                              final service? => _repo.isServiceEnabled(service),
+                              _ => false,
+                            },
                         onUse: () => unawaited(_use(entry)),
                         onNote: () => unawaited(_editNote(entry)),
                         onRemove: () => unawaited(_remove(entry)),
@@ -399,10 +441,40 @@ class _LiveSourcesPanelState extends State<LiveSourcesPanel> {
           ],
         ),
         const SizedBox(height: 24),
+        if (LocalLiveServices.isSupported) ...[
+          _SourceGroup(
+            title: '直播脚本服务',
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: SettingsSearchTarget(
+                  title: '管理 JS / Python / PHP 本地服务',
+                  description:
+                      '直播脚本 远程 本地 直接填写 部署 启用 停用 端口 自动更新 局域网共享 UA 代理 启动参数 环境变量',
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: CurtainButton(
+                      key: const ValueKey('live-service-manage'),
+                      label: '管理 JS / Python / PHP 本地服务',
+                      icon: Icons.code_rounded,
+                      variant: CurtainButtonVariant.secondary,
+                      onPressed: _busyKey == null
+                          ? () => _run('services', () => _manageServices())
+                          : null,
+                    ),
+                  ),
+                ),
+              ),
+              const _SourceGroupNote('部署后，本地订阅链接自动加入上方直播源历史，默认停用；点击“启用并使用”即可启动服务并应用订阅。'),
+            ],
+          ),
+          const SizedBox(height: 24),
+        ],
         _buildInput(context),
         const SizedBox(height: 24),
         _SourceGroup(
-          title: '手动添加的频道（${manualChannels.length}）',
+          title: '$_manualChannelsTitle（${manualChannels.length}）',
+          searchTitle: _manualChannelsTitle,
           children: [
             if (manualChannels.isEmpty)
               Padding(
@@ -432,6 +504,8 @@ class _LiveSourcesPanelState extends State<LiveSourcesPanel> {
     );
   }
 
+  static const _manualChannelsTitle = '手动添加的频道';
+
   Widget _buildInput(BuildContext context) {
     final p = context.palette;
     final error = _inputError;
@@ -439,33 +513,42 @@ class _LiveSourcesPanelState extends State<LiveSourcesPanel> {
       borderRadius: BorderRadius.circular(AppRadii.sm),
       borderSide: BorderSide(color: color),
     );
-    final field = Semantics(
-      label: '直播源地址',
-      child: TextField(
-        key: const ValueKey('live-source-input'),
-        controller: _input,
-        readOnly: _busyKey != null,
-        style: TextStyle(fontSize: AppType.label, color: p.t1),
-        textInputAction: TextInputAction.done,
-        decoration: InputDecoration(
-          isDense: true,
-          hintText: '频道清单地址、本地路径或播放地址',
-          hintStyle: TextStyle(fontSize: AppType.label, color: p.t3),
-          prefixIcon: Icon(Icons.link_rounded, size: 16, color: p.t3),
-          prefixIconConstraints: const BoxConstraints(
-            minWidth: 36,
-            minHeight: 34,
+    const addressLabel = '直播源地址';
+    const addressHint = '频道清单地址、本地路径或播放地址';
+    const sourceDescription =
+        '填写 txt / m3u / m3u8 频道清单地址，或完整配置 JSON 地址（只读取其中的直播）；也可以填本地文件路径。'
+        '单个播放地址会加入「${LiveRepository.manualSourceName}」分组，不替换当前直播源。';
+    final field = SettingsSearchTarget(
+      title: addressLabel,
+      description: addressHint,
+      child: Semantics(
+        label: addressLabel,
+        child: TextField(
+          key: const ValueKey('live-source-input'),
+          controller: _input,
+          readOnly: _busyKey != null,
+          style: TextStyle(fontSize: AppType.label, color: p.t1),
+          textInputAction: TextInputAction.done,
+          decoration: InputDecoration(
+            isDense: true,
+            hintText: addressHint,
+            hintStyle: TextStyle(fontSize: AppType.label, color: p.t3),
+            prefixIcon: Icon(Icons.link_rounded, size: 16, color: p.t3),
+            prefixIconConstraints: const BoxConstraints(
+              minWidth: 36,
+              minHeight: 34,
+            ),
+            contentPadding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+            filled: true,
+            fillColor: p.s2,
+            enabledBorder: border(error == null ? p.lineStrong : p.danger),
+            focusedBorder: border(error == null ? p.focus : p.danger),
           ),
-          contentPadding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-          filled: true,
-          fillColor: p.s2,
-          enabledBorder: border(error == null ? p.lineStrong : p.danger),
-          focusedBorder: border(error == null ? p.focus : p.danger),
+          onChanged: (_) {
+            if (_inputError != null) setState(() => _inputError = null);
+          },
+          onSubmitted: (_) => unawaited(_apply()),
         ),
-        onChanged: (_) {
-          if (_inputError != null) setState(() => _inputError = null);
-        },
-        onSubmitted: (_) => unawaited(_apply()),
       ),
     );
     final apply = CurtainButton(
@@ -474,17 +557,22 @@ class _LiveSourcesPanelState extends State<LiveSourcesPanel> {
       loading: _busyKey == 'apply',
       onPressed: _busyKey == null ? _apply : null,
     );
-    final import = CurtainButton(
-      key: const ValueKey('live-source-import'),
-      label: '导入本地文件',
-      icon: Icons.folder_open_outlined,
-      variant: CurtainButtonVariant.secondary,
-      loading: _busyKey == 'import',
-      onPressed: _busyKey == null ? _importFile : null,
+    const importLabel = '导入本地文件';
+    final import = SettingsSearchTarget(
+      title: importLabel,
+      child: CurtainButton(
+        key: const ValueKey('live-source-import'),
+        label: importLabel,
+        icon: Icons.folder_open_outlined,
+        variant: CurtainButtonVariant.secondary,
+        loading: _busyKey == 'import',
+        onPressed: _busyKey == null ? _importFile : null,
+      ),
     );
 
     return _SourceGroup(
       title: '设置直播源',
+      searchDescription: sourceDescription,
       children: [
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -492,8 +580,7 @@ class _LiveSourcesPanelState extends State<LiveSourcesPanel> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                '填写 txt / m3u / m3u8 频道清单地址，或完整配置 JSON 地址（只读取其中的直播）；也可以填本地文件路径。'
-                '单个播放地址会加入「${LiveRepository.manualSourceName}」分组，不替换当前直播源。',
+                sourceDescription,
                 style: TextStyle(
                   fontSize: AppType.caption,
                   height: 1.5,
@@ -613,11 +700,13 @@ class _LiveSourceRow extends StatelessWidget {
     required this.onUse,
     required this.onNote,
     required this.onRemove,
+    this.serviceEnabled,
   });
 
   final SourceCategoryController controller;
   final LiveSourceEntry entry;
   final bool isCurrent, busy, disabled;
+  final bool? serviceEnabled;
   final VoidCallback onUse, onNote, onRemove;
 
   @override
@@ -630,14 +719,15 @@ class _LiveSourceRow extends StatelessWidget {
       name: entry.displayName,
       current: isCurrent,
       note: entry.note.trim(),
-      detail:
-          '${_liveSourceKindLabel(entry.kind)} · ${entry.channelCount} 个频道 · 上次使用 ${_formatTime(entry.lastUsedAt)}',
+      detail: serviceEnabled == null
+          ? '${_liveSourceKindLabel(entry.kind)} · ${entry.channelCount} 个频道 · 上次使用 ${_formatTime(entry.lastUsedAt)}'
+          : '本地服务 · ${serviceEnabled! ? '已启用' : '已停用'} · ${entry.location}',
       tooltip: entry.location,
     ),
     actions: [
       _SourceUseButton(
         key: ValueKey('live-source-use:${entry.location}'),
-        label: isCurrent ? '重新加载' : '使用',
+        label: serviceEnabled == false ? '启用并使用' : isCurrent ? '重新加载' : '使用',
         busy: busy,
         onPressed: disabled ? null : onUse,
       ),

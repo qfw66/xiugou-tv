@@ -35,7 +35,14 @@ class _PanelScaffold extends StatelessWidget {
       children: [
         heading,
         const SizedBox(height: AppSpacing.xs),
-        description,
+        if (sourceSection)
+          SettingsSearchTarget(
+            title: title,
+            description: subtitle,
+            child: description,
+          )
+        else
+          description,
       ],
     );
     final body = Column(
@@ -467,7 +474,6 @@ ButtonStyle _primaryStyle(BuildContext context) => ElevatedButton.styleFrom(
   ).textTheme.labelLarge?.copyWith(fontSize: AppType.label),
 );
 
-
 String _formatTime(int millis) {
   if (millis <= 0) return '—';
   final t = DateTime.fromMillisecondsSinceEpoch(millis);
@@ -509,8 +515,15 @@ Widget _sourceTextCell(
 );
 
 class _SourceGroup extends StatelessWidget {
-  const _SourceGroup({required this.title, required this.children});
+  const _SourceGroup({
+    required this.title,
+    required this.children,
+    this.searchTitle,
+    this.searchDescription = '',
+  });
   final String title;
+  final String? searchTitle;
+  final String searchDescription;
   final List<Widget> children;
 
   @override
@@ -521,14 +534,18 @@ class _SourceGroup extends StatelessWidget {
       children: [
         Padding(
           padding: const EdgeInsets.only(left: 4, bottom: 8),
-          child: Semantics(
-            header: true,
-            child: Text(
-              title,
-              style: TextStyle(
-                fontSize: AppType.label,
-                fontWeight: FontWeight.w600,
-                color: p.t3,
+          child: SettingsSearchTarget(
+            title: searchTitle ?? title,
+            description: searchDescription,
+            child: Semantics(
+              header: true,
+              child: Text(
+                title,
+                style: TextStyle(
+                  fontSize: AppType.label,
+                  fontWeight: FontWeight.w600,
+                  color: p.t3,
+                ),
               ),
             ),
           ),
@@ -566,7 +583,8 @@ class _SourceInlineRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
-      final inline = constraints.maxWidth >= 416 * SourceTableColumns.scale(context);
+      final inline =
+          constraints.maxWidth >= 416 * SourceTableColumns.scale(context);
       final controls = Wrap(
         spacing: 8,
         runSpacing: 8,

@@ -13,6 +13,9 @@ import 'window_geometry_guard.dart';
 class DesktopWindowManager with WindowListener {
   final ConfigRepository _configRepository;
   final Future<void> Function()? beforeClose;
+  final Future<DesktopCloseChoice?> Function(bool canRemember)? chooseClose;
+  final void Function()? dismissCloseChoice;
+  final void Function(String message)? showCloseError;
 
   /// [beforeClose] 的总时限。窗口此时已经隐藏：钩子一旦卡住而不设上限，`destroy` 永远执行不到，
   /// 用户以为软件关了、进程却一直留在后台。超时只记日志并继续关闭（抛错仍走「恢复窗口、可重试」）。
@@ -48,6 +51,7 @@ class DesktopWindowManager with WindowListener {
   bool _pipBusy = false;
   bool _fullScreenBusy = false;
   Future<void>? _fullScreenTransition;
+  Completer<void>? _macFullScreenEvent;
   Future<void>? _closing;
   DesktopControlsController? _desktopControls;
   Timer? _debounceSaveTimer;
@@ -65,6 +69,9 @@ class DesktopWindowManager with WindowListener {
   DesktopWindowManager(
       {required ConfigRepository configRepository,
       this.beforeClose,
+      this.chooseClose,
+      this.dismissCloseChoice,
+      this.showCloseError,
       this.beforeCloseTimeout = const Duration(seconds: 5)})
       : _configRepository = configRepository;
 
@@ -98,7 +105,9 @@ class DesktopWindowManager with WindowListener {
       center: true,
       backgroundColor: backgroundColor,
       skipTaskbar: false,
-      titleBarStyle: TitleBarStyle.hidden,
+      titleBarStyle: Platform.isMacOS
+          ? TitleBarStyle.normal
+          : TitleBarStyle.hidden,
       title: '修狗TV',
     );
 
@@ -218,6 +227,23 @@ class DesktopWindowManager with WindowListener {
 
   /// 原生侧回传实际生效的状态（取不到显示器信息时保持原状）。
   Future<void> _setFullScreen(bool value) async {
+    if (Platform.isMacOS) {
+      if (await windowManager.isFullScreen() == value) {
+        isFullScreenNotifier.value = value;
+        return;
+      }
+      final completion = Completer<void>();
+      _macFullScreenEvent = completion;
+      try {
+        await windowManager.setFullScreen(value);
+        await completion.future.timeout(const Duration(seconds: 3),
+            onTimeout: () {});
+        isFullScreenNotifier.value = await windowManager.isFullScreen();
+      } finally {
+        _macFullScreenEvent = null;
+      }
+      return;
+    }
     final applied = await fullScreenChannel
         .invokeMethod<bool>('setFullScreen', {'isFullScreen': value});
     if (applied != null) isFullScreenNotifier.value = applied;
@@ -262,6 +288,10 @@ class DesktopWindowManager with WindowListener {
       isAlwaysOnTopNotifier.value = true;
       await windowManager.setSize(pipWindowSize);
       await windowManager.setPosition(await _pipBottomRight());
+      if (Platform.isMacOS) {
+        await windowManager.setTitleBarStyle(TitleBarStyle.hidden,
+            windowButtonVisibility: false);
+      }
       isPipNotifier.value = true;
     } finally {
       _pipBusy = false;
@@ -293,6 +323,9 @@ class DesktopWindowManager with WindowListener {
       await windowManager.setAlwaysOnTop(_pipRestoreAlwaysOnTop);
       isAlwaysOnTopNotifier.value = _pipRestoreAlwaysOnTop;
       await windowManager.setResizable(true);
+      if (Platform.isMacOS) {
+        await windowManager.setTitleBarStyle(TitleBarStyle.normal);
+      }
       await windowManager.setMinimumSize(_normalMinimumSize);
       final size = _pipRestoreSize;
       final pos = _pipRestorePos;
@@ -371,6 +404,7 @@ class DesktopWindowManager with WindowListener {
       });
 
   Future<void> _close() async {
+    dismissCloseChoice?.call();
     _debounceSaveTimer?.cancel();
     // 关闭过慢优化：先把窗口从用户眼前移除（原生调用，瞬时），再在后台完成
     // 退出钩子与几何落盘，最后 destroy。companion 正常关机实测约 1s（JVM 自身
@@ -408,6 +442,20 @@ class DesktopWindowManager with WindowListener {
   // --- WindowListener 回调处理 ---
 
   @override
+  void onWindowEnterFullScreen() => _onMacFullScreenChanged(true);
+
+  @override
+  void onWindowLeaveFullScreen() => _onMacFullScreenChanged(false);
+
+  void _onMacFullScreenChanged(bool value) {
+    if (!Platform.isMacOS) return;
+    isFullScreenNotifier.value = value;
+    final completion = _macFullScreenEvent;
+    if (completion != null && !completion.isCompleted) completion.complete();
+    _schedulePersistWindowGeometry();
+  }
+
+  @override
   void onWindowMoved() {
     _schedulePersistWindowGeometry();
   }
@@ -431,7 +479,14 @@ class DesktopWindowManager with WindowListener {
 
   @override
   void onWindowClose() {
-    unawaited(close().catchError((Object error, StackTrace stack) {
+    final controls = _desktopControls;
+    final operation = Platform.isWindows && controls != null
+        ? controls.requestWindowClose(
+            choose: chooseClose ?? (_) async => null,
+            showError: showCloseError ?? (message) => debugPrint(message),
+          )
+        : close();
+    unawaited(operation.catchError((Object error, StackTrace stack) {
       debugPrint('[xiugou-tv] close failed; window kept open: $error\n$stack');
     }));
   }

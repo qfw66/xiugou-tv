@@ -17,6 +17,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.net.BindException;
 import java.net.InetSocketAddress;
+import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -55,6 +56,7 @@ public final class GuardProxyServer {
     private static final Map<ClassLoader, HttpServer> SERVERS = new ConcurrentHashMap<>();
     private static final Map<ClassLoader, Integer> PORTS = new ConcurrentHashMap<>();
     private static final Map<ClassLoader, Method> PROXY_METHODS = new ConcurrentHashMap<>();
+    private static final Map<ClassLoader, QuarkUdfMedia> UDF_ROUTES = new ConcurrentHashMap<>();
     /** 每个 loader 实际托管的代理类（加固载荷 ProxyOrigin，或普通 jar 的 Proxy）。 */
     private static final Map<ClassLoader, Class<?>> PROXY_CLASSES = new ConcurrentHashMap<>();
     /** HttpServer.stop 不会关闭外部执行器，须随服务一起显式关闭。 */
@@ -121,7 +123,8 @@ public final class GuardProxyServer {
                 bounded.allowCoreThreadTimeOut(true);
                 pool = bounded;
                 server.setExecutor(pool);
-                server.createContext("/", exchange -> handle(exchange, proxy));
+                var udf = new QuarkUdfMedia();
+                server.createContext("/", exchange -> handle(exchange, proxy, udf));
                 // ① 先把服务起起来：代理可用性**不依赖**端口注入是否成功。
                 //    历史实现先 setPort 再 start，一旦载荷的端口字段不叫 yq（wexguard 变体），
                 //    注入异常会把整个服务一起掐死，而端口已经 bind 占住且不释放。
@@ -129,6 +132,7 @@ public final class GuardProxyServer {
                 SERVERS.put(loader, server);
                 PORTS.put(loader, port);
                 PROXY_METHODS.put(loader, proxy);
+                UDF_ROUTES.put(loader, udf);
                 PROXY_CLASSES.put(loader, proxyClass);
                 POOLS.put(loader, pool);
                 System.out.println("[GuardProxy] started on 127.0.0.1:" + port
@@ -153,6 +157,7 @@ public final class GuardProxyServer {
                 PORTS.remove(loader);
                 SERVERS.remove(loader);
                 PROXY_METHODS.remove(loader);
+                UDF_ROUTES.remove(loader);
                 PROXY_CLASSES.remove(loader);
                 POOLS.remove(loader);
                 // 起服务本身失败：释放已绑定的端口，避免每次调用泄漏一个；并缓存失败，避免反复 bind
@@ -417,6 +422,7 @@ public final class GuardProxyServer {
             POOLS.clear();
             SERVERS.clear();
             PROXY_METHODS.clear();
+            UDF_ROUTES.clear();
             PROXY_CLASSES.clear();
             BLOCKED.clear();
             INJECT_FAILED.clear();
@@ -429,6 +435,7 @@ public final class GuardProxyServer {
             HttpServer server = SERVERS.remove(loader);
             PORTS.remove(loader);
             PROXY_METHODS.remove(loader);
+            UDF_ROUTES.remove(loader);
             Class<?> proxy = PROXY_CLASSES.remove(loader);
             if (proxy != null) MEMBERS_LOGGED.remove(proxy);
             BLOCKED.remove(loader);
@@ -473,6 +480,105 @@ public final class GuardProxyServer {
         }
         matcher.appendTail(out);
         return out.toString();
+    }
+
+    static String prepareQuarkUdfPlayback(String result, ClassLoader loader) {
+        if (loader == null || !result.stripLeading().startsWith("{")) return result;
+        Method proxy = PROXY_METHODS.get(loader);
+        QuarkUdfMedia udf = UDF_ROUTES.get(loader);
+        if (proxy == null || udf == null || !QuarkUdfMedia.available()) return result;
+        try {
+            var play = new org.json.JSONObject(result);
+            if (!"video/x-iso".equalsIgnoreCase(play.optString("format")) || !"0".equals(play.optString("parse", "0"))
+                    || !"0".equals(play.optString("jx", "0")) || !(play.opt("url") instanceof String address)
+                    || address.length() > 16 * 1024) return result;
+            URI uri = URI.create(address);
+            String path = uri.getRawPath();
+            int port = portOf(loader);
+            if (!"http".equals(uri.getScheme()) || !"127.0.0.1".equals(uri.getHost()) || port <= 0 || uri.getPort() != port
+                    || uri.getRawUserInfo() != null || uri.getRawQuery() != null || uri.getRawFragment() != null
+                    || path == null || !path.startsWith(TOKEN_PREFIX)) return result;
+            var params = parseQuery(decodeToken(path.substring(TOKEN_PREFIX.length())));
+            if (!isQuarkPanPlayback(path, proxy, params)) return result;
+            // The member URL binds the headers which passed detection; player reopen/seek can omit them.
+            addQuarkPanPlaybackHeaders(params, quarkPlayHeaders(play));
+            var member = QuarkUdfMedia.inspect(params, span -> openQuarkDisc(proxy, params, span));
+            if (member == null || UDF_ROUTES.get(loader) != udf) return result;
+            String id = udf.publish(member);
+            String query = "do=" + QuarkUdfMedia.OPERATION + "&id=" + id;
+            play.put("url", rewriteLocalProxyUrls("http://127.0.0.1:" + port + "/proxy?" + query));
+            play.put("format", QuarkUdfMedia.TYPE);
+            System.out.println("[GuardProxy] quark-stage=udf-member bytes=" + member.length() + " extents=" + member.extents().size());
+            return play.toString();
+        } catch (Exception failed) {
+            System.err.println("[GuardProxy] quark-stage=udf-inspect cause=" + failed.getClass().getSimpleName());
+            return result;
+        }
+    }
+
+    private static Headers quarkPlayHeaders(org.json.JSONObject play) throws org.json.JSONException {
+        Object field = play.opt("header");
+        if (field == null || field == org.json.JSONObject.NULL) field = play.opt("headers");
+        if (field instanceof String text) field = new org.json.JSONTokener(text).nextValue();
+        var result = new Headers();
+        if (!(field instanceof org.json.JSONObject headers)) return result;
+        for (var keys = headers.keys(); keys.hasNext();) {
+            if (!(keys.next() instanceof String key)) continue;
+            if (!("Referer".equalsIgnoreCase(key) || "User-Agent".equalsIgnoreCase(key) || "Cookie".equalsIgnoreCase(key))) continue;
+            if (headers.opt(key) instanceof String value && value.length() <= 8192
+                    && value.chars().allMatch(c -> c == '\t' || c >= 32 && c < 127)) result.add(key, value);
+        }
+        return result;
+    }
+
+    private static QuarkPanTransfer.Body openQuarkDisc(Method proxy, Map<String, String> params, Span span) throws IOException {
+        Object[] response;
+        try {
+            response = QuarkPanTransfer.invoke(false, "bytes=" + span.start + "-" + span.end,
+                    () -> invokeProxy(proxy, new LinkedHashMap<>(params)));
+        } catch (IOException io) {
+            throw io;
+        } catch (Exception failure) {
+            if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+            throw new IOException("Cannot open Quark image range", failure);
+        }
+        if (response != null && response.length >= 3 && response[2] instanceof InputStream in) {
+            if (response[0] instanceof Number status && status.intValue() == 200 && in instanceof QuarkPanTransfer.Body body
+                    && body.hasVerifiedRange() && body.total() > 0 && body.span().equals(span)) return body;
+            in.close();
+        }
+        throw new IOException("Unverified Quark image range");
+    }
+
+    private static void sendQuarkUdf(HttpExchange exchange, Method proxy, QuarkUdfMedia.Member member) {
+        boolean head = "HEAD".equalsIgnoreCase(exchange.getRequestMethod());
+        try {
+            if (!head && !"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                exchange.getResponseHeaders().set("Allow", "GET, HEAD");
+                sendText(exchange, 405, "Method not allowed");
+                return;
+            }
+            Span wanted = parseRange(requestedRange(exchange), member.length());
+            if (wanted == Span.UNSATISFIABLE) {
+                sendUnsatisfiable(exchange, QuarkUdfMedia.TYPE, member.length());
+                return;
+            }
+            Span span = wanted == null ? new Span(0, member.length() - 1) : wanted;
+            try (var body = member.open(span, part -> openQuarkDisc(proxy, member.params(), part))) {
+                sendRangedMedia(exchange, body, QuarkUdfMedia.TYPE, head, wanted, new MediaRange(span, member.length()), "quark-udf");
+            }
+        } catch (IOException failure) {
+            failQuarkPanPlayback(exchange, failure);
+        } finally {
+            exchange.close();
+        }
+    }
+
+    private static String requestedRange(HttpExchange exchange) {
+        List<String> ranges = exchange.getRequestHeaders().get("Range");
+        // Range applies to GET. Without a validator we cannot honor If-Range.
+        return "GET".equalsIgnoreCase(exchange.getRequestMethod()) && ranges != null && ranges.size() == 1
+                && !exchange.getRequestHeaders().containsKey("If-Range") ? ranges.get(0) : null;
     }
 
     /** 载荷配置中心入口：`http://<局域网 IP>:19988~19997/config`（载荷自带的 NanoHTTPD）。 */
@@ -561,13 +667,17 @@ public final class GuardProxyServer {
             var status = PAN_UPSTREAM_ERROR.matcher(error.getMessage());
             if (status.matches()) upstream = " upstream=" + status.group(1);
         }
+        String detail = QuarkPanTransfer.diagnostic(error);
+        if (detail.isEmpty() && upstream.isEmpty()) {
+            detail = committed == -1 ? " quark-stage=open" : " quark-stage=relay";
+        }
         System.err.println("[GuardProxy] route=pan-quark-type2 port=" + exchange.getLocalAddress().getPort()
                 + " status=" + (committed == -1 ? 502 : committed) + " cause=" + error.getClass().getName()
-                + upstream + degradedNote(error));
+                + upstream + detail + degradedNote(error));
         if (committed == -1) sendText(exchange, 502, "Quark media proxy failed");
     }
 
-    private static void handle(HttpExchange exchange, Method proxy) {
+    private static void handle(HttpExchange exchange, Method proxy, QuarkUdfMedia udf) {
         String path = exchange.getRequestURI().getPath();
         String rawQuery = exchange.getRequestURI().getRawQuery();
         // 两种入口形态：
@@ -585,6 +695,16 @@ public final class GuardProxyServer {
             rawQuery = decoded;
         }
         Map<String, String> params = parseQuery(rawQuery);
+        if (QuarkUdfMedia.OPERATION.equals(params.get("do"))) {
+            var member = path.startsWith(TOKEN_PREFIX) && exchange.getRequestURI().getRawQuery() == null
+                    && params.keySet().equals(Set.of("do", "id")) ? udf.member(params.get("id")) : null;
+            if (member == null) {
+                try (exchange) { sendText(exchange, 404, "UDF member not found"); }
+            } else {
+                sendQuarkUdf(exchange, proxy, member);
+            }
+            return;
+        }
         long t0 = System.currentTimeMillis();
         // 载荷的端口探测握手（见 CatVod 参考实现 Proxy.a()）：
         //   GET /proxy?do=ck 期望正文恰好是 "ok"，否则它会继续探测下一个端口。
@@ -596,13 +716,12 @@ public final class GuardProxyServer {
         }
         boolean head = "HEAD".equalsIgnoreCase(exchange.getRequestMethod());
         boolean quarkPan = isQuarkPanPlayback(path, proxy, params);
-        if (quarkPan && (head || "GET".equalsIgnoreCase(exchange.getRequestMethod()))) {
+        boolean quarkMedia = quarkPan && (head || "GET".equalsIgnoreCase(exchange.getRequestMethod()));
+        if (quarkMedia) {
             addQuarkPanPlaybackHeaders(params, exchange.getRequestHeaders());
         }
-        List<String> ranges = exchange.getRequestHeaders().get("Range");
-        // Range applies to GET. Without a validator we cannot honor If-Range.
-        String range = "GET".equalsIgnoreCase(exchange.getRequestMethod()) && ranges != null && ranges.size() == 1
-                && !exchange.getRequestHeaders().containsKey("If-Range") ? ranges.get(0) : null;
+        String range = requestedRange(exchange);
+        String rangeForQuark = range;
         boolean fishMedia = (head || "GET".equalsIgnoreCase(exchange.getRequestMethod()))
                 && "proxy".equals(params.get("do")) && params.getOrDefault("key", "").startsWith("java_quark_vip_");
         boolean suffix = false;
@@ -621,7 +740,8 @@ public final class GuardProxyServer {
             String emptyType = null;
             long probedTotal = -1;
             for (int attempt = 0; attempt < 2; attempt++) {
-                Object[] arr = invokeProxy(proxy, params);
+                Object[] arr = quarkMedia ? QuarkPanTransfer.invoke(head, rangeForQuark, () -> invokeProxy(proxy, params))
+                        : invokeProxy(proxy, params);
                 if (arr == null || arr.length < 3 || arr[2] == null) break;
                 if (!(arr[2] instanceof InputStream in)) throw new IOException("Invalid proxy body");
                 try {
@@ -631,7 +751,10 @@ public final class GuardProxyServer {
                     int code = status.intValue();
                     String type = arr[1] == null ? "" : String.valueOf(arr[1]);
                     Transfer sent;
-                    if (code == 206) {
+                    if (quarkMedia && code == 200 && in instanceof QuarkPanTransfer.Body body && body.hasVerifiedRange()) {
+                        sent = sendRangedMedia(exchange, in, "application/octet-stream", head, parseRange(range, body.total()),
+                                new MediaRange(body.span(), body.total()), "quark");
+                    } else if (code == 206) {
                         if (!fishMedia) throw invalidPartial();
                         MediaRange media = fishMediaRange(arr, type);
                         if (probedTotal >= 0 && media.total != probedTotal) throw invalidPartial();
@@ -642,7 +765,7 @@ public final class GuardProxyServer {
                             params.put("range", "bytes=" + wanted.start + "-" + wanted.end);
                             continue; // Close the probe body before opening the final range.
                         }
-                        sent = sendFishMedia(exchange, in, type, head, wanted, media);
+                        sent = sendRangedMedia(exchange, in, type, head, wanted, media, "fish");
                     } else {
                         long unsatisfied = fishMedia && code == 416 ? unsatisfiedLength(arr) : -1;
                         if (unsatisfied >= 0 && parseRange(range, unsatisfied) == Span.UNSATISFIABLE) {
@@ -737,8 +860,8 @@ public final class GuardProxyServer {
         return result;
     }
 
-    private static Transfer sendFishMedia(HttpExchange exchange, InputStream in, String type, boolean head,
-                                          Span wanted, MediaRange media) throws IOException {
+    private static Transfer sendRangedMedia(HttpExchange exchange, InputStream in, String type, boolean head,
+                                            Span wanted, MediaRange media, String route) throws IOException {
         if (wanted == Span.UNSATISFIABLE) return sendUnsatisfiable(exchange, type, media.total);
         Span actual = media.span;
         if (head) {
@@ -747,7 +870,7 @@ public final class GuardProxyServer {
             headers.set("Content-Length", Long.toString(media.total));
             headers.set("Accept-Ranges", "bytes");
             exchange.sendResponseHeaders(200, -1);
-            return new Transfer(0, "fish-head");
+            return new Transfer(0, route + "-head");
         }
         Span output = wanted == null ? new Span(0, media.total - 1) : wanted;
         // A downloader may overfetch a one-byte probe, but must start at the exact requested offset.
@@ -757,7 +880,7 @@ public final class GuardProxyServer {
         int first = readBlock(in, block, (int) Math.min(length, block.length));
         if (first < 0) throw new EOFException("Incomplete proxy body");
         setRangeHeaders(responseHeaders(exchange, type), 200, wanted, media.total);
-        return new Transfer(relay(exchange, wanted == null ? 200 : 206, in, block, first, length), "fish-range");
+        return new Transfer(relay(exchange, wanted == null ? 200 : 206, in, block, first, length), route + "-range");
     }
 
     private static Transfer sendPayload(HttpExchange exchange, InputStream in, int code, String type,
@@ -871,8 +994,8 @@ public final class GuardProxyServer {
     }
 
     private record Transfer(long bytes, String mode) {}
-    private record Span(long start, long end) {
-        private static final Span UNSATISFIABLE = new Span(-1, -1);
+    record Span(long start, long end) {
+        static final Span UNSATISFIABLE = new Span(-1, -1);
         long length() { return end - start + 1; }
     }
 
@@ -972,7 +1095,7 @@ public final class GuardProxyServer {
     }
 
     /** Unsupported/malformed ranges may be ignored. A valid but unsatisfiable range needs 416. */
-    private static Span parseRange(String header, long total) {
+    static Span parseRange(String header, long total) {
         if (header == null) return null;
         var match = SINGLE_RANGE.matcher(header.trim());
         if (!match.matches()) return null;

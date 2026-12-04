@@ -144,6 +144,7 @@ class _PlayerShortcutsPanelState extends State<PlayerShortcutsPanel> {
                     SettingsRow(
                       title: '全局快捷键暂停或恢复失败',
                       description: '$error',
+                      searchDescription: '全局快捷键暂停或恢复失败，可重试注册',
                       descriptionColor: context.palette.warning,
                     ),
                   if (_openingCapture)
@@ -226,10 +227,19 @@ class _PlayerShortcutsPanelState extends State<PlayerShortcutsPanel> {
     return details.isEmpty ? '注册失败' : '注册失败：$details';
   }
 
-  String _description(PlayerSettings settings, PlayerShortcutAction action) {
+  String _description(
+    PlayerSettings settings,
+    PlayerShortcutAction action, {
+    bool showPreference = true,
+  }) {
     if (action != PlayerShortcutAction.seekForward) return '';
-    return '长按主键 ${settings.shortcuts.primarySeekForward.label} 超过 0.4 秒，'
-        '临时 ${settings.holdRate.toStringAsFixed(0)} 倍速，松开恢复；直播不生效。';
+    final key = showPreference
+        ? ' ${settings.shortcuts.primarySeekForward.label} '
+        : '';
+    final rate = showPreference
+        ? ' ${settings.holdRate.toStringAsFixed(0)} '
+        : '';
+    return '长按主键$key超过 0.4 秒，临时$rate倍速，松开恢复；直播不生效。';
   }
 
   @override
@@ -275,6 +285,11 @@ class _PlayerShortcutsPanelState extends State<PlayerShortcutsPanel> {
                 SettingsRow(
                   title: action.label,
                   description: _description(settings, action),
+                  searchDescription: _description(
+                    settings,
+                    action,
+                    showPreference: false,
+                  ),
                   trailing: Wrap(
                     spacing: AppSpacing.sm,
                     runSpacing: AppSpacing.xs,

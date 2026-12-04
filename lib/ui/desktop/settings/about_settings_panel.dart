@@ -21,6 +21,7 @@ class AboutPanel extends StatefulWidget {
 
   final VoidCallback? onBack;
   final FocusNode? headingFocusNode;
+  final bool visible;
 
   const AboutPanel({
     super.key,
@@ -31,6 +32,7 @@ class AboutPanel extends StatefulWidget {
     this.errorLog,
     this.onBack,
     this.headingFocusNode,
+    this.visible = true,
   });
 
   static const String sourceCodeUrl = 'https://github.com/qfw66/xiugou-tv';
@@ -48,12 +50,30 @@ class _AboutPanelState extends State<AboutPanel> {
   String? _version;
   bool _versionFailed = false;
   bool _resetting = false;
+  bool _loadingVersion = false;
 
   ErrorLog get _log => widget.errorLog ?? ErrorLog.instance;
 
   @override
   void initState() {
     super.initState();
+    _loadVersionIfVisible();
+  }
+
+  @override
+  void didUpdateWidget(AboutPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _loadVersionIfVisible();
+  }
+
+  void _loadVersionIfVisible() {
+    if (!widget.visible ||
+        _loadingVersion ||
+        _version != null ||
+        _versionFailed) {
+      return;
+    }
+    _loadingVersion = true;
     unawaited(_load());
   }
 
@@ -69,6 +89,7 @@ class _AboutPanelState extends State<AboutPanel> {
     }
     if (!mounted) return;
     setState(() {
+      _loadingVersion = false;
       _version = version;
       _versionFailed = versionFailed;
     });
@@ -229,7 +250,7 @@ class _AboutPanelState extends State<AboutPanel> {
                     ),
                   ),
                 ),
-                if (size > 0)
+                if (widget.visible && size > 0)
                   Positioned(
                     right: inset,
                     bottom: inset,
@@ -287,7 +308,9 @@ class _AboutPanelState extends State<AboutPanel> {
                       ),
                       const SizedBox(height: AppSpacing.xs),
                       Text(
-                        '面向 Windows 10/11 的影视桌面客户端',
+                        Theme.of(context).platform == TargetPlatform.macOS
+                            ? '面向 macOS 的影视桌面客户端'
+                            : '面向 Windows 10/11 的影视桌面客户端',
                         style: TextStyle(
                           fontSize: AppType.label,
                           color: palette.t2,

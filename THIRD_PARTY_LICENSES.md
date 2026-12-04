@@ -68,6 +68,7 @@
 | Node.js（猫源运行时） | 构建时随包放置在 `companion/dist/noderuntime` | MIT 及所含第三方条款，随包 `LICENSE` |
 | CPython（Python 站源运行时） | 随包放置在 `companion/dist/pyruntime` | PSF 及所含第三方条款，随发行版许可文件 |
 | PHP 8.3.36 NTS x64（PHP 站源运行时） | `scripts/setup_php_runtime.ps1` 校验下载后随包放置在 `companion/dist/phpruntime` | PHP License 3.01；扩展与 redist 见随包 `license.txt`、`readme-redist-bins.txt` |
+| libudfread 1.2.0（夸克 UDF 镜像读取） | 编入独立的 Windows 进程 `companion/dist/udf/xiugou-udf.exe`，不链接到 Companion 或播放器 | LGPL-2.1-or-later；同目录含 `COPYING`、完整上游源码归档、适配源码和可重建脚本 |
 | Mozilla CA 证书集 | PHP HTTPS 使用随包 `cacert.pem`，由 curl 官方 CA 提取服务获取 | Mozilla CA 数据条款，来源 `https://curl.se/docs/caextract.html` |
 | MDK 0.40.1（可选 Windows 播放内核） | 入选时随包放在 `mdk/`，含 `mdk.dll` 与 SDK 通知 | MDK SDK 条款（见 §2.1）；本项目为 GPL-3.0 开源软件，按上游"opensource 免费"条款使用 |
 | MDK 的 `ffmpeg-9.dll` | 随 MDK 以独立 DLL 动态加载 | LGPL-2.1-or-later；对应源码按书面提供方式给出，见 §2.1 |

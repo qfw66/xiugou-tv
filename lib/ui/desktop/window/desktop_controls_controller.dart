@@ -9,6 +9,13 @@ import '../../../core/settings/settings_repository.dart';
 import '../player/player_focus_guard.dart';
 import 'desktop_integration.dart';
 
+class DesktopCloseChoice {
+  const DesktopCloseChoice(this.behavior, {this.remember = false});
+
+  final DesktopCloseBehavior behavior;
+  final bool remember;
+}
+
 /// One capture owner; releasing twice cannot release another owner's suspension.
 class HotkeyCaptureLease {
   HotkeyCaptureLease._(this._release);
@@ -234,12 +241,138 @@ class DesktopControlsController {
   Future<void>? _disposal;
   Future<void> Function()? _close;
   bool _closing = false;
+  bool _choosingClose = false;
+  int _closeRequestGeneration = 0;
+  Future<void>? _closeRequest;
+  bool _closeTraySession = false;
   bool _disposed = false;
   bool _hiddenByControls = false;
   bool _initialShowSuperseded = false;
   bool? _appliedTrayPreference;
 
   void attachCloseCallback(Future<void> Function() close) => _close = close;
+
+  /// Window X/system close asks here; explicit Exit keeps using [_close].
+  Future<void> requestWindowClose({
+    required Future<DesktopCloseChoice?> Function(bool canRemember) choose,
+    required void Function(String message) showError,
+  }) {
+    if (_closeRequest != null) return _closeRequest!;
+    if (!_canAct) return Future.value();
+    _choosingClose = true;
+    final generation = ++_closeRequestGeneration;
+    focusGuard.beginInteraction(PlaybackInteractionOrigin.background);
+    _initialShowSuperseded = true;
+    return _closeRequest = _requestWindowClose(
+      choose: choose,
+      showError: showError,
+      generation: generation,
+    ).whenComplete(() => _closeRequest = null);
+  }
+
+  Future<void> _requestWindowClose({
+    required Future<DesktopCloseChoice?> Function(bool canRemember) choose,
+    required void Function(String message) showError,
+    required int generation,
+  }) async {
+    bool current() =>
+        !_closing && !_disposed && generation == _closeRequestGeneration;
+    try {
+      final behavior = _settings.desktopControlsPreferences.closeBehavior;
+      if (behavior == DesktopCloseBehavior.ask) {
+        // Closing via the taskbar can arrive while minimized. Make the choice
+        // reachable, after all already accepted native window work has drained.
+        await _enqueue(() async {
+          if (!current()) return;
+          final state = await _integration.getWindowState();
+          if (!current()) return;
+          if (!state.visible || state.minimized) {
+            await _integration.showWindow(activate: true);
+            _hiddenByControls = false;
+          }
+        });
+      }
+      if (!current()) return;
+      final choice = behavior == DesktopCloseBehavior.ask
+          ? await choose(!_settings.desktopControlsReadFailed)
+          : DesktopCloseChoice(behavior);
+      if (!current() ||
+          choice == null ||
+          choice.behavior == DesktopCloseBehavior.ask) {
+        return;
+      }
+
+      if (choice.behavior == DesktopCloseBehavior.tray) {
+        await _enqueue(() async {
+          if (!current()) return;
+          _closeTraySession = true;
+          // Retry even if the last enable returned unavailable.
+          _appliedTrayPreference = null;
+          await _applyTrayPolicy();
+        });
+        if (!current()) return;
+        if (!_trayStatus.value.available) {
+          showError('托盘暂不可用，窗口已保留。请重试，或在“设置 → 通用”更改关闭方式。');
+          return;
+        }
+      }
+
+      if (choice.remember) {
+        final previous = _settings.desktopControlsPreferences.closeBehavior;
+        try {
+          await _settings.updateDesktopControlsPreferences(
+            _settings.desktopControlsPreferences.copyWith(
+              closeBehavior: choice.behavior,
+            ),
+          );
+        } catch (_) {
+          // Repository edits are optimistic. Undo only this field so a failed
+          // write cannot silently suppress subsequent close prompts.
+          try {
+            await _settings.updateDesktopControlsPreferences(
+              _settings.desktopControlsPreferences.copyWith(
+                closeBehavior: previous,
+              ),
+            );
+          } catch (_) {}
+          if (current()) showError('关闭选择未能保存，窗口已保留，请重试。');
+          return;
+        }
+      }
+      if (!current()) return;
+      if (choice.behavior == DesktopCloseBehavior.exit) {
+        await _close?.call();
+      } else {
+        await _enqueue(() async {
+          if (!current()) return;
+          if (!_trayStatus.value.available) {
+            showError('托盘已失效，窗口已保留，请重试。');
+            return;
+          }
+          _hiddenByControls = true;
+          try {
+            await _integration.hideWindow();
+          } catch (_) {
+            // A throwing bridge call may have hidden the window already.
+            try {
+              await _integration.showWindow(activate: false);
+            } catch (_) {
+              await _integration.restoreToTaskbar();
+            }
+            _hiddenByControls = false;
+            rethrow;
+          }
+        });
+      }
+    } catch (error, stack) {
+      debugPrint('[xiugou-tv] close choice failed: $error\n$stack');
+      if (!_closing && !_disposed) showError('未能关闭或隐藏窗口，请重试。');
+    } finally {
+      _choosingClose = false;
+      if (!_hiddenByControls) _closeTraySession = false;
+      if (_canAct) await _enqueue(_applyPolicies);
+    }
+  }
 
   // A failed operation reaches its caller without poisoning subsequent work.
   // Task 4 registration reconciliation must use this same lifecycle queue.
@@ -292,15 +425,21 @@ class DesktopControlsController {
     }
   }
 
-  bool get _canAct => !_closing && !_disposed;
+  bool get _canAct => !_closing && !_disposed && !_choosingClose;
   bool get _canHide =>
       _canAct &&
       _settings.desktopControlsPreferences.minimizeToTray &&
       _trayStatus.value.available;
 
+  bool get _trayWanted =>
+      _settings.desktopControlsPreferences.minimizeToTray ||
+      _settings.desktopControlsPreferences.closeBehavior ==
+          DesktopCloseBehavior.tray ||
+      _closeTraySession;
+
   Future<void> _applyTrayPolicy({bool recovering = false}) async {
     if (_disposed || (_closing && !recovering)) return;
-    final enabled = _settings.desktopControlsPreferences.minimizeToTray;
+    final enabled = _trayWanted;
     if (_appliedTrayPreference == enabled) return;
     if (!enabled) await _restoreHiddenToTaskbar();
     try {
@@ -374,6 +513,10 @@ class DesktopControlsController {
     // Successful show relinquishes physical hidden ownership even if newer
     // input/background/close has superseded this request's focus permission.
     _hiddenByControls = false;
+    if (_closeTraySession) {
+      _closeTraySession = false;
+      await _applyTrayPolicy();
+    }
     if (!_canAct || focusGuard.revision != revision) return;
     focusGuard.beginInteraction(PlaybackInteractionOrigin.foreground);
   }
@@ -389,6 +532,27 @@ class DesktopControlsController {
   });
 
   void _onEvent(DesktopIntegrationEvent event) {
+    // Explicit Exit can supersede an open choice dialog.
+    if (event.type == DesktopIntegrationEventType.trayExit &&
+        !_closing &&
+        !_disposed) {
+      final close = _close;
+      if (close != null) _observe(close());
+      return;
+    }
+    // Tray health can change while the user decides or the choice is saving.
+    if (event.type == DesktopIntegrationEventType.trayState &&
+        !_closing &&
+        !_disposed) {
+      _observe(
+        _enqueue(() async {
+          if (_closing || _disposed) return;
+          _trayStatus.value = event.trayStatus!;
+          if (!_trayStatus.value.available) await _restoreHiddenToTaskbar();
+        }),
+      );
+      return;
+    }
     if (!_canAct) return;
     switch (event.type) {
       case DesktopIntegrationEventType.trayShow:
@@ -396,15 +560,9 @@ class DesktopControlsController {
       case DesktopIntegrationEventType.trayHide:
         _observe(hideWindow());
       case DesktopIntegrationEventType.trayExit:
-        final close = _close;
-        if (close != null) _observe(close());
+        break;
       case DesktopIntegrationEventType.trayState:
-        _observe(
-          _action(() async {
-            _trayStatus.value = event.trayStatus!;
-            if (!_trayStatus.value.available) await _restoreHiddenToTaskbar();
-          }),
-        );
+        break;
       case DesktopIntegrationEventType.hotkey:
         _dispatchHotkey(event);
       case DesktopIntegrationEventType.windowState:
@@ -420,6 +578,7 @@ class DesktopControlsController {
   Future<void> beginClose() {
     if (_disposed) return Future.value();
     _closing = true;
+    _closeRequestGeneration++;
     focusGuard.beginInteraction(PlaybackInteractionOrigin.background);
     _initialShowSuperseded = true;
     _refreshDesiredHotkeys();
@@ -467,10 +626,9 @@ class DesktopControlsController {
         // the latest value before accepting actions again.
         bool preference;
         do {
-          preference = _settings.desktopControlsPreferences.minimizeToTray;
+          preference = _trayWanted;
           await _applyTrayPolicy(recovering: true);
-        } while (!_disposed &&
-            preference != _settings.desktopControlsPreferences.minimizeToTray);
+        } while (!_disposed && preference != _trayWanted);
       } finally {
         _closePreparation = null;
         _closing = false;

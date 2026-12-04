@@ -3,7 +3,7 @@ import '../api/netdisk_share_links.dart';
 import '../config/models/history_record.dart';
 import '../config/models/vod_config.dart';
 import '../history/history_match.dart';
-import 'line_switch_planner.dart';
+import 'line_switch_planner.dart' show normalizeEpisodeName;
 
 /// 跨站故障转移的站源数量上限（方案 §3.4）。
 const int maxCrossSiteSiteCount = 8;
@@ -43,7 +43,7 @@ enum CrossSiteCoarseType {
 /// 同名置信度。自动模式只有「唯一高置信」才允许不弹框直接切。
 enum CrossSiteConfidence { high, medium, low }
 
-/// 跨站集匹配结果。复用 [LineMatchKind] 的判定，再补一个单集影片特例。
+/// 跨站结果按明确集号匹配；单集电影可按正片标签匹配。
 enum CrossSiteEpisodeMatchKind { sameName, normalizedName, movieSingle }
 
 /// 规范化后的片名身份：基础片名 + 季号 + 特别篇类别。
@@ -99,12 +99,15 @@ class CrossSiteTarget {
   const CrossSiteTarget({
     required this.item,
     required this.episodeName,
+    required this.episodeNumber,
     required this.episodeCount,
     this.siteKey,
   });
 
   final VodItem item;
   final String episodeName;
+  /// 用户选集的下标加一，不从原线路的文件名或标签推断。
+  final int episodeNumber;
 
   /// 当前线路的集数；0 表示未知。用于单集 / 多集判断。
   final int episodeCount;
@@ -212,13 +215,26 @@ class CrossSiteCandidate {
       episodeMatch.kind == CrossSiteEpisodeMatchKind.sameName;
 }
 
+final _playbackTitleDecoration = RegExp(
+  r'\s*(?:\(|\[|【)(?:臻彩(?:版)?|原画|超清|高清|蓝光|网盘|4k|8k|hd|uhd|(?:2160|1080|720)p)(?:\)|\]|】)\s*$',
+  caseSensitive: false,
+);
+
+String crossSitePlaybackKeyword(String title) {
+  var clean = _toHalfWidth(title).trim();
+  while (_playbackTitleDecoration.hasMatch(clean)) {
+    clean = clean.replaceFirst(_playbackTitleDecoration, '').trimRight();
+  }
+  return clean;
+}
+
 /// 把标题转成「基础片名 + 季号 + 特别篇」。
 ///
 /// 季号 / 特别篇在去标点前抽取，所以 `《庆余年》第二季` 与 `庆余年 第2季`
 /// 会得到同一个基础片名 `庆余年` 和同一个季号 2。
 CrossSiteTitleIdentity parseCrossSiteTitle(String value) {
-  final halfWidth = _toHalfWidth(value);
-  final (season, withoutSeason) = _extractSeason(halfWidth);
+  final clean = crossSitePlaybackKeyword(value);
+  final (season, withoutSeason) = _extractSeason(clean);
   final (special, withoutSpecial) = _extractSpecial(withoutSeason);
   return CrossSiteTitleIdentity(
     raw: value,
@@ -267,56 +283,53 @@ CrossSiteCoarseType? inferCrossSiteCoarseType(String? typeName) {
   return null;
 }
 
-/// 方案 §4：先复用 [matchEpisodeOnLine]；只有候选与当前都是单集影片时，
-/// 才允许「单集对单集」的 [CrossSiteEpisodeMatchKind.movieSingle] 特例。
-///
-/// 多条同名 / 无匹配 / 集号越界 / 单集候选对多集当前集，全部返回 null，
-/// 不按索引猜。
+/// 原选集的序号与候选线路的明确集号匹配，不使用候选数组下标猜测。
 CrossSiteEpisodeMatch? matchCrossSiteEpisode({
   required PlayFrom source,
   required String targetEpisodeName,
+  required int targetEpisodeNumber,
   required int targetEpisodeCount,
+  int? season,
 }) {
-  if (source.episodes.isEmpty) return null;
-  final targetName = targetEpisodeName.trim();
-  if (targetName.isEmpty) return null;
-
-  // 候选只有一集、当前却是多集：候选无法覆盖整部剧，直接拒绝。
-  if (source.episodes.length == 1 && targetEpisodeCount > 1) return null;
-
-  final ordinal = _targetEpisodeOrdinal(targetName);
-  if (ordinal != null && ordinal > source.episodes.length) return null;
-
-  final direct = matchEpisodeOnLine(source, targetName);
-  if (direct != null) {
-    final kind = direct.matchedBy == LineMatchKind.sameName
-        ? CrossSiteEpisodeMatchKind.sameName
-        : CrossSiteEpisodeMatchKind.normalizedName;
-    return CrossSiteEpisodeMatch(
-      episodeIndex: direct.episodeIndex,
-      episode: source.episodes[direct.episodeIndex],
-      kind: kind,
-      unique: true,
-      annotation:
-          kind == CrossSiteEpisodeMatchKind.normalizedName ? '集名归一化匹配' : '',
-    );
-  }
-
-  // 单集影片特例：双方都只有一集，且集名都是电影标记（正片 / HD / 高清…）。
-  // 当前集数未知（0）不能当作「单集」，否则可能把单集影片错配给多集剧。
-  if (source.episodes.length != 1 || targetEpisodeCount != 1) return null;
-  final candidateEpisode = source.episodes.single;
-  if (!isMovieEpisodeName(targetName) ||
-      !isMovieEpisodeName(candidateEpisode.name)) {
+  final episodes = source.episodes;
+  if (targetEpisodeNumber <= 0 || episodes.isEmpty ||
+      (episodes.length == 1 && targetEpisodeCount > 1)) {
     return null;
   }
-  return CrossSiteEpisodeMatch(
-    episodeIndex: 0,
-    episode: candidateEpisode,
-    kind: CrossSiteEpisodeMatchKind.movieSingle,
+  final number = (season: season, episode: targetEpisodeNumber);
+  final targetName = targetEpisodeName.trim();
+  CrossSiteEpisodeMatch match(
+    int index, CrossSiteEpisodeMatchKind kind, String annotation,
+  ) => CrossSiteEpisodeMatch(
+    episodeIndex: index,
+    episode: episodes[index],
+    kind: kind,
     unique: true,
-    annotation: '单集影片（按唯一一集匹配）',
+    annotation: annotation,
   );
+
+  int? matchedIndex;
+  for (final (index, episode) in episodes.indexed) {
+    if (episode.url.trim().isEmpty ||
+        _episodeNumber(episode.name, season) != number) {
+      continue;
+    }
+    if (matchedIndex != null) return null;
+    matchedIndex = index;
+  }
+  if (matchedIndex != null) {
+    return targetName == episodes[matchedIndex].name.trim()
+        ? match(matchedIndex, CrossSiteEpisodeMatchKind.sameName, '')
+        : match(matchedIndex, CrossSiteEpisodeMatchKind.normalizedName, '集名归一化匹配');
+  }
+
+  if (targetEpisodeNumber != 1 || targetEpisodeCount != 1 ||
+      episodes.length != 1 || episodes.single.url.trim().isEmpty ||
+      targetName.isEmpty || !isMovieEpisodeName(targetName) ||
+      !isMovieEpisodeName(episodes.single.name)) {
+    return null;
+  }
+  return match(0, CrossSiteEpisodeMatchKind.movieSingle, '单集影片（按唯一一集匹配）');
 }
 
 /// 方案 §3.5 的评分与置信度。只计分，不做同名 / 年份 / 类型的硬拒绝；
@@ -451,14 +464,16 @@ CrossSiteCandidate? evaluateCrossSiteCandidate({
   final episodeMatch = matchCrossSiteEpisode(
     source: source,
     targetEpisodeName: target.episodeName,
+    targetEpisodeNumber: target.episodeNumber,
     targetEpisodeCount: target.episodeCount,
+    season: target.identity.season,
   );
   if (episodeMatch == null) return null;
 
   final evidence = scoreCrossSiteMatch(
     target: target.item,
     candidate: candidateItem,
-    targetEpisodeName: target.episodeName,
+    targetEpisodeName: episodeMatch.episode.name,
     targetEpisodeCount: target.episodeCount,
     candidateEpisodeCount: source.episodes.length,
     candidateSiteKey: site.key,
@@ -778,20 +793,27 @@ CrossSiteCoarseType? _coarseTypeOfToken(String token) {
 // 集匹配 / 评分辅助
 // ---------------------------------------------------------------------------
 
-int? _targetEpisodeOrdinal(String episodeName) {
-  final halfWidth = _toHalfWidth(episodeName);
-  final patterns = <RegExp>[
-    RegExp(r'第\s*0*(\d{1,4})\s*[集话期回]'),
-    RegExp(r'\b(?:ep|e)\s*0*(\d{1,4})\b', caseSensitive: false),
-    RegExp(r'^\s*0*(\d{1,4})\s*$'),
-  ];
-  for (final pattern in patterns) {
-    final match = pattern.firstMatch(halfWidth);
-    if (match == null) continue;
-    final ordinal = int.tryParse(match.group(1)!);
-    if (ordinal != null && ordinal > 0) return ordinal;
+final _plainEpisodeNumber = RegExp(r'^(?:第\s*)?([零〇一二两三四五六七八九十\d]{1,6})(?:\s*[集话期回])?$');
+final _sizedEpisodePrefix = RegExp(r'^\s*\[\s*\d+(?:\.\d+)?\s*[kmg]b\s*\]\s*', caseSensitive: false);
+final _mediaFilename = RegExp(r'\.(?:iso|mp4|mkv|m2ts|avi|ts|mov|webm)$', caseSensitive: false);
+final _fileEpisodeNumber = RegExp(r'(?<![a-z\d])(?:s(\d{1,3})[ ._-]*)?e(?:p)?\s*(\d{1,4})(?![a-z\d])', caseSensitive: false);
+
+({int? season, int episode})? _episodeNumber(String label, int? titleSeason) {
+  final value = _toHalfWidth(label).trim();
+  if (containsCrossSiteContentMarker(value)) return null;
+  final plain = _plainEpisodeNumber.firstMatch(value);
+  if (plain != null) {
+    final number = _parseSeasonNumber(plain[1]!);
+    return number == null || number <= 0 ? null : (season: titleSeason, episode: number);
   }
-  return null;
+  final file = value.replaceFirst(_sizedEpisodePrefix, '');
+  final tokens = _fileEpisodeNumber.allMatches(file).toList();
+  if (tokens.length != 1) return null;
+  final token = tokens.single;
+  if (!_mediaFilename.hasMatch(file) && (token.start != 0 || token.end != file.length)) return null;
+  final number = int.parse(token[2]!);
+  return number <= 0 ? null :
+      (season: int.tryParse(token[1] ?? '') ?? titleSeason, episode: number);
 }
 
 int _episodeKindRank(CrossSiteEpisodeMatchKind kind) {

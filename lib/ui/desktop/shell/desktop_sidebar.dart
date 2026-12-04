@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+
+import '../../theme/app_appearance.dart';
 import '../../theme/app_icon_assets.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
@@ -14,6 +16,7 @@ import '../widgets/focus_ring.dart';
 /// - 全量支持键盘/无障碍焦点环（FocusRing）。
 class DesktopSidebar extends StatelessWidget {
   final VoidCallback onHomeTap;
+  final VoidCallback? onCatalogTap;
   final VoidCallback onHistoryTap;
   final VoidCallback onLiveTap;
   final VoidCallback onPushTap;
@@ -24,6 +27,7 @@ class DesktopSidebar extends StatelessWidget {
   const DesktopSidebar({
     super.key,
     required this.onHomeTap,
+    this.onCatalogTap,
     required this.onHistoryTap,
     required this.onLiveTap,
     required this.onPushTap,
@@ -46,38 +50,55 @@ class DesktopSidebar extends StatelessWidget {
       child: Column(
         children: [
           // 顶部：品牌微标与应用名称
-          Padding(
-            padding: const EdgeInsets.only(top: 4, bottom: 12),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 38,
-                  height: 38,
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(AppRadii.md),
-                    boxShadow: [
-                      BoxShadow(
-                        color: palette.accentInk.withValues(alpha: 0.15),
-                        blurRadius: 10,
-                        offset: const Offset(0, 2),
+          FocusRing(
+            onTap: onHomeTap,
+            semanticLabel: '返回首页',
+            borderRadius: BorderRadius.circular(ClassicTokens.mediumRadius),
+            child: Tooltip(
+              message: '返回首页',
+              excludeFromSemantics: true,
+              child: GestureDetector(
+                onTap: onHomeTap,
+                behavior: HitTestBehavior.opaque,
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 4, bottom: 12),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 38,
+                        height: 38,
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(
+                            palette.classic
+                                ? ClassicTokens.mediumRadius
+                                : AppRadii.md,
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: palette.accentInk.withValues(alpha: 0.15),
+                              blurRadius: 10,
+                              offset: const Offset(0, 2),
+                            ),
+                          ],
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: Image.asset(appIconAsset, fit: BoxFit.cover),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        '修狗TV',
+                        style: TextStyle(
+                          fontSize: AppType.caption,
+                          fontWeight: FontWeight.bold,
+                          color: palette.textTitle,
+                          letterSpacing: 0.8,
+                        ),
                       ),
                     ],
                   ),
-                  clipBehavior: Clip.antiAlias,
-                  child: Image.asset(appIconAsset, fit: BoxFit.cover),
                 ),
-                const SizedBox(height: 6),
-                Text(
-                  '修狗TV',
-                  style: TextStyle(
-                    fontSize: AppType.caption,
-                    fontWeight: FontWeight.bold,
-                    color: palette.textTitle,
-                    letterSpacing: 0.8,
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
 
@@ -95,13 +116,24 @@ class DesktopSidebar extends StatelessWidget {
             child: SingleChildScrollView(
               child: Column(
                 children: [
-                  _SidebarNavItem(
-                    icon: Icons.home_rounded,
-                    label: '首页',
-                    tooltip: '返回首页',
-                    onTap: onHomeTap,
-                  ),
-                  const SizedBox(height: 8),
+                  if (!palette.classic) ...[
+                    _SidebarNavItem(
+                      icon: Icons.home_rounded,
+                      label: '首页',
+                      tooltip: '返回首页',
+                      onTap: onHomeTap,
+                    ),
+                    const SizedBox(height: 8),
+                    if (onCatalogTap != null) ...[
+                      _SidebarNavItem(
+                        icon: Icons.video_library_outlined,
+                        label: '片库',
+                        tooltip: '浏览片库',
+                        onTap: onCatalogTap!,
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                  ],
                   _SidebarNavItem(
                     icon: Icons.history_rounded,
                     label: '历史',
@@ -142,7 +174,9 @@ class DesktopSidebar extends StatelessWidget {
           FocusRing(
             onTap: onSettingsTap,
             semanticLabel: '设置中心',
-            borderRadius: const BorderRadius.all(Radius.circular(AppRadii.sm)),
+            borderRadius: BorderRadius.circular(
+              palette.classic ? ClassicTokens.smallRadius : AppRadii.sm,
+            ),
             child: Tooltip(
               message: '设置中心',
               child: _SidebarSettingsButton(onTap: onSettingsTap),
@@ -182,7 +216,9 @@ class _SidebarNavItemState extends State<_SidebarNavItem> {
     return FocusRing(
       onTap: widget.onTap,
       semanticLabel: widget.label,
-      borderRadius: const BorderRadius.all(Radius.circular(AppRadii.md)),
+      borderRadius: BorderRadius.circular(
+        palette.classic ? ClassicTokens.mediumRadius : AppRadii.md,
+      ),
       child: Tooltip(
         message: widget.tooltip,
         waitDuration: const Duration(milliseconds: 500),
@@ -192,15 +228,14 @@ class _SidebarNavItemState extends State<_SidebarNavItem> {
           onExit: (_) => setState(() => _isHovered = false),
           child: GestureDetector(
             onTap: widget.onTap,
-            child: AnimatedContainer(
-              // 2026-10-27 实机反馈：hover 不做过渡（进入也不）。
-              duration: Duration.zero,
-              curve: AppMotion.ease,
+            child: Container(
               width: double.infinity,
               height: 58,
               decoration: BoxDecoration(
                 color: _isHovered ? palette.accentWash : Colors.transparent,
-                borderRadius: BorderRadius.circular(AppRadii.md),
+                borderRadius: BorderRadius.circular(
+                  palette.classic ? ClassicTokens.mediumRadius : AppRadii.md,
+                ),
                 border: Border.all(
                   color: _isHovered
                       ? palette.accentInk.withValues(alpha: 0.35)
@@ -270,14 +305,14 @@ class _SidebarSettingsButtonState extends State<_SidebarSettingsButton> {
       onExit: (_) => setState(() => _isHovered = false),
       child: GestureDetector(
         onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: Duration.zero,
-          curve: AppMotion.ease,
+        child: Container(
           width: double.infinity,
           padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
           decoration: BoxDecoration(
             color: _isHovered ? palette.hover : palette.raised,
-            borderRadius: BorderRadius.circular(AppRadii.sm),
+            borderRadius: BorderRadius.circular(
+              palette.classic ? ClassicTokens.smallRadius : AppRadii.sm,
+            ),
             border: Border.all(
               color: _isHovered ? palette.borderStrong : palette.border,
               width: 1.0,

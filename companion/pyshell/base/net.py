@@ -178,6 +178,9 @@ class _HttpClient:
     def __init__(self, cookies=None):
         self._closed = False
         self._cookies = cookies
+        # Opt-in requests share only this client's in-memory jar. Sessions retain
+        # their existing always-on jar, independent of the parent runtime.
+        self._request_cookies = cookies if cookies is not None else SessionCookies()
         self._http_lock = threading.Lock()
         self._active_http = set()
         self._scope = CancelScope()
@@ -194,8 +197,9 @@ class _HttpClient:
                      "body", "postType", "redirect", "callTimeout", "cookie"}
         if options.keys() - supported:
             raise NotImplementedError("unsupported network option")
-        if options.get("cookie", False) is not False:
-            raise NotImplementedError("shared WebView cookies are not available")
+        cookie = options.get("cookie", False)
+        if type(cookie) is not bool:
+            raise ValueError("cookie must be a bool")
         redirect = options.get("redirect", True)
         if type(redirect) not in (bool, int) or redirect not in (False, True):
             raise ValueError("redirect must be a bool or integer 0 or 1")
@@ -204,9 +208,10 @@ class _HttpClient:
         url = _request_url(url, options.get("params"))
         headers = _headers(options.get("headers"))
         method, body = _request_body(options, headers)
-        return url, method, body, headers, bool(redirect), timeout, call_timeout
+        cookies = self._request_cookies if cookie else self._cookies
+        return url, method, body, headers, bool(redirect), timeout, call_timeout, cookies
 
-    def _open_http(self, url, method, body, headers, redirect, timeout, call_timeout):
+    def _open_http(self, url, method, body, headers, redirect, timeout, call_timeout, cookies):
         scope = current_scope()
 
         def release(connection):
@@ -214,7 +219,7 @@ class _HttpClient:
             if scope is not None:
                 scope.discard(connection)
 
-        connection = HttpExchange(timeout, call_timeout, release, self._cookies)
+        connection = HttpExchange(timeout, call_timeout, release, cookies)
         try:
             if scope is not None:
                 scope.add(connection)
@@ -299,8 +304,7 @@ class _HttpClient:
             connections = tuple(self._active_http)
             self._active_http.clear()
         actions = [connection.close for connection in connections]
-        if self._cookies is not None:
-            actions.append(self._cookies.close)
+        actions.append(self._request_cookies.close)
         actions.append(self._scope.close)
         close_all(actions)
 

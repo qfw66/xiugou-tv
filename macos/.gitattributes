@@ -1,0 +1,3 @@
+# CocoaPods 按 Podfile 的原始字节计算锁文件校验值。
+/Podfile text eol=lf
+/Podfile.lock text eol=lf

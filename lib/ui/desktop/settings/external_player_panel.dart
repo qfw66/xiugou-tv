@@ -34,29 +34,29 @@ class _ExternalPlayerSettingsCardState
         selected = await picker();
       } else {
         final file = await openFile(
-          acceptedTypeGroups: const [
-            XTypeGroup(label: 'Windows 播放器程序', extensions: ['exe']),
-          ],
+          acceptedTypeGroups: Platform.isMacOS
+              ? const []
+              : const [
+                  XTypeGroup(label: 'Windows 播放器程序', extensions: ['exe']),
+                ],
           confirmButtonText: '选择播放器',
         );
         selected = file?.path;
       }
       if (!mounted || selected == null) return;
       final path = selected.trim();
-      if (!RegExp(r'^[a-zA-Z]:[\\/]').hasMatch(path) ||
-          !path.toLowerCase().endsWith('.exe')) {
-        setState(() => _error = '请选择本机绝对路径下的 .exe 播放器文件。');
-        return;
-      }
+      ExternalPlayerLauncher().validateExecutable(path);
       final name = path.replaceAll('\\', '/').split('/').last.toLowerCase();
       final kind = switch (name) {
-        'mpv.exe' => ExternalPlayerKind.mpv,
-        'vlc.exe' => ExternalPlayerKind.vlc,
+        'mpv.exe' || 'mpv' || 'mpv.app' => ExternalPlayerKind.mpv,
+        'vlc.exe' || 'vlc' || 'vlc.app' => ExternalPlayerKind.vlc,
         _ => ExternalPlayerKind.generic,
       };
       widget.onChanged(
         ExternalPlayerSettings(executablePath: path, kind: kind),
       );
+    } on ExternalPlayerLaunchException catch (error) {
+      if (mounted) setState(() => _error = error.message);
     } catch (_) {
       if (mounted) setState(() => _error = '无法打开文件选择器，请重试。');
     } finally {
@@ -100,7 +100,9 @@ class _ExternalPlayerSettingsCardState
                         ),
                       )
                     : const Icon(Icons.folder_open_rounded, size: 16),
-                label: Text(_selecting ? '正在选择…' : '选择 .exe 程序'),
+                label: Text(_selecting
+                    ? '正在选择…'
+                    : Platform.isMacOS ? '选择播放器应用' : '选择 .exe 程序'),
               ),
               TextButton(
                 key: const ValueKey('external-player-clear'),

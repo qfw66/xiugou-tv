@@ -191,6 +191,7 @@ class _Artwork extends StatelessWidget {
     this.preferredImage,
     this.resumeCovers,
     this.hero = false,
+    this.waitingForPreferred = false,
   });
 
   final String title;
@@ -203,6 +204,7 @@ class _Artwork extends StatelessWidget {
     Future<String?> Function()? load,
   })? resumeCovers;
   final bool hero;
+  final bool waitingForPreferred;
 
   @override
   Widget build(BuildContext context) {
@@ -240,27 +242,21 @@ class _Artwork extends StatelessWidget {
       ),
     );
     if (hero) {
-      return _HeroFirstFrame(
+      Widget fallback() => _HeroFirstFrame(
         provider: image,
-        builder: (base) {
-          final fallback = base == null
-              ? placeholder
-              : _heroImage(base, alignment: const Alignment(0, -.28));
-          // A decoded landscape cover from the source is already suitable.
-          final still = preferredImage;
-          if (still == null ||
-              (base != null && base.image.width > base.image.height)) {
-            return fallback;
+        builder: (frame, _) => frame == null
+            ? placeholder
+            : _heroImage(frame, alignment: const Alignment(0, -.28)),
+      );
+      final still = preferredImage;
+      if (still == null) return waitingForPreferred ? placeholder : fallback();
+      return _HeroFirstFrame(
+        provider: still,
+        builder: (frame, settled) {
+          if (frame != null && frame.image.width > frame.image.height) {
+            return _heroImage(frame);
           }
-          return _HeroFirstFrame(
-            provider: still,
-            builder: (frame) {
-              if (frame != null && frame.image.width > frame.image.height) {
-                return _heroImage(frame);
-              }
-              return fallback;
-            },
-          );
+          return settled ? fallback() : placeholder;
         },
       );
     }
@@ -349,7 +345,7 @@ class _HeroFirstFrame extends StatefulWidget {
   const _HeroFirstFrame({required this.provider, required this.builder});
 
   final ImageProvider? provider;
-  final Widget Function(ImageInfo?) builder;
+  final Widget Function(ImageInfo?, bool settled) builder;
 
   @override
   State<_HeroFirstFrame> createState() => _HeroFirstFrameState();
@@ -359,12 +355,16 @@ class _HeroFirstFrameState extends State<_HeroFirstFrame> {
   ImageStream? _stream;
   ImageInfo? _frame;
   bool _listening = false;
+  bool _settled = false;
   late final _listener = ImageStreamListener(
     (frame, _) {
       _stopListening();
-      setState(() => _replaceFrame(frame));
+      setState(() { _settled = true; _replaceFrame(frame); });
     },
-    onError: (_, _) => _stopListening(),
+    onError: (_, _) {
+      _stopListening();
+      setState(() => _settled = true);
+    },
   );
 
   @override
@@ -386,6 +386,7 @@ class _HeroFirstFrameState extends State<_HeroFirstFrame> {
     if (next?.key == _stream?.key) return;
     _stopListening(ignorePendingError: true);
     _stream = next;
+    _settled = next == null;
     if (next == null) {
       _replaceFrame(null);
     } else {
@@ -421,5 +422,5 @@ class _HeroFirstFrameState extends State<_HeroFirstFrame> {
   }
 
   @override
-  Widget build(BuildContext context) => widget.builder(_frame);
+  Widget build(BuildContext context) => widget.builder(_frame, _settled);
 }

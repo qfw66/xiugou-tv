@@ -24,15 +24,15 @@ class DanmakuSourceDropdown extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final configured = configuredDanmakuSources(customBase: customBase);
-    final sources = configured.length > 1
-        ? [DanmakuSource.automatic, ...configured]
-        : configured.isNotEmpty
-            ? configured
-            : [DanmakuSource.primary];
-    final selected = sources.contains(source) ? source : sources.first;
+    // 保留真实偏好：配置缺失时不能把另一个接口显示为已选，尤其不能禁用唯一可用的自定义项。
+    final sources = <DanmakuSource>{
+      DanmakuSource.automatic,
+      ...configured,
+      source,
+    }.toList(growable: false);
     return DropdownButtonHideUnderline(
       child: DropdownButton<DanmakuSource>(
-        value: selected,
+        value: source,
         isExpanded: true,
         dropdownColor: palette.panel,
         borderRadius: BorderRadius.circular(AppRadii.md),
@@ -52,7 +52,7 @@ class DanmakuSourceDropdown extends StatelessWidget {
         onChanged: sources.length < 2
             ? null
             : (value) {
-                if (value != null && value != selected) onChanged(value);
+                if (value != null && value != source) onChanged(value);
               },
       ),
     );

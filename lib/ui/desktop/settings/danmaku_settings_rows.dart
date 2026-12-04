@@ -6,6 +6,7 @@ class _DanmakuSettingsRows extends StatelessWidget {
 
   final DanmakuSettings value;
   final ValueChanged<DanmakuSettings> onChanged;
+  static const _windowAreaDescription = '弹幕占用画面的范围（自上而下）';
 
   static String _areaLabel(double v) {
     for (final o in DanmakuSettings.areaOptions) {
@@ -118,7 +119,7 @@ class _DanmakuSettingsRows extends StatelessWidget {
           description:
               '${DanmakuSettings.mergeWindow.round()} 秒内内容相同的弹幕只显示一条，并标出条数（如「哈哈 x 3」）；'
               '全角半角、叠字、末尾标点不同也算相同',
-          trailing: Switch(
+          trailing: Switch.adaptive(
             key: const ValueKey('setting-danmaku-merge'),
             value: d.mergeDuplicates,
             onChanged: (v) => onChanged(d.copyWith(mergeDuplicates: v)),
@@ -127,7 +128,8 @@ class _DanmakuSettingsRows extends StatelessWidget {
         const _RowDivider(),
         SettingsRow(
           title: '显示区域',
-          description: '弹幕占用画面的范围（自上而下），当前：${_areaLabel(d.area)}',
+          description: '$_windowAreaDescription，当前：${_areaLabel(d.area)}',
+          searchDescription: _windowAreaDescription,
           trailing: _areaDropdown(
             'setting-danmaku-area',
             d.area,
@@ -220,6 +222,7 @@ class _DanmakuSettingsRows extends StatelessWidget {
           description: d.fontFamilyPath.trim().isEmpty
               ? '跟随系统默认字体；可选本地 .ttf / .otf / .ttc 文件（如思源黑体、柔光字体），只影响弹幕文字'
               : '当前：${danmakuFontDisplayName(d.fontFamilyPath)}（只影响弹幕文字，不动字幕）',
+          searchDescription: '点播和直播弹幕字体，选择本地 ttf otf ttc otc 文件或恢复系统默认，不影响字幕',
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [

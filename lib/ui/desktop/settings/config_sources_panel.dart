@@ -177,6 +177,8 @@ class _ConfigSourcesPanelState extends State<ConfigSourcesPanel> {
           (choices.isNotEmpty || _repo.homeSitePreference != null);
       final row = SettingsRow(
         title: '首页默认站源',
+        searchSelectLabels: false,
+        searchLabels: const ['自动选择'],
         description: _repo.currentVodConfig.sites.isEmpty
             ? '请先导入包含站点的配置'
             : '下次启动或切回此配置时生效；标题栏临时切站不会修改此偏好。「自动选择」= 没有固定站源时默认落在「豆瓣热播」。',
@@ -189,15 +191,17 @@ class _ConfigSourcesPanelState extends State<ConfigSourcesPanel> {
             -1: '自动选择',
             if (fallback != null) -2: '已失效：${_repo.homeSitePreference!.name}',
             for (var i = 0; i < choices.length; i++)
-              i: choices.where((site) => site.name == choices[i].name).length > 1
+              i:
+                  choices.where((site) => site.name == choices[i].name).length >
+                      1
                   ? '${choices[i].name}（${choices[i].key}）'
                   : choices[i].name,
           },
           onChanged: !enabled
               ? null
-              : (index) => unawaited(_setHomeSite(
-                  index == -1 ? null : choices[index], identity,
-                )),
+              : (index) => unawaited(
+                  _setHomeSite(index == -1 ? null : choices[index], identity),
+                ),
         ),
         footer:
             (sites.length < _repo.currentVodConfig.sites.length ||
@@ -402,17 +406,22 @@ class _ConfigSourcesPanelState extends State<ConfigSourcesPanel> {
         .where((e) => _categoryFilter == null || e.category == _categoryFilter)
         .toList();
 
+    const addLabel = '添加配置源';
+    const testAllLabel = '全部测试';
     return _PanelScaffold(
       title: '配置源管理',
       subtitle: '管理订阅地址与本地配置，测试连通性，一键切换、重新加载或导出',
       sourceSection: true,
       actions: [
-        CurtainButton(
-          label: '添加配置源',
-          icon: Icons.add_rounded,
-          onPressed: _loadingKey == null
-              ? () => widget.onAddConfig(context)
-              : null,
+        SettingsSearchTarget(
+          title: addLabel,
+          child: CurtainButton(
+            label: addLabel,
+            icon: Icons.add_rounded,
+            onPressed: _loadingKey == null
+                ? () => widget.onAddConfig(context)
+                : null,
+          ),
         ),
       ],
       children: [
@@ -435,16 +444,19 @@ class _ConfigSourcesPanelState extends State<ConfigSourcesPanel> {
           collection: SourceCollectionCard(
             title: '配置源历史（${sources.length}）',
             actions: [
-              FocusOutline(
-                radius: AppRadii.pill,
-                child: TextButton.icon(
-                  key: const ValueKey('config-source-test-all'),
-                  style: sourceTextActionStyle(context, secondary: true),
-                  icon: const Icon(Icons.network_check_outlined, size: 14),
-                  label: Text(_testingAll ? '测试中…' : '全部测试'),
-                  onPressed: _testingAll || sources.isEmpty
-                      ? null
-                      : () => _probeAll(sources),
+              SettingsSearchTarget(
+                title: testAllLabel,
+                child: FocusOutline(
+                  radius: AppRadii.pill,
+                  child: TextButton.icon(
+                    key: const ValueKey('config-source-test-all'),
+                    style: sourceTextActionStyle(context, secondary: true),
+                    icon: const Icon(Icons.network_check_outlined, size: 14),
+                    label: Text(_testingAll ? '测试中…' : testAllLabel),
+                    onPressed: _testingAll || sources.isEmpty
+                        ? null
+                        : () => _probeAll(sources),
+                  ),
                 ),
               ),
             ],

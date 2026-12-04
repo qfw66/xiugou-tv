@@ -17,6 +17,8 @@ import 'core/settings/models/network_preferences.dart';
 import 'core/settings/settings_repository.dart';
 import 'core/storage/app_data_reset.dart';
 import 'core/storage/data_directory_manager.dart';
+import 'ui/desktop/dialogs/desktop_close_choice_dialog.dart';
+import 'ui/desktop/widgets/app_message.dart';
 import 'ui/desktop/window/desktop_controls_controller.dart';
 import 'ui/desktop/window/desktop_integration.dart';
 import 'ui/desktop/window/desktop_window_manager.dart';
@@ -58,7 +60,7 @@ Future<void> main() async {
     };
 
     final configRepository = ConfigRepository(fallbackHomeSite: builtinDoubanSite);
-    await configRepository.initialize();
+    await configRepository.initialize(refreshSubscription: false);
 
     final settingsRepository = SettingsRepository();
     await settingsRepository.initialize(
@@ -77,14 +79,14 @@ Future<void> main() async {
     settingsRepository.historyPreferencesStream.listen(
         (preferences) => configRepository.setHistoryIncognito(preferences.incognito));
     void applyNetworkPreferences(NetworkPreferences preferences) {
-      HttpClientFactory.configureOutboundProxy(preferences,
-          systemProxy: DanmakuApi.systemProxy);
+      HttpClientFactory.configureOutboundProxy(preferences);
       HttpClientFactory.configureDoh(preferences.endpoint);
     }
 
     HttpClientFactory.installGlobalOverrides();
     applyNetworkPreferences(settingsRepository.networkPreferences);
     settingsRepository.networkPreferencesStream.listen(applyNetworkPreferences);
+    unawaited(configRepository.refreshSavedSubscription());
 
     final companionManager = CompanionProcessManager();
     // §59 站源直连被重置时改走 Windows 系统代理（只在系统代理开启时生效）
@@ -98,8 +100,13 @@ Future<void> main() async {
       manager: companionManager,
     );
     ProviderContainer? appScope;
+    var localServicesStarted = false;
     final windowManager = DesktopWindowManager(
       configRepository: configRepository,
+      chooseClose: showDesktopCloseChoiceDialog,
+      dismissCloseChoice: dismissDesktopCloseChoiceDialog,
+      showCloseError: (message) =>
+          showAppMessage(message, type: AppMessageType.error),
       beforeClose: () async {
         final scope = appScope;
         final spec = scope?.read(activePlaySpecProvider);
@@ -117,6 +124,9 @@ Future<void> main() async {
         await writeProgress?.timeout(const Duration(milliseconds: 500),
             onTimeout: () {});
         await playbackLease.dispose();
+        if (scope != null) {
+          await scope.read(liveRepositoryProvider).shutdown();
+        }
         await companionManager.shutdown();
       },
     );
@@ -136,10 +146,12 @@ Future<void> main() async {
       AppThemeMode.system =>
         WidgetsBinding.instance.platformDispatcher.platformBrightness,
     };
+    final classic = settingsRepository.activeAppearanceProfile == AppearanceProfile.classic;
+    final initialPalette = initialBrightness == Brightness.dark
+        ? (classic ? AppPalette.classicDark : AppPalette.dark)
+        : (classic ? AppPalette.classicLight : AppPalette.light);
     await windowManager.initialize(
-      backgroundColor: initialBrightness == Brightness.dark
-          ? AppPalette.dark.background
-          : AppPalette.light.background,
+      backgroundColor: initialPalette.background,
       iconPath: appIconFilePath(),
     );
     // Startup readiness owns the same queue. Do not await tray reconciliation
@@ -180,6 +192,14 @@ Future<void> main() async {
         ],
         child: Builder(builder: (context) {
           appScope = ProviderScope.containerOf(context, listen: false);
+          if (!localServicesStarted) {
+            localServicesStarted = true;
+            unawaited(appScope!.read(liveRepositoryProvider)
+                .restoreLocalServices().then<void>((_) {},
+                    onError: (Object _, StackTrace __) {
+              ErrorLog.instance.record('直播服务', '启动恢复失败，请在直播脚本服务中重试');
+            }));
+          }
           return const XiugouTvApp();
         }),
       ),

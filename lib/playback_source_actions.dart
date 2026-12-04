@@ -219,12 +219,7 @@ Future<void> _recoverCrossSitePlayback(
     if (!canContinue()) return;
     ref.read(lineSwitchNoticeProvider.notifier).state = '正在其他站点查找同片同集…';
     final api = ref.read(siteApiProvider);
-    final target = CrossSiteTarget(
-      item: session.item,
-      episodeName: session.episodes[session.index].name,
-      episodeCount: session.episodes.length,
-      siteKey: session.site!.key,
-    );
+    final target = _crossSiteTargetFor(session);
     final sourceId = VodItem.validDoubanId(session.item.doubanId);
     final expected = sites.map((site) => site.key).toSet();
     final completed = <String>{};
@@ -666,6 +661,14 @@ Future<void> _switchPlaybackQuality(Ref ref, int index) async {
   }
 }
 
+CrossSiteTarget _crossSiteTargetFor(PlaybackSession session) => CrossSiteTarget(
+      item: session.item,
+      episodeName: session.episodes[session.index].name,
+      episodeNumber: session.episodeNumber,
+      episodeCount: session.episodes.length,
+      siteKey: session.site?.key,
+    );
+
 /// Cross-site search entry: the play that failed to start, or the live session.
 class _SourceSearchTarget {
   const _SourceSearchTarget(this.session,
@@ -743,23 +746,23 @@ Future<void> _switchPlaybackSource(
   // Live screens switch channel or line; a cross-site VOD search does not apply.
   if (target.isLive) return;
   final session = target.session;
-  if (session.site == null || session.episodes.isEmpty) {
+  if (session.site == null ||
+      session.index < 0 || session.index >= session.episodes.length) {
     ref.read(lineSwitchNoticeProvider.notifier).state =
         '当前没有可换源的播放信息，请返回后重试';
     return;
   }
   final owner = _SourceChangeOwner(ref, PlaybackSourceChangeKind.source);
+  _SourcePlaybackSnapshot? snapshot;
+  var switched = false;
+  String? failure;
   try {
     owner.status('正在其他站点查找同片同集…');
     final result = await CrossSiteSearchService(
             searchEngine: ref.read(searchEngineProvider),
             siteApi: ref.read(siteApiProvider))
         .search(
-            target: CrossSiteTarget(
-                item: session.item,
-                episodeName: session.episodes[session.index].name,
-                episodeCount: session.episodes.length,
-                siteKey: session.site!.key),
+            target: _crossSiteTargetFor(session),
             sites: owner.config.sites,
             cancelToken: owner.cancelToken);
     if (!owner.isCurrent) return;
@@ -773,38 +776,61 @@ Future<void> _switchPlaybackSource(
                   : '没有找到可信的同片同集，当前播放已保留';
       return;
     }
-    CrossSiteCandidate? candidate;
-    if (candidates.length == 1 &&
-        candidates.single.confidence == CrossSiteConfidence.high) {
-      candidate = candidates.single;
-    } else {
-      owner.status('请选择播放来源');
-      // Cancellation does not wait for an unanswered dialog.
-      final cancelled = Completer<CrossSiteCandidate?>();
-      owner.cancelToken.onCancel(() {
-        if (!cancelled.isCompleted) cancelled.complete(null);
-      });
-      candidate = await Future.any([choose(candidates), cancelled.future]);
+    final remaining = [...candidates];
+    while (remaining.isNotEmpty && owner.isCurrent) {
+      final CrossSiteCandidate? candidate;
+      if (remaining.length == 1 &&
+          remaining.single.confidence == CrossSiteConfidence.high) {
+        candidate = remaining.single;
+      } else {
+        owner.status('请选择播放来源');
+        candidate = await owner.wait(choose(List.unmodifiable(remaining)));
+      }
+      if (!owner.isCurrent || candidate == null || !remaining.remove(candidate)) return;
+      owner.status('正在解析${candidate.site.name}…');
+      final MediaPlaySpec resolved;
+      try {
+        resolved = await _resolveCrossSitePlayback(ref, owner.config,
+            candidate, owner.cancelToken);
+      } catch (error) {
+        if (_isSourceCancellation(error) || !owner.isCurrent) rethrow;
+        failure = '候选均无法播放，当前会话已保留';
+        continue;
+      }
+      if (!owner.isCurrent) return;
+      if (snapshot == null) {
+        final tracker = ref.read(playbackHistoryTrackerProvider);
+        await tracker.flush();
+        if (!owner.isCurrent) return;
+        snapshot = _SourcePlaybackSnapshot(ref);
+        tracker.track(null, flushPrevious: false);
+      }
+      switched = await _openCrossSitePlayback(ref, owner, session, candidate, resolved,
+          pendingPosition: target.resumePosition, manualSnapshot: snapshot);
+      if (switched) return;
+      failure = '候选均无法播放，当前会话已保留';
     }
-    if (!owner.isCurrent || candidate == null) return;
-    owner.status('正在解析${candidate.site.name}…');
-    final resolved = await _resolveCrossSitePlayback(ref, owner.config,
-        candidate, owner.cancelToken);
-    await _openCrossSitePlayback(ref, owner, session, candidate, resolved,
-        pendingPosition: target.resumePosition);
   } catch (error) {
-    if (owner.ownsPlayback) {
-      ref.read(lineSwitchNoticeProvider.notifier).state =
-          _isSourceCancellation(error) ? '已取消换源' : '换源失败，当前会话已保留';
-    }
+    failure = _isSourceCancellation(error) ? '已取消换源' : '换源失败，当前会话已保留';
   } finally {
-    owner.dispose();
+    try {
+      if (!switched && owner.ownsPlayback && snapshot != null) {
+        await snapshot.restore(ref, owner);
+      }
+      if (owner.ownsPlayback && !switched &&
+          ref.read(_sourceRecoverySnapshotProvider) == null) {
+        final notice = owner.cancelToken.isCancelled ? '已取消换源' : failure;
+        if (notice != null) ref.read(lineSwitchNoticeProvider.notifier).state = notice;
+      }
+    } finally {
+      owner.dispose();
+    }
   }
 }
 
 Future<MediaPlaySpec> _resolveCrossSitePlayback(Ref ref, VodConfig config,
     CrossSiteCandidate candidate, SearchCancelToken token) =>
-    PlaybackResolutionBudget(const Duration(seconds: 20), owner: token)
+    PlaybackResolutionBudget(PlaybackResolutionBudget.singleLine, owner: token)
         .resolve((request) => ref.read(siteApiProvider).resolvePlayback(candidate.site,
             id: candidate.episodeMatch.episode.url, flag: candidate.source.name,
             preferredQualityName: ref
@@ -816,11 +842,12 @@ Future<bool> _openCrossSitePlayback(Ref ref, _SourceChangeOwner owner,
     PlaybackSession session, CrossSiteCandidate candidate, MediaPlaySpec resolved,
     {Duration? autoPosition,
     Duration? pendingPosition,
+    _SourcePlaybackSnapshot? manualSnapshot,
     bool Function()? canContinue,
     bool Function()? ownsOriginal}) async {
   bool isCurrent() => owner.isCurrent && (canContinue?.call() ?? true);
   if (!isCurrent()) return false;
-  final snapshot = _SourcePlaybackSnapshot(ref, resumePosition: autoPosition);
+  final snapshot = manualSnapshot ?? _SourcePlaybackSnapshot(ref, resumePosition: autoPosition);
   // An initial preparation error may still have unrelated media behind it.
   final continuing = identical(session, ref.read(activePlaybackSessionProvider));
   // A failed start-up left no playhead of its own: keep the breakpoint it was
@@ -831,11 +858,9 @@ Future<bool> _openCrossSitePlayback(Ref ref, _SourceChangeOwner owner,
       title: '${candidate.item.name} - ${candidate.episodeName} (${candidate.source.name})',
       startPosition: position);
   final tracker = ref.read(playbackHistoryTrackerProvider);
-  // A failed native open may have reset the engine's position. Its events are
-  // not a new progress sample for the original record.
-  if (autoPosition == null) await tracker.flush();
-  if (!isCurrent()) return false;
-  tracker.track(null, flushPrevious: false);
+  if (manualSnapshot == null) {
+    tracker.track(null, flushPrevious: false);
+  }
   owner.status('正在启动${candidate.site.name}…');
   final engine = ref.read(playerEngineProvider);
   try {
@@ -845,17 +870,13 @@ Future<bool> _openCrossSitePlayback(Ref ref, _SourceChangeOwner owner,
           ownsPlayback: () => owner.ownsPlayback && (ownsOriginal?.call() ?? true)),
     ).load(target, isCurrent: isCurrent);
     if (!isCurrent()) throw const PlaybackSourceCancelled();
-    if (autoPosition != null &&
-        (!identical(engine.currentSpec, target) ||
-            engine.status == PlaybackStatus.error)) {
+    if (!identical(engine.currentSpec, target) ||
+        engine.status == PlaybackStatus.error) {
       throw const PlaybackSourceFailure('新线路在确认播放前失败');
     }
   } catch (error) {
-    if (owner.ownsPlayback && (ownsOriginal?.call() ?? true)) {
-      if (autoPosition == null) {
-        ref.read(lineSwitchNoticeProvider.notifier).state =
-            error is PlaybackSourceCancelled ? '已取消换源' : '换源失败，当前会话已保留';
-      }
+    if (manualSnapshot == null &&
+        owner.ownsPlayback && (ownsOriginal?.call() ?? true)) {
       await snapshot.restore(ref, owner, stillOwnsSession: ownsOriginal);
       if (autoPosition != null && owner.ownsPlayback &&
           identical(session, ref.read(activePlaybackSessionProvider)) &&
@@ -892,6 +913,7 @@ Future<bool> _openCrossSitePlayback(Ref ref, _SourceChangeOwner owner,
       sourceName: candidate.source.name,
       episodes: candidate.source.episodes,
       index: candidate.episodeMatch.episodeIndex,
+      episodeNumber: session.episodeNumber,
       site: candidate.site,
       sources: candidate.detail.sources,
       sourceIndex: candidate.sourceIndex,
@@ -910,38 +932,4 @@ Future<bool> _openCrossSitePlayback(Ref ref, _SourceChangeOwner owner,
   ref.read(lineSwitchNoticeProvider.notifier).state =
       '已换到「${candidate.site.name}」 · ${candidate.episodeName}';
   return true;
-}
-
-Future<CrossSiteCandidate?> _choosePlaybackSource(BuildContext context,
-    WidgetRef ref, List<CrossSiteCandidate> candidates) async {
-  final token = ref.read(playbackSourceChangeProvider)?.cancelToken;
-  final navigator = Navigator.of(context, rootNavigator: true);
-  final route = AppDialogRoute<CrossSiteCandidate>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-            title: const Text('选择播放来源'),
-            content: SizedBox(
-                width: 440,
-                child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  for (final candidate in candidates)
-                    ListTile(
-                      title: Text(
-                          '${candidate.site.name} · ${candidate.item.name}'),
-                      subtitle: Text(
-                          '${candidate.source.name} · ${candidate.episodeName}'
-                          '${candidate.item.year?.isNotEmpty == true ? ' · ${candidate.item.year}' : ''}'
-                          '\n${candidate.confidence == CrossSiteConfidence.high ? '匹配度高' : '请确认同片同集'}'),
-                      onTap: () => Navigator.of(dialogContext).pop(candidate),
-                    ),
-                ])),
-            actions: [
-              TextButton(
-                  onPressed: () => Navigator.of(dialogContext).pop(),
-                  child: const Text('取消'))
-            ],
-          ));
-  token?.onCancel(() {
-    if (route.isActive) navigator.removeRoute(route);
-  });
-  return navigator.push(route);
 }

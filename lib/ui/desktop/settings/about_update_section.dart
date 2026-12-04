@@ -74,13 +74,15 @@ class AboutUpdateSection extends StatelessWidget {
     final version = currentVersion.startsWith('v')
         ? currentVersion
         : 'v$currentVersion';
+    const checkUpdateLabel = '点击检查更新';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         AboutLine(
           key: const ValueKey('about-check-update'),
           label: '当前版本',
-          tooltip: hasUpdate || downloading ? '查看更新' : '点击检查更新',
+          tooltip: hasUpdate || downloading ? '查看更新' : checkUpdateLabel,
+          searchLabels: const [checkUpdateLabel],
           // 有结果（新版本 / 下载中）时点开结果弹窗；否则发起检查
           onTap: checking
               ? null
@@ -126,7 +128,7 @@ class AboutUpdateSection extends StatelessWidget {
         AboutLine(
           label: '自动检查',
           description: '每次启动时检查一次更新，安装包优先通过可用镜像下载',
-          trailing: Switch(
+          trailing: Switch.adaptive(
             key: const ValueKey('about-auto-check'),
             value: preferences.autoCheck,
             onChanged: onAutoCheckChanged,
@@ -286,6 +288,7 @@ class AboutLine extends StatelessWidget {
     this.onTap,
     this.onLongPress,
     this.tooltip,
+    this.searchLabels = const [],
     this.danger = false,
     this.leader = true,
   });
@@ -297,6 +300,7 @@ class AboutLine extends StatelessWidget {
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
   final String? tooltip;
+  final List<String> searchLabels;
   final bool danger;
 
   /// 旧版虚线引导选项；幕布版由设置行统一布局。
@@ -310,6 +314,7 @@ class AboutLine extends StatelessWidget {
       title: label,
       titleColor: danger ? palette.danger : null,
       description: description ?? '',
+      searchLabels: searchLabels,
       controlWidth: trailing is Switch ? 56 : 260,
       trailing:
           trailing ??

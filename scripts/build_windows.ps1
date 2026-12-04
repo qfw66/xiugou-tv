@@ -308,6 +308,13 @@ foreach ($requiredPhpFile in @('php.exe', 'php8.dll', 'license.txt', 'readme-red
     }
 }
 Copy-Item -LiteralPath $PhpRuntimeDir -Destination $TargetCompanionDir -Recurse -Force
+foreach ($entry in Get-UdfEntries) {
+    $file = Join-Path (Join-Path $ProjectRoot 'companion/dist/udf') (Split-Path -Leaf $entry)
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item -LiteralPath $file).Length -eq 0) {
+        throw "Required UDF runtime file missing or empty: $entry"
+    }
+}
+Copy-Item -LiteralPath (Join-Path $ProjectRoot 'companion/dist/udf') -Destination $TargetCompanionDir -Recurse
 $BundledCompanionFiles = @(Get-ChildItem -LiteralPath $TargetCompanionDir -Recurse -File)
 Write-Host "  [+] Bundled companion-service.jar + $($CompanionLibJars.Count) runtime lib(s) + $($CompanionUnidbgJars.Count) guard-decrypt lib(s) ($($BundledCompanionFiles.Count) files total)." -ForegroundColor Green
 

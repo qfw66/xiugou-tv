@@ -79,7 +79,7 @@ class CompanionProcessManager implements CompanionRecoveryHost {
              ),
            ),
        _applicationDirectory = applicationDirectory == null
-           ? File(Platform.resolvedExecutable).parent.path
+           ? _bundledRuntimeDirectory()
            : p.normalize(p.absolute(applicationDirectory)),
        _systemUserHome =
            systemUserHome ??
@@ -88,6 +88,17 @@ class CompanionProcessManager implements CompanionRecoveryHost {
        _javaResolver = javaResolver,
        _processStarter = processStarter ?? _startAdopted,
        _log = log ?? CompanionLog.shared();
+
+  static String _bundledRuntimeDirectory() {
+    final directory = File(Platform.resolvedExecutable).parent.path;
+    final contents = p.dirname(directory);
+    if (Platform.isMacOS && p.basename(directory) == 'MacOS' &&
+        p.basename(contents) == 'Contents' &&
+        p.extension(p.dirname(contents)) == '.app') {
+      return p.join(contents, 'Resources', 'xiugou-runtime');
+    }
+    return directory;
+  }
 
   /// 默认启动方式：拉起后立即交给 Job Object，主程序崩溃 / 被强杀时整棵 companion 进程树随之终止。
   /// companion 的孙进程（密码服务、python）都是首次用到站点时才派生，晚于这里的收养，因此全部在 Job 内。

@@ -49,6 +49,8 @@ class SettingsRepository {
   bool _playSkipReadFailed = false;
   Future<void> _playSkipSaveChain = Future.value();
   AppearancePreferences _appearancePreferences = AppearancePreferences.none;
+  AppearanceProfile? _activeAppearanceProfile;
+  AppearanceProfile? _savedAppearanceProfile;
   bool _appearanceReadFailed = false;
   Future<void> _appearanceSaveChain = Future.value();
   NetworkPreferences _networkPreferences = const NetworkPreferences();
@@ -235,6 +237,17 @@ class SettingsRepository {
 
   AppearancePreferences get appearancePreferences => _appearancePreferences;
 
+  /// 本次启动采用的样式；保存或重新读取偏好不会热切换主界面。
+  AppearanceProfile get activeAppearanceProfile =>
+      _activeAppearanceProfile ?? AppearanceProfile.popular;
+
+  bool get appearanceRestartRequired =>
+      _appearancePreferences.profile != activeAppearanceProfile;
+
+  /// 当前选中的下次启动样式是否已落盘，独立于深浅色等其他外观设置。
+  bool get appearanceProfileSaved =>
+      _appearancePreferences.profile == _savedAppearanceProfile;
+
   /// 外观偏好文件读取失败（结构损坏等）；修复文件前禁止覆盖写入
   bool get appearanceReadFailed => _appearanceReadFailed;
 
@@ -334,11 +347,14 @@ class SettingsRepository {
       _appearancePreferences = await _storage.readAppearancePreferences() ??
           AppearancePreferences.none;
       _appearanceReadFailed = false;
+      _savedAppearanceProfile = _appearancePreferences.profile;
     } catch (_) {
       // 结构损坏：保留原文件，按默认外观运行，等待修复后重新读取
       _appearancePreferences = AppearancePreferences.none;
       _appearanceReadFailed = true;
+      _savedAppearanceProfile = null;
     }
+    _activeAppearanceProfile ??= _appearancePreferences.profile;
     _appearancePreferencesController.add(_appearancePreferences);
 
     try {
@@ -753,16 +769,20 @@ class SettingsRepository {
       _appearancePreferences = await _storage.readAppearancePreferences() ??
           AppearancePreferences.none;
       _appearanceReadFailed = false;
+      _savedAppearanceProfile = _appearancePreferences.profile;
     } catch (_) {
       _appearanceReadFailed = true;
+      _savedAppearanceProfile = null;
     }
     _appearancePreferencesController.add(_appearancePreferences);
   }
 
   Future<void> _persistAppearancePreferences() {
     final snapshot = _appearancePreferences;
-    final next = _enqueueSave(SettingsSaveTarget.appearance,
-        _appearanceSaveChain, () => _storage.saveAppearancePreferences(snapshot));
+    final next = _enqueueSave(SettingsSaveTarget.appearance, _appearanceSaveChain, () async {
+      await _storage.saveAppearancePreferences(snapshot);
+      _savedAppearanceProfile = snapshot.profile;
+    });
     _appearanceSaveChain = next;
     return next;
   }

@@ -35,7 +35,7 @@ class LiveSourceFilter extends StatelessWidget {
           label = '${source.name}（${suffix++}）';
         } while (reserved.contains(label));
       }
-      labels[source.id] = label;
+      labels[source.id] = source.serviceEnabled == false ? '$label（已停用）' : label;
     }
 
     Widget sourceLabel(String label) => Tooltip(

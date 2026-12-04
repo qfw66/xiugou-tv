@@ -10,6 +10,7 @@ import '../../theme/app_tokens.dart';
 class VodListView extends StatelessWidget {
   final List<VodItem> items;
   final ValueChanged<VodItem> onItemTap;
+  final ValueChanged<VodItem>? onItemSearch;
   final ScrollController? controller;
   final bool asSliver;
   final double gutter;
@@ -18,6 +19,7 @@ class VodListView extends StatelessWidget {
     super.key,
     required this.items,
     required this.onItemTap,
+    this.onItemSearch,
     this.controller,
     this.asSliver = false,
     this.gutter = AppSpacing.lg,
@@ -36,6 +38,12 @@ class VodListView extends StatelessWidget {
         key: ObjectKey(item),
         item: item,
         onTap: () => onItemTap(item),
+        onSearch: onItemSearch != null &&
+                !item.isFolder &&
+                (item.action?.trim().isEmpty ?? true) &&
+                item.name.trim().isNotEmpty
+            ? () => onItemSearch!(item)
+            : null,
       );
     }
 
@@ -69,8 +77,14 @@ class VodListView extends StatelessWidget {
 class _VodListRow extends StatefulWidget {
   final VodItem item;
   final VoidCallback onTap;
+  final VoidCallback? onSearch;
 
-  const _VodListRow({super.key, required this.item, required this.onTap});
+  const _VodListRow({
+    super.key,
+    required this.item,
+    required this.onTap,
+    this.onSearch,
+  });
 
   @override
   State<_VodListRow> createState() => _VodListRowState();
@@ -197,6 +211,7 @@ class _VodListRowState extends State<_VodListRow> {
       borderRadius: const BorderRadius.all(Radius.circular(AppRadii.md)),
       child: InkWell(
         onTap: widget.onTap,
+        onLongPress: widget.onSearch,
         canRequestFocus: false,
         borderRadius: BorderRadius.circular(AppRadii.md),
         hoverColor: Colors.transparent,
@@ -235,7 +250,9 @@ class _VodListRowState extends State<_VodListRow> {
                       fontWeight: FontWeight.w600,
                     ),
                     child: Tooltip(
-                      message: item.name,
+                      message: widget.onSearch == null
+                          ? item.name
+                          : '${item.name}\n长按左键搜索此片',
                       excludeFromSemantics: true,
                       child: Text(
                         item.name,

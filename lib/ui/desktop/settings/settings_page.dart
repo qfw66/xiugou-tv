@@ -28,8 +28,10 @@ import '../../../core/danmaku/danmaku_source.dart';
 import '../../../core/live/epg_repository.dart';
 import '../../../core/live/live_repository.dart';
 import '../../../core/live/live_source_history.dart';
+import '../../../core/live/local_live_services.dart';
 import '../../../core/player/models/player_settings.dart';
 import '../../../core/settings/models/appearance_preferences.dart';
+import '../../../core/player/external_player_launcher.dart';
 import '../../../core/settings/models/external_player_settings.dart';
 import '../../theme/app_icon_assets.dart';
 import '../../theme/app_palette.dart';
@@ -55,6 +57,7 @@ import '../../../core/settings/models/startup_preferences.dart';
 import '../../../core/settings/settings_repository.dart';
 import '../dialogs/depot_selection_dialog.dart';
 import '../dialogs/search_site_selection_dialog.dart';
+import '../dialogs/live_service_dialog.dart';
 import '../wallpaper/wallpaper_size_probe.dart';
 import 'about_easter_egg.dart';
 import 'about_update_section.dart';
@@ -64,10 +67,10 @@ import 'source_category_controls.dart';
 import 'source_history_table.dart';
 import 'tmdb_settings_card.dart';
 import '../keyboard/player_shortcuts.dart';
+import '../player/danmaku_font_picker.dart';
 import '../../../core/settings/models/desktop_controls_preferences.dart';
 import '../window/desktop_controls_controller.dart';
 import '../window/desktop_integration.dart';
-import '../player/danmaku_font_picker.dart';
 import '../components/curtain_button.dart';
 import '../components/curtain_gallery.dart';
 import '../components/curtain_panels.dart';
@@ -75,6 +78,9 @@ import '../components/curtain_selection.dart';
 import 'settings_controls.dart';
 import 'settings_dialog.dart';
 import 'settings_group.dart';
+import 'settings_search.dart';
+
+export 'settings_search.dart' show SettingsSection;
 
 part 'player_shortcuts_panel.dart';
 part 'external_player_panel.dart';
@@ -92,16 +98,10 @@ part 'about_settings_panel.dart';
 part 'settings_document.dart';
 part 'settings_feedback.dart';
 
-/// 设置中心分区
-enum SettingsSection {
-  configSources,
-  liveSources,
-  general,
-  appearance,
-  player,
-  shortcuts,
-  about,
-}
+typedef _SettingsSearchMatch = ({
+  SettingsSection section,
+  SettingsSearchEntry? entry,
+});
 
 /// Routes a host's existing window Back through the settings subview first.
 final class SettingsPageBackController {
@@ -132,6 +132,9 @@ class SettingsPage extends StatefulWidget {
   /// Requested section on mount or when the host changes this value.
   /// Without a live repository, a request for live sources opens config sources.
   final SettingsSection initialSection;
+
+  /// 宿主每次请求「关于」时递增，允许目标不变时重新打开。
+  final int aboutRequestId;
 
   /// Reports the active section as the user scrolls or chooses a section link,
   /// not host requests passed through [initialSection].
@@ -171,6 +174,7 @@ class SettingsPage extends StatefulWidget {
 
   /// 关于页「重置所有设置」（宿主注入：重置偏好后重启应用）；缺省不显示该行。
   final Future<void> Function()? onResetAll;
+  final Future<void> Function()? onRestart;
 
   /// §43 是否显示「弹幕」分组：缺省跟随本次构建是否配置了弹幕服务（可选功能，未配置就隐藏）
   final bool? danmakuAvailable;
@@ -194,6 +198,7 @@ class SettingsPage extends StatefulWidget {
     this.selectDepot,
     this.pickExportPath,
     this.initialSection = SettingsSection.configSources,
+    this.aboutRequestId = 0,
     this.onSectionChanged,
     this.playerSettingsApplication,
     this.playerEngine,
@@ -207,6 +212,7 @@ class SettingsPage extends StatefulWidget {
     this.pickWallpaperPath,
     this.updateSection,
     this.onResetAll,
+    this.onRestart,
     this.danmakuAvailable,
     this.companionSpiderApi,
     this.liveRepository,
@@ -225,6 +231,15 @@ class _SettingsPageState extends State<SettingsPage> {
   final _document = GlobalKey<_SettingsDocumentState>();
   final _aboutHeading = FocusNode(debugLabel: 'Settings: about');
   final _aboutEntry = FocusNode(debugLabel: 'Settings: about entry');
+  final _searchController = TextEditingController();
+  final _searchFocus = FocusNode(debugLabel: 'Settings: search');
+  final _resultFocus = FocusNode(canRequestFocus: false, skipTraversal: true);
+  final _searchIndex = SettingsSearchIndex();
+  late final _searchChanges = Listenable.merge([
+    _searchController,
+    _searchIndex,
+  ]);
+  int _aboutReveal = 0;
   late bool _showAbout;
 
   SettingsSection? get _requestedDocumentSection =>
@@ -260,8 +275,11 @@ class _SettingsPageState extends State<SettingsPage> {
       _detachBackController(oldWidget.backController);
       widget.backController?._page = this;
     }
-    if (oldWidget.initialSection != widget.initialSection) {
-      _showAbout = widget.initialSection == SettingsSection.about;
+    final showAbout = widget.initialSection == SettingsSection.about;
+    if (oldWidget.initialSection != widget.initialSection ||
+        (showAbout && oldWidget.aboutRequestId != widget.aboutRequestId)) {
+      ++_aboutReveal;
+      _showAbout = showAbout;
       if (_showAbout) _focusAbout();
     }
   }
@@ -276,31 +294,68 @@ class _SettingsPageState extends State<SettingsPage> {
     });
   }
 
-  void _selectSection(SettingsSection section) {
+  void _selectCompactSection(SettingsSection section) {
+    _searchController.clear();
+    _selectSection(section);
+  }
+
+  void _selectSection(SettingsSection section, {SettingsSearchEntry? entry}) {
+    ++_aboutReveal;
     if (section != SettingsSection.about) {
       if (!_showAbout) {
-        _document.currentState?.open(section);
+        _document.currentState?.open(section, entry: entry);
         return;
       }
       setState(() => _showAbout = false);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || _showAbout) return;
         if (_active.value == section) widget.onSectionChanged?.call(section);
-        _document.currentState?.open(section);
+        _document.currentState?.open(section, entry: entry);
       });
       return;
     }
-    if (_showAbout) return;
-    setState(() => _showAbout = true);
-    _focusAbout();
-    widget.onSectionChanged?.call(SettingsSection.about);
+    if (!_showAbout) {
+      setState(() => _showAbout = true);
+      if (entry == null) _focusAbout();
+      widget.onSectionChanged?.call(SettingsSection.about);
+    }
+    if (entry != null) unawaited(_revealAboutEntry(entry));
+  }
+
+  Future<void> _revealAboutEntry(SettingsSearchEntry entry) async {
+    final request = _aboutReveal;
+    await WidgetsBinding.instance.endOfFrame;
+    final anchor = entry.anchor;
+    if (!mounted || !_showAbout || _aboutReveal != request || !anchor.mounted) {
+      return;
+    }
+    final focusAtStart = FocusManager.instance.primaryFocus;
+    await Scrollable.ensureVisible(
+      anchor,
+      alignment: 0.08,
+      duration: AppMotion.durationOf(context, AppMotion.rowScroll),
+      curve: AppMotion.ease,
+    );
+    if (mounted &&
+        _showAbout &&
+        _aboutReveal == request &&
+        anchor.mounted &&
+        FocusManager.instance.primaryFocus == focusAtStart) {
+      entry.focusNode.requestFocus();
+    }
   }
 
   bool _returnFromAbout() {
     if (!_showAbout) return false;
+    ++_aboutReveal;
     setState(() => _showAbout = false);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && !_showAbout) _aboutEntry.requestFocus();
+      if (mounted && !_showAbout) {
+        final node = _searchController.text.trim().isNotEmpty
+            ? _searchFocus
+            : _aboutEntry;
+        node.requestFocus();
+      }
     });
     widget.onSectionChanged?.call(_availableSection(_active.value));
     return true;
@@ -315,15 +370,29 @@ class _SettingsPageState extends State<SettingsPage> {
     _detachBackController(widget.backController);
     _aboutHeading.dispose();
     _aboutEntry.dispose();
+    _searchController.dispose();
+    _searchFocus.dispose();
+    _resultFocus.dispose();
+    _searchIndex.dispose();
     _active.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) => CallbackShortcuts(
-    bindings: {const SingleActivator(LogicalKeyboardKey.escape): _back},
+    bindings: {
+      const SingleActivator(LogicalKeyboardKey.escape): () {
+        if ((_searchFocus.hasFocus || _resultFocus.hasFocus) &&
+            _searchController.text.isNotEmpty) {
+          _searchController.clear();
+          _searchFocus.requestFocus();
+        } else {
+          _back();
+        }
+      },
+    },
     child: FocusTraversalGroup(
-      policy: WidgetOrderTraversalPolicy(),
+      policy: OrderedTraversalPolicy(),
       child: _SettingsControlsTheme(
         child: ColoredBox(color: context.palette.bg, child: _buildLayout()),
       ),
@@ -338,12 +407,15 @@ class _SettingsPageState extends State<SettingsPage> {
         direction: compact ? Axis.vertical : Axis.horizontal,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          FocusTraversalGroup(
-            policy: WidgetOrderTraversalPolicy(),
-            child: ValueListenableBuilder<SettingsSection>(
-              valueListenable: _active,
-              builder: (_, active, _) =>
-                  _buildNavigation(compact, sections, active),
+          FocusTraversalOrder(
+            order: const NumericFocusOrder(0),
+            child: FocusTraversalGroup(
+              policy: WidgetOrderTraversalPolicy(),
+              child: ValueListenableBuilder<SettingsSection>(
+                valueListenable: _active,
+                builder: (_, active, _) =>
+                    _buildNavigation(compact, sections, active),
+              ),
             ),
           ),
           Expanded(
@@ -368,7 +440,11 @@ class _SettingsPageState extends State<SettingsPage> {
                               initialSection: _requestedDocumentSection,
                               sections: {
                                 for (final section in sections)
-                                  section: _buildSection(context, section),
+                                  section: SettingsSearchScope(
+                                    index: _searchIndex,
+                                    section: section,
+                                    child: _buildSection(context, section),
+                                  ),
                               },
                               active: _active,
                               onSectionChanged: widget.onSectionChanged,
@@ -376,19 +452,48 @@ class _SettingsPageState extends State<SettingsPage> {
                           ),
                         ),
                       ),
-                      if (_showAbout)
-                        SettingsFormTheme(
-                          child: AboutPanel(
-                            key: const ValueKey('settings-about'),
-                            playerEngine: widget.playerEngine,
-                            updateSection: widget.updateSection,
-                            onResetAll: widget.onResetAll,
-                            headingFocusNode: _aboutHeading,
-                            onBack:
-                                widget.hasWindowBack &&
-                                    widget.backController == null
-                                ? _back
-                                : null,
+                      Offstage(
+                        offstage: !_showAbout,
+                        child: ExcludeFocus(
+                          excluding: !_showAbout,
+                          child: TickerMode(
+                            enabled: _showAbout,
+                            child: SettingsSearchScope(
+                              index: _searchIndex,
+                              section: SettingsSection.about,
+                              child: SettingsFormTheme(
+                                child: AboutPanel(
+                                  key: const ValueKey('settings-about'),
+                                  playerEngine: widget.playerEngine,
+                                  updateSection: widget.updateSection,
+                                  onResetAll: widget.onResetAll,
+                                  headingFocusNode: _aboutHeading,
+                                  visible: _showAbout,
+                                  onBack:
+                                      widget.hasWindowBack &&
+                                          widget.backController == null
+                                      ? _back
+                                      : null,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (compact)
+                        Positioned(
+                          top: 0,
+                          left: AppSpacing.lg,
+                          right: AppSpacing.lg,
+                          child: FocusTraversalOrder(
+                            order: const NumericFocusOrder(1),
+                            child: FocusTraversalGroup(
+                              policy: WidgetOrderTraversalPolicy(),
+                              child: _buildCompactResults(
+                                sections,
+                                constraints.maxHeight,
+                              ),
+                            ),
                           ),
                         ),
                     ],
@@ -450,6 +555,7 @@ class _SettingsPageState extends State<SettingsPage> {
               widget.wallpaperStore ??
               WallpaperStore(probeSize: probeWallpaperImageSize),
           pickWallpaperPath: widget.pickWallpaperPath,
+          onRestart: widget.onRestart,
         ),
         SettingsSection.player => PlayerSettingsPanel(
           key: const ValueKey('settings-player'),
@@ -474,6 +580,154 @@ class _SettingsPageState extends State<SettingsPage> {
     SettingsSection.shortcuts: '快捷键',
     SettingsSection.about: '关于',
   };
+
+  List<_SettingsSearchMatch> _searchResults(
+    List<SettingsSection> sections,
+    String input,
+  ) {
+    final query = SettingsSearchQuery(input);
+    if (query.isEmpty) return [];
+    final available = {...sections, SettingsSection.about};
+    String title(_SettingsSearchMatch result) =>
+        result.entry?.title ?? _sectionNames[result.section]!;
+    return <_SettingsSearchMatch>[
+      for (final section in available)
+        if (query.matches([_sectionNames[section]!]))
+          (section: section, entry: null),
+      for (final entry in _searchIndex.entries)
+        if (available.contains(entry.section) &&
+            query.matches(entry.text) &&
+            // A matching section link already opens its own heading.
+            (entry.title != _sectionNames[entry.section] ||
+                !query.matches([entry.title])))
+          (section: entry.section, entry: entry),
+    ]..sort((a, b) {
+      final byRank = query.rank(title(a)).compareTo(query.rank(title(b)));
+      if (byRank != 0) return byRank;
+      final bySection = a.section.index.compareTo(b.section.index);
+      return bySection != 0 ? bySection : title(a).compareTo(title(b));
+    });
+  }
+
+  void _activateSearch(_SettingsSearchMatch result, {required bool compact}) {
+    if (!compact) {
+      _selectSection(result.section, entry: result.entry);
+      return;
+    }
+    // A keyboard-activated result loses its focus node when the popup closes.
+    _searchFocus.requestFocus();
+    _searchController.clear();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _selectSection(result.section, entry: result.entry);
+    });
+  }
+
+  Widget _buildSearchField(
+    List<SettingsSection> sections, {
+    required bool compact,
+  }) => TextField(
+    key: const ValueKey('settings-search'),
+    controller: _searchController,
+    focusNode: _searchFocus,
+    textInputAction: TextInputAction.search,
+    onEditingComplete: () {},
+    onSubmitted: (text) {
+      final matches = _searchResults(sections, text);
+      if (matches.length == 1) {
+        _activateSearch(matches.single, compact: compact);
+      }
+    },
+    decoration: InputDecoration(
+      labelText: '搜索设置',
+      isDense: true,
+      prefixIcon: const Icon(Icons.search_rounded, size: 18),
+      prefixIconConstraints: const BoxConstraints(minWidth: 34, minHeight: 48),
+      suffixIcon: _searchController.text.isEmpty
+          ? null
+          : IconButton(
+              tooltip: '清除搜索',
+              icon: const Icon(Icons.close_rounded, size: 18),
+              onPressed: () {
+                _searchController.clear();
+                _searchFocus.requestFocus();
+              },
+            ),
+    ),
+  );
+
+  Widget _buildSearchResults(
+    List<SettingsSection> sections, {
+    required bool compact,
+  }) {
+    final matches = _searchResults(sections, _searchController.text);
+    return Focus(
+      focusNode: _resultFocus,
+      includeSemantics: false,
+      child: SingleChildScrollView(
+        key: const ValueKey('settings-search-results'),
+        primary: false,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (matches.isEmpty)
+              Semantics(
+                liveRegion: true,
+                child: Padding(
+                  padding: const EdgeInsets.all(AppSpacing.md),
+                  child: Text(
+                    '没有匹配的设置',
+                    style: TextStyle(
+                      color: context.palette.t2,
+                      fontSize: AppType.label,
+                    ),
+                  ),
+                ),
+              ),
+            for (final result in matches)
+              _SectionTab(
+                key: result.entry == null
+                    ? ValueKey('settings-search-section:${result.section.name}')
+                    : ObjectKey(result.entry!.anchor),
+                label: result.entry?.title ?? _sectionNames[result.section]!,
+                detail: result.entry == null
+                    ? null
+                    : _sectionNames[result.section],
+                icon: _sectionIcons[result.section]!,
+                selected: false,
+                onTap: () => _activateSearch(result, compact: compact),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCompactResults(
+    List<SettingsSection> sections,
+    double height,
+  ) => ListenableBuilder(
+    listenable: _searchChanges,
+    builder: (context, _) {
+      if (_searchController.text.trim().isEmpty) return const SizedBox.shrink();
+      final p = context.palette;
+      return Material(
+        color: p.pop,
+        elevation: 4,
+        shape: RoundedRectangleBorder(
+          side: BorderSide(color: p.line),
+          borderRadius: BorderRadius.circular(AppRadii.sm),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: (height * 0.32).clamp(0, 240)),
+          child: Padding(
+            padding: const EdgeInsets.all(AppSpacing.xs),
+            child: _buildSearchResults(sections, compact: true),
+          ),
+        ),
+      );
+    },
+  );
 
   static const _sectionIcons = {
     SettingsSection.configSources: Icons.cloud_outlined,
@@ -501,120 +755,156 @@ class _SettingsPageState extends State<SettingsPage> {
     if (compact) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-        child: Row(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (!widget.hasWindowBack) back,
-            Expanded(
-              child: SettingsSelect<SettingsSection>(
-                controlKey: const ValueKey('settings-section-picker'),
-                label: '设置分区',
-                value: _availableSection(active),
-                options: {
-                  for (final section in sections)
-                    section: _sectionNames[section]!,
-                },
-                onChanged: _selectSection,
-              ),
+            Row(
+              children: [
+                if (!widget.hasWindowBack) back,
+                Expanded(
+                  child: SettingsSelect<SettingsSection>(
+                    controlKey: const ValueKey('settings-section-picker'),
+                    label: '设置分区',
+                    value: _availableSection(active),
+                    options: {
+                      for (final section in sections)
+                        section: _sectionNames[section]!,
+                    },
+                    onChanged: _selectCompactSection,
+                  ),
+                ),
+                const SizedBox(width: AppSpacing.sm),
+                Semantics(
+                  selected: _showAbout,
+                  child: CurtainButton(
+                    key: const ValueKey('settings-section:about'),
+                    focusNode: _aboutEntry,
+                    onPressed: () =>
+                        _selectCompactSection(SettingsSection.about),
+                    icon: Icons.info_outline_rounded,
+                    label: '关于',
+                    variant: CurtainButtonVariant.text,
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(width: AppSpacing.sm),
-            Semantics(
-              selected: _showAbout,
-              child: CurtainButton(
-                key: const ValueKey('settings-section:about'),
-                focusNode: _aboutEntry,
-                onPressed: () => _selectSection(SettingsSection.about),
-                icon: Icons.info_outline_rounded,
-                label: '关于',
-                variant: CurtainButtonVariant.text,
-              ),
+            const SizedBox(height: AppSpacing.xs),
+            ListenableBuilder(
+              listenable: _searchController,
+              builder: (_, _) => _buildSearchField(sections, compact: true),
             ),
           ],
         ),
       );
     }
-    return Container(
-      key: const ValueKey('settings-navigation'),
-      width: 200,
-      decoration: BoxDecoration(
-        border: Border(right: BorderSide(color: context.palette.line)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (!widget.hasWindowBack)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                AppSpacing.lg,
-                AppSpacing.lg,
-                AppSpacing.md,
-                0,
+    return ListenableBuilder(
+      listenable: _searchChanges,
+      builder: (context, _) {
+        final hasQuery = _searchController.text.trim().isNotEmpty;
+        return Container(
+          key: const ValueKey('settings-navigation'),
+          width: 200,
+          decoration: BoxDecoration(
+            border: Border(right: BorderSide(color: context.palette.line)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (!widget.hasWindowBack)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    AppSpacing.lg,
+                    AppSpacing.lg,
+                    AppSpacing.md,
+                    0,
+                  ),
+                  child: Align(alignment: Alignment.centerLeft, child: back),
+                ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  AppSpacing.lg,
+                  AppSpacing.lg,
+                  AppSpacing.md,
+                  0,
+                ),
+                child: _buildSearchField(sections, compact: false),
               ),
-              child: Align(alignment: Alignment.centerLeft, child: back),
-            ),
-          Expanded(
-            child: SingleChildScrollView(
-              key: const ValueKey('settings-section-scroll'),
-              primary: false,
-              padding: const EdgeInsets.fromLTRB(
-                AppSpacing.lg,
-                AppSpacing.xl,
-                AppSpacing.md,
-                AppSpacing.xl,
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    AppSpacing.lg,
+                    AppSpacing.sm,
+                    AppSpacing.md,
+                    AppSpacing.xl,
+                  ),
+                  child: hasQuery
+                      ? _buildSearchResults(sections, compact: false)
+                      : SingleChildScrollView(
+                          key: const ValueKey('settings-section-scroll'),
+                          primary: false,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              for (final section in sections) ...[
+                                if (section != sections.first)
+                                  const SizedBox(height: AppSpacing.xs),
+                                _SectionTab(
+                                  key: ValueKey(
+                                    'settings-section:${section.name}',
+                                  ),
+                                  label: _sectionNames[section]!,
+                                  icon: _sectionIcons[section]!,
+                                  selected: !_showAbout && active == section,
+                                  onTap: () => _selectSection(section),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                ),
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (final section in sections) ...[
-                    if (section != sections.first)
-                      const SizedBox(height: AppSpacing.xs),
-                    _SectionTab(
-                      key: ValueKey('settings-section:${section.name}'),
-                      label: _sectionNames[section]!,
-                      icon: _sectionIcons[section]!,
-                      selected: !_showAbout && active == section,
-                      onTap: () => _selectSection(section),
+              if (!hasQuery)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    AppSpacing.lg,
+                    AppSpacing.sm,
+                    AppSpacing.md,
+                    AppSpacing.lg,
+                  ),
+                  child: _SectionTab(
+                    key: const ValueKey('settings-section:about'),
+                    label: _sectionNames[SettingsSection.about]!,
+                    icon: _sectionIcons[SettingsSection.about]!,
+                    selected: _showAbout,
+                    onTap: () => _selectSection(SettingsSection.about),
+                    focusNode: _aboutEntry,
+                  ),
+                ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 12, 24),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    border: Border(
+                      top: BorderSide(color: context.palette.line),
                     ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-              AppSpacing.lg,
-              AppSpacing.sm,
-              AppSpacing.md,
-              AppSpacing.lg,
-            ),
-            child: _SectionTab(
-              key: const ValueKey('settings-section:about'),
-              label: _sectionNames[SettingsSection.about]!,
-              icon: _sectionIcons[SettingsSection.about]!,
-              selected: _showAbout,
-              onTap: () => _selectSection(SettingsSection.about),
-              focusNode: _aboutEntry,
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 12, 24),
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                border: Border(top: BorderSide(color: context.palette.line)),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(12, 12, 0, 0),
-                child: Text(
-                  '修改后自动保存',
-                  style: TextStyle(
-                    fontSize: AppType.caption,
-                    color: context.palette.t3,
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 12, 0, 0),
+                    child: Text(
+                      '修改后自动保存',
+                      style: TextStyle(
+                        fontSize: AppType.caption,
+                        color: context.palette.t3,
+                      ),
+                    ),
                   ),
                 ),
               ),
-            ),
+            ],
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 }
@@ -627,9 +917,11 @@ class _SectionTab extends StatefulWidget {
     required this.selected,
     required this.onTap,
     this.focusNode,
+    this.detail,
   });
 
   final String label;
+  final String? detail;
   final IconData icon;
   final bool selected;
   final VoidCallback onTap;
@@ -686,18 +978,28 @@ class _SectionTabState extends State<_SectionTab> {
                           ),
                           const SizedBox(width: AppSpacing.md),
                           Expanded(
-                            child: Align(
-                              alignment: Alignment.centerLeft,
-                              child: Text(
-                                widget.label,
-                                style: TextStyle(
-                                  fontSize: AppType.body,
-                                  color: widget.selected || _hovered
-                                      ? p.t1
-                                      : p.t2,
-                                  fontWeight: FontWeight.w500,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  widget.label,
+                                  style: TextStyle(
+                                    fontSize: AppType.body,
+                                    color: widget.selected || _hovered
+                                        ? p.t1
+                                        : p.t2,
+                                    fontWeight: FontWeight.w500,
+                                  ),
                                 ),
-                              ),
+                                if (widget.detail case final detail?)
+                                  Text(
+                                    detail,
+                                    style: TextStyle(
+                                      fontSize: AppType.caption,
+                                      color: p.t3,
+                                    ),
+                                  ),
+                              ],
                             ),
                           ),
                         ],

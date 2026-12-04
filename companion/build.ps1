@@ -1,5 +1,5 @@
 ﻿# Build script for Companion Service Jar
-param([string]$StagingDirectory)
+param([string]$StagingDirectory, [string]$UdfSourceArchive)
 $ErrorActionPreference = "Stop"
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -142,6 +142,12 @@ if (Test-Path $bridgeResourcesDir) {
     Copy-Item -Path (Join-Path $bridgeResourcesDir "*") -Destination $outDir -Recurse -Force
 } else {
     throw "android-bridge resources not found: $bridgeResourcesDir"
+}
+
+if ($env:OS -eq 'Windows_NT') {
+    $udfBuild = Join-Path $scriptDir 'native/udf/build.ps1'
+    & $udfBuild -OutputDirectory (Join-Path $distDir 'udf') `
+        -WorkDirectory (Join-Path (Split-Path -Parent $outDir) 'udf-build') -SourceArchive $UdfSourceArchive
 }
 
 Write-Host "Packaging companion-service.jar..."

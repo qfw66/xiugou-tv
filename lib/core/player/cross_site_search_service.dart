@@ -6,6 +6,7 @@ import '../api/models/vod_models.dart';
 import '../api/search_cancel_token.dart';
 import '../api/search_engine.dart';
 import '../api/site_api.dart';
+import '../companion/companion_spider_api.dart';
 import '../config/models/vod_config.dart';
 import 'cross_site_failover_planner.dart';
 
@@ -87,8 +88,20 @@ class CrossSiteSearchService {
   }) : _search = search,
        _detail = detail;
 
-  static const Duration searchBudget = Duration(seconds: 8);
-  static const Duration detailTimeout = Duration(seconds: 8);
+  static const Duration searchBudget = SearchEngine.siteTimeout;
+  static const Duration detailTimeout = SearchEngine.siteTimeout;
+
+  static Duration _searchBudgetFor(List<Site> sites) {
+    final companionCount = sites.where((site) => site.usesCompanion).length;
+    if (companionCount == 0) return searchBudget;
+    final waves = (companionCount + SearchEngine.companionConcurrency - 1) ~/
+        SearchEngine.companionConcurrency;
+    return SearchEngine.companionSiteTimeout * waves;
+  }
+
+  static Duration _detailBudgetFor(Site site) => site.usesCompanion
+      ? CompanionSpiderApi.rpcReceiveTimeout
+      : detailTimeout;
   static const Duration detailCandidateSearchBudget = Duration(seconds: 12);
 
   final CrossSiteSearchLoader _search;
@@ -109,7 +122,7 @@ class CrossSiteSearchService {
     if (currentSiteKey == null ||
         currentSiteKey.trim().isEmpty ||
         !target.identity.isValid ||
-        target.episodeName.trim().isEmpty) {
+        target.episodeNumber <= 0) {
       return CrossSiteSearchResult(status: CrossSiteSearchStatus.completed);
     }
 
@@ -137,7 +150,7 @@ class CrossSiteSearchService {
     final cancellation = _watchCancellation(cancelToken);
     try {
       final collected = await _collectSearch(
-        keyword: target.item.name.trim(),
+        keyword: crossSitePlaybackKeyword(target.item.name),
         scoreItem: (_, item) => _matchesSearchItem(target.item, item)
             ? scoreCrossSiteMatch(
                 target: target.item,
@@ -151,6 +164,7 @@ class CrossSiteSearchService {
         configIndices: configIndices,
         cancelToken: cancelToken,
         cancellation: cancellation.future,
+        budget: _searchBudgetFor(selected),
       );
       final hits = collected.hits;
       hits.sort(_compareHits);
@@ -324,7 +338,7 @@ class CrossSiteSearchService {
     try {
       final outcome = await _probeDetail(site, summary.id, cancellation.future);
       if (cancelToken.isCancelled) return null;
-      if (outcome.timedOut) throw TimeoutException('加载站点详情超时', detailTimeout);
+      if (outcome.timedOut) throw TimeoutException('加载站点详情超时', _detailBudgetFor(site));
       if (outcome.failed) throw StateError('加载站点详情失败');
       final detail = outcome.detail;
       if (detail == null ||
@@ -463,6 +477,7 @@ class CrossSiteSearchService {
     Future<void> cancellation,
   ) {
     final completion = Completer<_DetailOutcome>();
+    final budget = _detailBudgetFor(site);
     final stopwatch = Stopwatch()..start();
     late final Timer timer;
     void finish(_DetailOutcome outcome) {
@@ -471,13 +486,13 @@ class CrossSiteSearchService {
       stopwatch.stop();
       // Futures can run before an overdue timer when the event loop was busy.
       completion.complete(
-        stopwatch.elapsed >= detailTimeout
+        stopwatch.elapsed >= budget
             ? const _DetailOutcome(timedOut: true)
             : outcome,
       );
     }
 
-    timer = Timer(detailTimeout, () {
+    timer = Timer(budget, () {
       finish(const _DetailOutcome(timedOut: true));
     });
     cancellation.then((_) => finish(const _DetailOutcome()));

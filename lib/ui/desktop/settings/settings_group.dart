@@ -4,6 +4,7 @@ import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
 import '../widgets/focus_ring.dart';
 import 'settings_controls.dart';
+import 'settings_search.dart';
 
 class SettingsGroup extends StatelessWidget {
   const SettingsGroup({
@@ -12,12 +13,16 @@ class SettingsGroup extends StatelessWidget {
     required this.children,
     this.action,
     this.note,
+    this.searchDescription = '',
+    this.searchLabels = const [],
   });
 
   final String title;
   final List<Widget> children;
   final Widget? action;
   final Widget? note;
+  final String searchDescription;
+  final List<String> searchLabels;
 
   @override
   Widget build(BuildContext context) => Column(
@@ -31,14 +36,19 @@ class SettingsGroup extends StatelessWidget {
           spacing: AppSpacing.md,
           runSpacing: AppSpacing.xs,
           children: [
-            Semantics(
-              header: true,
-              child: Text(
-                title,
-                style: TextStyle(
-                  fontSize: AppType.label,
-                  fontWeight: FontWeight.w600,
-                  color: context.palette.t3,
+            SettingsSearchTarget(
+              title: title,
+              description: searchDescription,
+              labels: searchLabels,
+              child: Semantics(
+                header: true,
+                child: Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: AppType.label,
+                    fontWeight: FontWeight.w600,
+                    color: context.palette.t3,
+                  ),
                 ),
               ),
             ),
@@ -114,12 +124,19 @@ class SettingsRow extends StatelessWidget {
     this.trailing,
     this.footer,
     this.controlWidth = 300,
+    this.searchDescription,
+    this.searchLabels = const [],
+    this.searchSelectLabels = true,
   });
 
   final String title, description;
   final Color? titleColor, descriptionColor;
   final Widget? trailing, footer;
   final double controlWidth;
+  // A row with interpolated user data supplies its application copy separately.
+  final String? searchDescription;
+  final List<String> searchLabels;
+  final bool searchSelectLabels;
 
   @override
   Widget build(BuildContext context) {
@@ -148,57 +165,68 @@ class SettingsRow extends StatelessWidget {
       ],
     );
     final control = trailing;
-    return ConstrainedBox(
-      // Group rows add 10px above and below this 36px minimum content.
-      constraints: const BoxConstraints(minHeight: 36),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (control == null)
-            label
-          else
-            LayoutBuilder(
-              builder: (context, constraints) {
-                final scale =
-                    MediaQuery.textScalerOf(context).scale(AppType.label) /
-                    AppType.label;
-                final preferredWidth = control is Switch ? 56.0 : controlWidth;
-                final inline =
-                    constraints.maxWidth >=
-                    preferredWidth + AppSpacing.lg + 155 * scale;
-                final field = ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: preferredWidth),
-                  child: control is SettingsSelect
-                      ? control
-                      : FocusOutline(color: p.focus, child: control),
-                );
-                return Flex(
-                  direction: inline ? Axis.horizontal : Axis.vertical,
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: inline
-                      ? CrossAxisAlignment.center
-                      : CrossAxisAlignment.start,
-                  children: [
-                    if (inline) Expanded(child: label) else label,
-                    SizedBox(
-                      width: inline ? AppSpacing.lg : 0,
-                      height: inline ? 0 : AppSpacing.sm,
-                    ),
-                    Align(
-                      alignment: Alignment.centerRight,
-                      widthFactor: inline ? 1 : null,
-                      child: field,
-                    ),
-                  ],
-                );
-              },
-            ),
-          if (footer != null) ...[
-            const SizedBox(height: AppSpacing.sm),
-            footer!,
+    return SettingsSearchTarget(
+      title: title,
+      description: searchDescription ?? description,
+      labels: [
+        ...searchLabels,
+        if (searchSelectLabels && control is SettingsOptionLabels)
+          ...(control as SettingsOptionLabels).optionLabels,
+      ],
+      child: ConstrainedBox(
+        // Group rows add 10px above and below this 36px minimum content.
+        constraints: const BoxConstraints(minHeight: 36),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (control == null)
+              label
+            else
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final scale =
+                      MediaQuery.textScalerOf(context).scale(AppType.label) /
+                      AppType.label;
+                  final preferredWidth = control is Switch
+                      ? 56.0
+                      : controlWidth;
+                  final inline =
+                      constraints.maxWidth >=
+                      preferredWidth + AppSpacing.lg + 155 * scale;
+                  final field = ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: preferredWidth),
+                    child: control is SettingsSelect
+                        ? control
+                        : FocusOutline(color: p.focus, child: control),
+                  );
+                  return Flex(
+                    direction: inline ? Axis.horizontal : Axis.vertical,
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: inline
+                        ? CrossAxisAlignment.center
+                        : CrossAxisAlignment.start,
+                    children: [
+                      if (inline) Expanded(child: label) else label,
+                      SizedBox(
+                        width: inline ? AppSpacing.lg : 0,
+                        height: inline ? 0 : AppSpacing.sm,
+                      ),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        widthFactor: inline ? 1 : null,
+                        child: field,
+                      ),
+                    ],
+                  );
+                },
+              ),
+            if (footer != null) ...[
+              const SizedBox(height: AppSpacing.sm),
+              footer!,
+            ],
           ],
-        ],
+        ),
       ),
     );
   }

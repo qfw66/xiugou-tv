@@ -148,6 +148,12 @@ class _StorageCacheCardState extends State<_StorageCacheCard> {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    const directoryLabel = '数据目录';
+    const changeDirectory = '更改目录…';
+    const restoreDirectory = '恢复默认目录';
+    const directoryDescription =
+        '只迁移用户数据（JSON 配置 + 壁纸 + 备份 + 弹幕缓存 + 本地包）；'
+        '随包 JRE 与伴随运行时不随数据目录搬家。';
     return SettingsGroup(
       title: '存储与缓存',
       action: CurtainButton(
@@ -159,155 +165,162 @@ class _StorageCacheCardState extends State<_StorageCacheCard> {
         onPressed: _busy ? null : _reload,
       ),
       children: [
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            DecoratedBox(
-              decoration: BoxDecoration(
-                color: p.s2,
-                borderRadius: BorderRadius.circular(AppRadii.xs),
-                border: Border.all(color: p.line),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: AppSpacing.md,
-                  vertical: AppSpacing.sm,
+        SettingsSearchTarget(
+          title: directoryLabel,
+          description: directoryDescription,
+          labels: [
+            changeDirectory,
+            if (_dataStatus.usesCustom) restoreDirectory,
+          ],
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: p.s2,
+                  borderRadius: BorderRadius.circular(AppRadii.xs),
+                  border: Border.all(color: p.line),
                 ),
-                child: Text(
-                  '数据目录：${_dataStatus.activePath}',
-                  key: const ValueKey('data-dir-path'),
-                  style: TextStyle(
-                    fontSize: AppType.caption,
-                    color: p.t2,
-                    fontFeatures: AppType.numbers,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.md,
+                    vertical: AppSpacing.sm,
+                  ),
+                  child: Text(
+                    '$directoryLabel：${_dataStatus.activePath}',
+                    key: const ValueKey('data-dir-path'),
+                    style: TextStyle(
+                      fontSize: AppType.caption,
+                      color: p.t2,
+                      fontFeatures: AppType.numbers,
+                    ),
                   ),
                 ),
               ),
-            ),
-            if (_dataStatus.usesCustom)
-              Text(
-                '默认目录：${_dataStatus.defaultPath}',
-                style: TextStyle(
-                  fontSize: AppType.body,
-                  color: context.palette.textSub,
+              if (_dataStatus.usesCustom)
+                Text(
+                  '默认目录：${_dataStatus.defaultPath}',
+                  style: TextStyle(
+                    fontSize: AppType.body,
+                    color: context.palette.textSub,
+                  ),
                 ),
-              ),
-            if (_dataStatus.unavailableReason != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        _dataStatus.customPath != null
-                            ? '自定义数据目录不可用：${_dataStatus.unavailableReason}'
-                                  '（已临时使用默认目录，新改动会写入默认目录）'
-                            : '${_dataStatus.unavailableReason}。'
-                                  '用户数据会继续写在这个目录，功能不受影响。',
-                        key: const ValueKey('data-dir-unavailable'),
-                        style: TextStyle(
-                          fontSize: AppType.body,
-                          color: context.palette.warning,
+              if (_dataStatus.unavailableReason != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _dataStatus.customPath != null
+                              ? '自定义数据目录不可用：${_dataStatus.unavailableReason}'
+                                    '（已临时使用默认目录，新改动会写入默认目录）'
+                              : '${_dataStatus.unavailableReason}。'
+                                    '用户数据会继续写在这个目录，功能不受影响。',
+                          key: const ValueKey('data-dir-unavailable'),
+                          style: TextStyle(
+                            fontSize: AppType.body,
+                            color: context.palette.warning,
+                          ),
                         ),
                       ),
-                    ),
-                    if (_dataStatus.customPath != null)
-                      TextButton(
-                        key: const ValueKey('data-dir-forget'),
-                        onPressed: _busy ? null : _forgetCustomDataDirectory,
-                        child: const Text('停用自定义目录'),
-                      ),
-                  ],
+                      if (_dataStatus.customPath != null)
+                        TextButton(
+                          key: const ValueKey('data-dir-forget'),
+                          onPressed: _busy ? null : _forgetCustomDataDirectory,
+                          child: const Text('停用自定义目录'),
+                        ),
+                    ],
+                  ),
                 ),
-              ),
-            if (_dataStatus.usesLegacyDefault &&
-                _dataStatus.unavailableReason == null)
-              Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Row(
+              if (_dataStatus.usesLegacyDefault &&
+                  _dataStatus.unavailableReason == null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '检测到旧版数据目录，已继续沿用（不会自动搬家）。'
+                          '可迁移到安装目录下的 user_data：只复制不删除，失败会保留原目录。',
+                          key: const ValueKey('data-dir-legacy-hint'),
+                          style: TextStyle(
+                            fontSize: AppType.body,
+                            color: context.palette.textSub,
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        key: const ValueKey('data-dir-portable'),
+                        onPressed: _busy ? null : _moveToPortableDirectory,
+                        child: const Text('迁移到安装目录'),
+                      ),
+                    ],
+                  ),
+                ),
+              if (_dataStatus.migrationPending) ...[
+                const SizedBox(height: 4),
+                Row(
                   children: [
                     Expanded(
                       child: Text(
-                        '检测到旧版数据目录，已继续沿用（不会自动搬家）。'
-                        '可迁移到安装目录下的 user_data：只复制不删除，失败会保留原目录。',
-                        key: const ValueKey('data-dir-legacy-hint'),
+                        '已安排迁移到 ${_dataStatus.pendingPath}；重启应用后生效',
                         style: TextStyle(
                           fontSize: AppType.body,
-                          color: context.palette.textSub,
+                          color: context.palette.textBody,
                         ),
                       ),
                     ),
                     TextButton(
-                      key: const ValueKey('data-dir-portable'),
-                      onPressed: _busy ? null : _moveToPortableDirectory,
-                      child: const Text('迁移到安装目录'),
+                      key: const ValueKey('data-dir-cancel'),
+                      onPressed: _busy ? null : _cancelDataDirectoryChange,
+                      child: const Text('取消迁移'),
                     ),
                   ],
                 ),
-              ),
-            if (_dataStatus.migrationPending) ...[
-              const SizedBox(height: 4),
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      '已安排迁移到 ${_dataStatus.pendingPath}；重启应用后生效',
-                      style: TextStyle(
-                        fontSize: AppType.body,
-                        color: context.palette.textBody,
-                      ),
+              ],
+              if (_dataStatus.pendingError != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    '上次迁移失败：${_dataStatus.pendingError}（已继续使用原目录）',
+                    style: TextStyle(
+                      fontSize: AppType.body,
+                      color: context.palette.warning,
                     ),
                   ),
-                  TextButton(
-                    key: const ValueKey('data-dir-cancel'),
-                    onPressed: _busy ? null : _cancelDataDirectoryChange,
-                    child: const Text('取消迁移'),
+                ),
+              const SizedBox(height: 4),
+              Wrap(
+                spacing: AppSpacing.sm,
+                runSpacing: AppSpacing.xs,
+                children: [
+                  CurtainButton(
+                    key: const ValueKey('data-dir-change'),
+                    icon: Icons.folder_open_rounded,
+                    label: changeDirectory,
+                    variant: CurtainButtonVariant.secondary,
+                    onPressed: _busy ? null : _changeDataDirectory,
                   ),
+                  if (_dataStatus.usesCustom) ...[
+                    TextButton(
+                      key: const ValueKey('data-dir-restore'),
+                      onPressed: _busy ? null : _restoreDefaultDataDirectory,
+                      child: const Text(restoreDirectory),
+                    ),
+                  ],
                 ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                directoryDescription,
+                style: TextStyle(
+                  fontSize: AppType.caption,
+                  color: context.palette.textSub,
+                ),
               ),
             ],
-            if (_dataStatus.pendingError != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Text(
-                  '上次迁移失败：${_dataStatus.pendingError}（已继续使用原目录）',
-                  style: TextStyle(
-                    fontSize: AppType.body,
-                    color: context.palette.warning,
-                  ),
-                ),
-              ),
-            const SizedBox(height: 4),
-            Wrap(
-              spacing: AppSpacing.sm,
-              runSpacing: AppSpacing.xs,
-              children: [
-                CurtainButton(
-                  key: const ValueKey('data-dir-change'),
-                  icon: Icons.folder_open_rounded,
-                  label: '更改目录…',
-                  variant: CurtainButtonVariant.secondary,
-                  onPressed: _busy ? null : _changeDataDirectory,
-                ),
-                if (_dataStatus.usesCustom) ...[
-                  TextButton(
-                    key: const ValueKey('data-dir-restore'),
-                    onPressed: _busy ? null : _restoreDefaultDataDirectory,
-                    child: const Text('恢复默认目录'),
-                  ),
-                ],
-              ],
-            ),
-            const SizedBox(height: 4),
-            Text(
-              '只迁移用户数据（JSON 配置 + 壁纸 + 备份 + 弹幕缓存 + 本地包）；'
-              '随包 JRE 与伴随运行时不随数据目录搬家。',
-              style: TextStyle(
-                fontSize: AppType.caption,
-                color: context.palette.textSub,
-              ),
-            ),
-          ],
+          ),
         ),
         _buildInventory(context),
       ],
@@ -360,30 +373,36 @@ class _StorageCacheCardState extends State<_StorageCacheCard> {
             ],
           );
         }
+        const userDataDescription = '历史、收藏、设置、配置源等；清理不涉及';
+        const temporaryFilesDescription = '保存过程中断留下的副本，超过 24 小时才可清理';
+        const cleanTemporaryFilesLabel = '清理临时文件';
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             SettingsRow(
               key: const ValueKey('cache-user-data'),
+              searchDescription: userDataDescription,
               title: '用户数据',
               description:
                   '${inventory.userFileCount} 个文件 · ${_formatBytes(inventory.userDataBytes)}'
-                  '\n历史、收藏、设置、配置源等；清理不涉及',
+                  '\n$userDataDescription',
             ),
             const _RowDivider(),
             SettingsRow(
               key: const ValueKey('cache-temp-files'),
+              searchDescription: temporaryFilesDescription,
+              searchLabels: const [cleanTemporaryFilesLabel],
               title: '临时文件',
               description:
                   '${inventory.tempFileCount} 个 · ${_formatBytes(inventory.tempBytes)}'
-                  '\n保存过程中断留下的副本，超过 24 小时才可清理',
+                  '\n$temporaryFilesDescription',
               trailing: OutlinedButton(
                 key: const ValueKey('cache-clean-temp'),
                 style: _outlinedStyle(context),
                 onPressed: _busy
                     ? null
                     : () => unawaited(_cleanTemp(inventory)),
-                child: const Text('清理临时文件'),
+                child: const Text(cleanTemporaryFilesLabel),
               ),
             ),
             const _RowDivider(),
@@ -607,75 +626,85 @@ class _DataBackupCardState extends State<_DataBackupCard> {
 
   @override
   Widget build(BuildContext context) {
-    return _card(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            '数据备份与恢复',
-            style: TextStyle(
-              fontSize: AppType.label,
-              fontWeight: FontWeight.bold,
-              color: context.palette.textMain,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            '备份历史、收藏、设置、配置源与直播源等 13 个数据文件；'
-            '不含窗口状态、JRE / JAR、缓存或日志。备份可能包含订阅地址与令牌，请妥善保管。',
-            style: TextStyle(
-              fontSize: AppType.body,
-              color: context.palette.textSub,
-              height: 1.4,
-            ),
-          ),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 12,
-            runSpacing: 12,
-            children: [
-              OutlinedButton(
-                key: const ValueKey('data-backup-export'),
-                style: _outlinedStyle(context),
-                onPressed: _busy || _restored
-                    ? null
-                    : () => unawaited(_export()),
-                child: const Text('导出备份…'),
+    const title = '数据备份与恢复';
+    const description =
+        '备份历史、收藏、设置、配置源与直播源等 13 个数据文件；'
+        '不含窗口状态、JRE / JAR、缓存或日志。备份可能包含订阅地址与令牌，请妥善保管。';
+    const exportLabel = '导出备份…';
+    const restoreLabel = '从备份恢复…';
+    return SettingsSearchTarget(
+      title: title,
+      description: description,
+      labels: const [exportLabel, restoreLabel],
+      child: _card(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              title,
+              style: TextStyle(
+                fontSize: AppType.label,
+                fontWeight: FontWeight.bold,
+                color: context.palette.textMain,
               ),
-              OutlinedButton(
-                key: const ValueKey('data-backup-restore'),
-                style: _outlinedStyle(context),
-                onPressed: _busy || _restored
-                    ? null
-                    : () => unawaited(_restore()),
-                child: const Text('从备份恢复…'),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              description,
+              style: TextStyle(
+                fontSize: AppType.body,
+                color: context.palette.textSub,
+                height: 1.4,
+              ),
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 12,
+              runSpacing: 12,
+              children: [
+                OutlinedButton(
+                  key: const ValueKey('data-backup-export'),
+                  style: _outlinedStyle(context),
+                  onPressed: _busy || _restored
+                      ? null
+                      : () => unawaited(_export()),
+                  child: const Text(exportLabel),
+                ),
+                OutlinedButton(
+                  key: const ValueKey('data-backup-restore'),
+                  style: _outlinedStyle(context),
+                  onPressed: _busy || _restored
+                      ? null
+                      : () => unawaited(_restore()),
+                  child: const Text(restoreLabel),
+                ),
+              ],
+            ),
+            if (_restored) ...[
+              const SizedBox(height: 8),
+              Text(
+                '本次会话已完成恢复；请重启应用后再操作。',
+                style: TextStyle(
+                  fontSize: AppType.body,
+                  color: context.palette.warning,
+                ),
               ),
             ],
-          ),
-          if (_restored) ...[
-            const SizedBox(height: 8),
-            Text(
-              '本次会话已完成恢复；请重启应用后再操作。',
-              style: TextStyle(
-                fontSize: AppType.body,
-                color: context.palette.warning,
+            if (_status != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _status!,
+                key: const ValueKey('data-backup-status'),
+                style: TextStyle(
+                  fontSize: AppType.body,
+                  color: _statusIsError
+                      ? context.palette.warning
+                      : context.palette.textSub,
+                ),
               ),
-            ),
+            ],
           ],
-          if (_status != null) ...[
-            const SizedBox(height: 8),
-            Text(
-              _status!,
-              key: const ValueKey('data-backup-status'),
-              style: TextStyle(
-                fontSize: AppType.body,
-                color: _statusIsError
-                    ? context.palette.warning
-                    : context.palette.textSub,
-              ),
-            ),
-          ],
-        ],
+        ),
       ),
     );
   }

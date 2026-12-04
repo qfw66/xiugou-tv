@@ -80,6 +80,7 @@ public final class HardshellPipeline {
         boolean changed = FishArrayCloneRepair.repair(converted, sourceJar);
         changed = PanConfigRepair.repair(converted, sourceJar) || changed;
         changed = WoggCatalogRepair.repair(converted, sourceJar) || changed;
+        changed = QuarkPanSegmentRepair.repair(converted, sourceJar) || changed;
         ShellProfile profile = ShellRegistry.matchPayload(sourceJar);
         if (profile == null || profile.repairIds.length == 0) return changed;
         return RepairChain.run(converted, profile) || changed;
@@ -88,7 +89,8 @@ public final class HardshellPipeline {
     /** 转换缓存带修补版本戳；未命中壳形态或精确内容修补的源保持原缓存名。 */
     public static String repairStamp(File sourceJar) {
         return RepairChain.stamp(ShellRegistry.matchPayload(sourceJar)) + PanConfigRepair.stamp(sourceJar)
-                + WoggCatalogRepair.stamp(sourceJar) + FishArrayCloneRepair.stamp(sourceJar);
+                + WoggCatalogRepair.stamp(sourceJar) + FishArrayCloneRepair.stamp(sourceJar)
+                + QuarkPanSegmentRepair.stamp(sourceJar);
     }
 
     /** 加固载荷自己的初始化入口类（{@code payload.init}）；非加固载荷或未声明时为 null。 */

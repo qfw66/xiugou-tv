@@ -1245,6 +1245,12 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
     }
     final curPos = widget.playerEngine.position;
     final dur = widget.playerEngine.duration;
+    // 切换广告分片时可能暂报零时长或短片时长，不能把快进限幅成回跳。
+    if (dur <= Duration.zero || (delta > Duration.zero && curPos > dur)) {
+      _osdController.show(Icons.schedule_rounded, '时间轴暂不可用');
+      _onUserActivity();
+      return;
+    }
     final targetMs = (curPos.inMilliseconds + delta.inMilliseconds).clamp(
       0,
       dur.inMilliseconds,
@@ -1903,14 +1909,6 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
                             engine: widget.playerEngine,
                             embeddedPlayback: widget.embeddedPlayback,
                           ),
-                        )
-                      else if (widget.showResolution &&
-                          _chromeVisible &&
-                          widget.preparing == null)
-                        Positioned(
-                          left: 16,
-                          top: pip ? 12 : _topChromeZone,
-                          child: IgnorePointer(child: _buildResolutionBadge()),
                         ),
                       if (_hasDanmaku)
                         Positioned.fill(
@@ -1932,46 +1930,60 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
                 // 4. 顶部半透明渐变控制条
                 // §39：准备态期间顶栏常驻（否则返回按钮会随自动隐藏一起消失，
                 // 而整屏准备浮层又挡住返回，用户就彻底没有出口了）。
-                AnimatedPositioned(
-                  duration: _chromeMotion(context, visible: _chromeVisible),
-                  top: _chromeVisible && !pip ? 0 : -_PlayerTopBar.height,
-                  height: _PlayerTopBar.height,
+                Positioned(
+                  top: 0,
                   left: 0,
                   right: 0,
-                  child: Focus(
-                    focusNode: _topBarFocusNode,
-                    includeSemantics: false,
-                    descendantsAreFocusable: !pip,
-                    child: _PlayerTopBar(
-                      key: const ValueKey('player-top-bar'),
-                      title:
-                          widget.playbackTitle ??
-                          widget.playerEngine.currentSpec?.title ??
-                          '',
-                      windowManager: _immersive ? widget.windowManager : null,
-                      backKey: canCancelPrepare
-                          ? const ValueKey('player-back-cancel')
-                          : null,
-                      backTooltip:
-                          '${canCancelPrepare ? '取消并返回' : '返回'} (${_shortcutLabel(PlayerShortcutAction.exitFullscreen)})',
-                      onBack: canCancelPrepare
-                          ? widget.onCancelPrepare
-                          : widget.onBack,
-                      mode: widget.playbackModeNav == null
-                          ? null
-                          : PlaybackModeBadge(
-                              nav: widget.playbackModeNav!,
-                              onMenuOpenChanged: _handleSourceMenuOpen,
+                  child: AnimatedSlide(
+                    offset: _chromeVisible && !pip ? Offset.zero : const Offset(0, -1),
+                    duration: _chromeMotion(context, visible: _chromeVisible),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SizedBox(
+                          height: _PlayerTopBar.height,
+                          child: Focus(
+                            focusNode: _topBarFocusNode,
+                            includeSemantics: false,
+                            descendantsAreFocusable: !pip,
+                            child: _PlayerTopBar(
+                              key: const ValueKey('player-top-bar'),
+                              title: widget.playbackTitle ?? widget.playerEngine.currentSpec?.title ?? '',
+                              windowManager: _immersive ? widget.windowManager : null,
+                              backKey: canCancelPrepare
+                                  ? const ValueKey('player-back-cancel')
+                                  : null,
+                              backTooltip:
+                                  '${canCancelPrepare ? '取消并返回' : '返回'} (${_shortcutLabel(PlayerShortcutAction.exitFullscreen)})',
+                              onBack: canCancelPrepare
+                                  ? widget.onCancelPrepare
+                                  : widget.onBack,
+                              mode: widget.playbackModeNav == null
+                                  ? null
+                                  : PlaybackModeBadge(
+                                      nav: widget.playbackModeNav!,
+                                      onMenuOpenChanged: _handleSourceMenuOpen,
+                                    ),
+                              liveSource: widget.liveSourceNav == null || pip
+                                  ? null
+                                  : _PlayerLiveSourceMenu(
+                                      nav: widget.liveSourceNav!,
+                                      onMenuOpenChanged: _handleLiveSourceMenuOpen,
+                                    ),
+                              facts: pip
+                                  ? const SizedBox.shrink()
+                                  : _buildHeaderPlaybackFacts(this),
                             ),
-                      liveSource: widget.liveSourceNav == null || pip
-                          ? null
-                          : _PlayerLiveSourceMenu(
-                              nav: widget.liveSourceNav!,
-                              onMenuOpenChanged: _handleLiveSourceMenuOpen,
-                            ),
-                      facts: pip
-                          ? const SizedBox.shrink()
-                          : _buildHeaderPlaybackFacts(this),
+                          ),
+                        ),
+                        if (!pip && widget.showResolution && !_showPlaybackInfo &&
+                            widget.preparing == null)
+                          Padding(
+                            padding: const EdgeInsets.only(left: 16, top: _topChromeZone - _PlayerTopBar.height),
+                            child: IgnorePointer(child: _buildResolutionBadge()),
+                          ),
+                      ],
                     ),
                   ),
                 ),
@@ -2046,6 +2058,13 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
                                                 tooltip:
                                                     '下一集 (${_shortcutLabel(PlayerShortcutAction.nextEpisode)})',
                                                 onPressed: _handleNextEpisode,
+                                              ),
+                                            if (widget.refreshNav case final nav?)
+                                              _buildEpisodeButton(
+                                                enabled: !nav.busy && widget.preparing == null,
+                                                icon: Icons.refresh_rounded,
+                                                tooltip: '刷新播放',
+                                                onPressed: _handleRefresh,
                                               ),
                                             _buildVolumeControl(),
                                             _buildTimeLabel(),

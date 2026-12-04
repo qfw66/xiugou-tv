@@ -71,6 +71,8 @@ class MediaPlaySpec {
   final String url;
   final Map<String, String>? headers;
   final String? title;
+  /// 连续剧范围内共享的字幕选择键。
+  final String? subtitleGroupKey;
   /// 播放模式：单一事实来源（过渡期保留 `isLive:` 构造参数兼容既有调用点，不允许与 [mode] 同时提供且矛盾）
   final PlaybackMode mode;
   bool get isLive => mode == PlaybackMode.live;
@@ -88,6 +90,7 @@ class MediaPlaySpec {
     required this.url,
     this.headers,
     this.title,
+    this.subtitleGroupKey,
     PlaybackMode? mode,
     bool? isLive,                   // 过渡期：与 [mode] 二选一
     this.modeSource = PlaybackModeSource.defaultMode,
@@ -105,6 +108,7 @@ class MediaPlaySpec {
     required this.url,
     this.headers,
     this.title,
+    this.subtitleGroupKey,
     this.startPosition,
     this.modeSource = PlaybackModeSource.defaultMode,
     this.modeDetail,
@@ -119,6 +123,7 @@ class MediaPlaySpec {
     required this.url,
     this.headers,
     this.title,
+    this.subtitleGroupKey,
     this.startPosition,
     this.modeSource = PlaybackModeSource.defaultLive,
     this.modeDetail,
@@ -134,6 +139,7 @@ class MediaPlaySpec {
     Map<String, String>? headers,
     String? title,
     PlaybackMode? mode,
+    String? subtitleGroupKey,
     bool? isLive,
     PlaybackModeSource? modeSource,
     String? modeDetail,
@@ -159,6 +165,7 @@ class MediaPlaySpec {
       qualityIndex: qualityIndex ?? this.qualityIndex,
       liveDanmakuSources: liveDanmakuSources ?? this.liveDanmakuSources,
       subtitles: subtitles ?? this.subtitles,
+      subtitleGroupKey: subtitleGroupKey ?? this.subtitleGroupKey,
     );
   }
 

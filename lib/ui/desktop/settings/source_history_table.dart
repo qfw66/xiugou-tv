@@ -559,7 +559,7 @@ PopupMenuItem<T> sourceMenuItem<T>(
   value: value,
   enabled: enabled,
   height: 36,
-  padding: const EdgeInsets.symmetric(horizontal: 12),
+  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: AppSpacing.xs),
   child: Row(
     children: [
       if (icon case final glyph?) ...[
@@ -573,8 +573,6 @@ PopupMenuItem<T> sourceMenuItem<T>(
       Flexible(
         child: Text(
           label,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
           style: TextStyle(
             fontSize: AppType.label,
             color: !enabled

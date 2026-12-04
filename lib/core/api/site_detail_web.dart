@@ -15,9 +15,11 @@ import 'package:path_provider/path_provider.dart'
 
 import '../config/models/vod_config.dart';
 import '../net/http_client_factory.dart';
+import 'models/vod_models.dart';
 import 'netdisk_public_share.dart';
 
 part 'site_detail_web_html.dart';
+part 'site_detail_playback_html.dart';
 part 'site_detail_webview.dart';
 
 enum SiteDetailWebStatus {
@@ -316,9 +318,13 @@ Future<SiteDetailWebResult> _getPage(
   return parseSiteDetailHtml(html.toString(), page, title);
 }
 
-/// Parses only the original detail page, from either public HTTP or the
-/// verified browser's read-only DOM projection.
-SiteDetailWebResult parseSiteDetailHtml(String html, Uri page, String title) {
+/// 正文未绑定实际请求 URL 时，还须核对页面地址或原站标记的影片 ID。
+SiteDetailWebResult parseSiteDetailHtml(
+  String html,
+  Uri page,
+  String title, {
+  bool requirePageIdentity = false,
+}) {
   if (!_eligiblePage(page)) {
     return _result(Uri(), SiteDetailWebStatus.unavailable);
   }
@@ -331,7 +337,12 @@ SiteDetailWebResult parseSiteDetailHtml(String html, Uri page, String title) {
     return _result(page, SiteDetailWebStatus.unavailable);
   }
   try {
-    final detail = _parseMoviePage(html, page, title);
+    final detail = _parseMoviePage(
+      html,
+      page,
+      title,
+      requirePageIdentity: requirePageIdentity,
+    );
     // An embedded widget alone is not evidence against an identified movie;
     // a widget-only interstitial, however, must not trigger mirror fallback.
     if (detail.status == SiteDetailWebStatus.unavailable &&

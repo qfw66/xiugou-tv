@@ -15,6 +15,7 @@ import '../live/live_script_catalog.dart';
 import 'cms_json_api.dart';
 import 'models/vod_models.dart';
 import 'play_failure_text.dart';
+import 'site_detail_web.dart';
 
 /// 首次启动「站点资源准备」的可见状态：准备中显示进度，失败可重试，成功后隐藏。
 class PrewarmStatus {
@@ -86,6 +87,43 @@ class SiteApi {
   /// 是否已经自动预热过（每进程一次；手动「重试」用 force 绕过）。
   bool _prewarmAttempted = false;
 
+  final _spiderLoads = <(int, String, String, String?, String?), Future<bool>>{};
+
+  Future<bool> _loadPreparedSpider(
+    Site site,
+    int generation, {
+    bool force = false,
+  }) {
+    final key = (generation, site.key, site.api, site.jar, site.ext);
+    final previous = _spiderLoads[key];
+    if (!force && previous != null) return previous;
+    late final Future<bool> load;
+    load = companionSpiderApi.loadSpider(site).whenComplete(() {
+      if (identical(_spiderLoads[key], load)) _spiderLoads.remove(key);
+    });
+    return _spiderLoads[key] = load;
+  }
+
+  /// 续播和后台预热共享同一站点的在途初始化，配置变化后的结果不能用于旧记录。
+  Future<void> prepareHistorySite(Site site) async {
+    if (!site.isJarSource) return;
+    final generation = _scriptGeneration;
+    final ready = await _ensureCompanionReady(site);
+    if (generation != _scriptGeneration) {
+      throw const SpiderCallException('站源配置已切换，请重新选择续播记录');
+    }
+    if (!ready) {
+      throw SpiderCallException(
+        companionUnavailableText(site.name, companionManager.status),
+      );
+    }
+    final loaded = await _loadPreparedSpider(site, generation);
+    if (generation != _scriptGeneration) {
+      throw const SpiderCallException('站源配置已切换，请重新选择续播记录');
+    }
+    if (!loaded) throw const SpiderCallException('续播站点加载失败，请稍后重试');
+  }
+
   Future<void> prewarmCompanionJars(List<Site> sites,
       {int limit = 1, bool force = false}) async {
     // 已有一次预热在跑就不重复（启动触发 + 配置加载触发可能同时到）。
@@ -118,10 +156,12 @@ class SiteApi {
       }
     });
 
+    final generation = _scriptGeneration;
     var startFailed = false;
     var anyOk = false;
     for (final site in targets) {
       for (var attempt = 0; attempt < 2 && !anyOk; attempt++) {
+        if (generation != _scriptGeneration) break;
         final ready = await _ensureCompanionReady(site);
         if (!ready) {
           startFailed = true;
@@ -133,7 +173,12 @@ class SiteApi {
         } else {
           startFailed = false;
           // 使用对齐的初始化预算：服务端 90 秒，客户端 105 秒，超时仍按未完成处理。
-          anyOk = await companionSpiderApi.loadSpider(site);
+          anyOk = generation == _scriptGeneration &&
+              await _loadPreparedSpider(
+                site,
+                generation,
+                force: force && attempt == 0,
+              );
           if (!anyOk) {
             ErrorLog.instance.record('预热',
                 '加载未完成（site=${site.key}, api=${site.api}, jar=${site.jar}）');
@@ -293,6 +338,48 @@ class SiteApi {
       }
     }
     return _cmsFallback(site, () => cmsApi.fetchDetail(site.api, vodId, site: site));
+  }
+
+  /// 只有原卡片能为非 JSON 的详情正文提供独立的片名和原站路径。
+  Future<VodDetail?> fetchCardDetail(Site site, VodItem card) async {
+    try {
+      return await fetchDetail(site, vodId: card.id);
+    } on SpiderDetailHtml catch (error) {
+      if (card.isFolder ||
+          card.action != null ||
+          (card.siteKey?.isNotEmpty == true && card.siteKey != site.key)) {
+        rethrow;
+      }
+      for (final page in siteDetailPageCandidates(site, card.id)) {
+        final result = parseSiteDetailHtml(
+          error.document,
+          page,
+          card.name,
+          requirePageIdentity: true,
+        );
+        final sources = parseSiteDetailPlaybackHtml(
+          error.document,
+          page,
+          card.name,
+          requirePageIdentity: true,
+        );
+        if (sources.isNotEmpty || result.status == SiteDetailWebStatus.shares) {
+          // 只将声明的播放列表交给 playerContent，网盘分享仍单独保留。
+          return VodDetail(
+            item: (error.item ?? card).copyWith(
+              id: card.id,
+              name: card.name,
+              siteKey: site.key,
+              siteName: site.name,
+            ),
+            sources: sources,
+            siteShareTexts:
+                List.unmodifiable(result.links.map((link) => link.url)),
+          );
+        }
+      }
+      rethrow;
+    }
   }
 
   /// 站源搜索

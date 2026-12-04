@@ -67,6 +67,8 @@ const _keepAttrs = {
   'data-movie-title',
   'data-vod-id',
   'data-movie-id',
+  'data-mid',
+  'data-id',
   ..._copyAttrs,
 };
 final _badRegion = RegExp(
@@ -229,19 +231,44 @@ bool _ownerMatches(_Element node, Uri page, String wanted) {
   return uri != null && id.isNotEmpty && page.resolveUri(uri) == page;
 }
 
-bool _sameDocument(_Element root, Uri page, String wanted) {
+bool _sameDocument(
+  _Element root,
+  Uri page,
+  String wanted, {
+  required bool requirePageIdentity,
+}) {
   var conflict = false;
+  var matchesPageIdentity = false;
   final headings = <String>[], metadata = <String>[];
-  void inspect(_Element node, {bool filmHeading = false}) {
+  void inspect(
+    _Element node, {
+    bool filmHeading = false,
+    bool bodyChild = false,
+  }) {
     if (conflict ||
         _foreignDetail(node, page) ||
         !_ownerMatches(node, page, wanted)) {
       return;
     }
     final tag = node.tag;
+    final classes = node.attr('class').split(_space);
+    // MacCMS 将当前影片的计数标记直接放在 body 下；列表卡片内的 data-id 不代表本片。
+    if (bodyChild &&
+        tag == 'span' &&
+        node.attr('data-mid') == '1' &&
+        (classes.contains('mac_ulog_set') || classes.contains('mac_hits'))) {
+      final id = node.attr('data-id');
+      final expectedId = page.pathSegments.last.split('.').first;
+      if (requirePageIdentity && id != expectedId) {
+        conflict = true;
+      } else if (id == expectedId) {
+        matchesPageIdentity = true;
+      }
+    }
     final heading =
         tag == 'h1' ||
         (_sectionHeading.hasMatch(tag) &&
+            !classes.contains('video-subtitle') &&
             (filmHeading || _filmMark.hasMatch(node.marks)));
     if (heading) {
       if (node.children.whereType<_Element>().any(
@@ -265,6 +292,8 @@ bool _sameDocument(_Element root, Uri page, String wanted) {
       final uri = Uri.tryParse(raw);
       if (raw.isEmpty || uri == null || page.resolveUri(uri) != page) {
         conflict = true;
+      } else {
+        matchesPageIdentity = true;
       }
     }
     if (tag == 'meta' &&
@@ -272,12 +301,17 @@ bool _sameDocument(_Element root, Uri page, String wanted) {
       conflict = true;
     }
     for (final child in node.children.whereType<_Element>()) {
-      inspect(child, filmHeading: _filmMark.hasMatch(node.marks));
+      inspect(
+        child,
+        filmHeading: _filmMark.hasMatch(node.marks),
+        bodyChild: tag == 'body',
+      );
     }
   }
 
   inspect(root);
   return !conflict &&
+      (!requirePageIdentity || matchesPageIdentity) &&
       (headings.isNotEmpty || metadata.isNotEmpty) &&
       headings.every((t) => t == wanted) &&
       metadata.every(
@@ -303,13 +337,24 @@ final _inertHref = RegExp(
   caseSensitive: false,
 );
 
-SiteDetailWebResult _parseMoviePage(String html, Uri page, String title) {
+SiteDetailWebResult _parseMoviePage(
+  String html,
+  Uri page,
+  String title, {
+  bool requirePageIdentity = false,
+}) {
   if (!html.trimLeft().startsWith('<')) {
     return _result(page, SiteDetailWebStatus.unavailable);
   }
   final root = _document(html);
   final wanted = _key(title);
-  if (wanted.isEmpty || !_sameDocument(root, page, wanted)) {
+  if (wanted.isEmpty ||
+      !_sameDocument(
+        root,
+        page,
+        wanted,
+        requirePageIdentity: requirePageIdentity,
+      )) {
     return _result(page, SiteDetailWebStatus.unavailable);
   }
   final found = <NetdiskShareLink>{};
@@ -423,7 +468,14 @@ SiteDetailWebResult _parseMoviePage(String html, Uri page, String title) {
         if (_sectionHeading.hasMatch(child.tag) ||
             _headingMark.hasMatch(child.marks)) {
           final label = _caption(child);
-          final shareHeading = _resourceLabel.hasMatch(label);
+          // 标题栏还可能含网盘切换按钮，栏目名取其中的直接标题节点。
+          final headings = child.children.whereType<_Element>().where(
+            (el) => _sectionHeading.hasMatch(el.tag),
+          );
+          final shareHeading =
+              _resourceLabel.hasMatch(label) ||
+              (headings.length == 1 &&
+                  _resourceLabel.hasMatch(_caption(headings.single)));
           skipGroup =
               _otherCaption(label, wanted) ||
               (inBlock && !shareHeading && _key(label) != wanted);

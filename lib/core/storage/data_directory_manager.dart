@@ -162,6 +162,10 @@ class DataDirectoryManager {
 
   /// 旧版本默认目录：`%APPDATA%/XiugouTV`（缺失环境变量时 `%USERPROFILE%/.XiugouTV`）。
   static String legacyDirectoryPath() {
+    if (Platform.isMacOS) {
+      return p.join(Platform.environment['HOME'] ?? Directory.systemTemp.path,
+          'Library', 'Application Support', legacyDirectoryName);
+    }
     final appData = Platform.environment['APPDATA'];
     if (appData != null && appData.isNotEmpty) {
       return p.join(appData, legacyDirectoryName);
@@ -172,7 +176,9 @@ class DataDirectoryManager {
 
   /// 便携数据目录：安装目录（exe 所在目录）下的 `user_data`。
   static String portableDirectoryPath() =>
-      p.join(_installDirectory(), portableDirectoryName);
+      Platform.isMacOS && _installDirectoryOverride == null
+          ? legacyDirectoryPath()
+          : p.join(_installDirectory(), portableDirectoryName);
 
   /// 默认目录：启动时解析的结果；未初始化时返回旧版目录（不探测磁盘，避免副作用）。
   ///
@@ -659,8 +665,18 @@ class DataDirectoryManager {
     return _TargetCheck(true, path: target);
   }
 
-  static String _installDirectory() =>
-      _installDirectoryOverride ?? p.dirname(Platform.resolvedExecutable);
+  static String _installDirectory() {
+    final override = _installDirectoryOverride;
+    if (override != null) return override;
+    final directory = p.dirname(Platform.resolvedExecutable);
+    final contents = p.dirname(directory);
+    final bundle = p.dirname(contents);
+    if (Platform.isMacOS && p.basename(directory) == 'MacOS' &&
+        p.basename(contents) == 'Contents' && p.extension(bundle) == '.app') {
+      return bundle;
+    }
+    return directory;
+  }
 
   static Future<bool> _isWritable(String directory) async {
     final probe = File(p.join(

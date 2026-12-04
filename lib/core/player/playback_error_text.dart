@@ -27,6 +27,10 @@ PlaybackFailure classifyPlaybackFailure(String? raw) {
     return const PlaybackFailure(
         '暂停后未能恢复播放，可刷新当前集或切换线路', PlaybackFailureKind.transient);
   }
+  if (text.contains('vod ended before playback reached the end')) {
+    return const PlaybackFailure(
+        '当前线路没有正常播完，请重试或换源继续播放', PlaybackFailureKind.transient);
+  }
   if (text.contains('resolve hostname') ||
       text.contains('does not resolve') ||
       text.contains('could not resolve') ||

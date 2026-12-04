@@ -60,8 +60,13 @@ class SettingsFormTheme extends StatelessWidget {
   }
 }
 
+/// Application-defined option copy that can be searched without reading a value.
+abstract interface class SettingsOptionLabels {
+  Iterable<String> get optionLabels;
+}
+
 /// An A-outline field with an anchored, keyboard-operable Material menu.
-class SettingsSelect<T> extends StatefulWidget {
+class SettingsSelect<T> extends StatefulWidget implements SettingsOptionLabels {
   const SettingsSelect({
     super.key,
     this.controlKey,
@@ -80,6 +85,12 @@ class SettingsSelect<T> extends StatefulWidget {
   final Map<T, String> options;
   final Set<T> disabledOptions;
   final ValueChanged<T>? onChanged;
+
+  @override
+  Iterable<String> get optionLabels => [
+    if (label case final text?) text,
+    ...options.values,
+  ];
 
   @override
   State<SettingsSelect<T>> createState() => _SettingsSelectState<T>();
@@ -106,6 +117,13 @@ class _SettingsSelectState<T> extends State<SettingsSelect<T>> {
     super.dispose();
   }
 
+  static Widget _selectionMark(bool chosen, Color color) => ExcludeSemantics(
+    child: SizedBox.square(
+      dimension: 16,
+      child: chosen ? Icon(Icons.check_rounded, size: 16, color: color) : null,
+    ),
+  );
+
   void _toggle(BuildContext anchorContext) {
     if (_controller.isOpen) {
       _controller.close();
@@ -131,6 +149,8 @@ class _SettingsSelectState<T> extends State<SettingsSelect<T>> {
     final p = context.palette;
     final theme = Theme.of(context);
     final enabled = _enabled;
+    final mac = theme.platform == TargetPlatform.macOS;
+    final controlHeight = mac ? 30.0 : 36.0;
     final current = widget.options[widget.value];
     final firstEnabled = widget.options.keys
         .where((option) => !widget.disabledOptions.contains(option))
@@ -170,7 +190,9 @@ class _SettingsSelectState<T> extends State<SettingsSelect<T>> {
               style: MenuStyle(
                 alignment: AlignmentDirectional.bottomStart,
                 visualDensity: VisualDensity.standard,
-                fixedSize: WidgetStatePropertyAll(Size(width, double.infinity)),
+                // A fixed infinite height is clamped to maximumSize by Material,
+                // which would stretch even a one-item menu to the height limit.
+                minimumSize: WidgetStatePropertyAll(Size(width, 0)),
                 maximumSize: WidgetStatePropertyAll(Size(width, _menuHeight)),
                 padding: const WidgetStatePropertyAll(
                   EdgeInsets.all(_menuPadding),
@@ -233,8 +255,8 @@ class _SettingsSelectState<T> extends State<SettingsSelect<T>> {
                               animationDuration: AppMotion.hover,
                               visualDensity: VisualDensity.standard,
                               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              minimumSize: const WidgetStatePropertyAll(
-                                Size(0, 36),
+                              minimumSize: WidgetStatePropertyAll(
+                                Size(0, controlHeight),
                               ),
                               padding: const WidgetStatePropertyAll(
                                 EdgeInsets.symmetric(
@@ -262,22 +284,14 @@ class _SettingsSelectState<T> extends State<SettingsSelect<T>> {
                                 Colors.transparent,
                               ),
                             ),
-                            trailingIcon: ExcludeSemantics(
-                              child: SizedBox.square(
-                                dimension: 16,
-                                child: chosen
-                                    ? Icon(
-                                        Icons.check_rounded,
-                                        size: 16,
-                                        color: color,
-                                      )
-                                    : null,
-                              ),
-                            ),
+                            leadingIcon: mac
+                                ? _selectionMark(chosen, color)
+                                : null,
+                            trailingIcon: mac
+                                ? null
+                                : _selectionMark(chosen, color),
                             child: Text(
                               option.value,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
                               style: textStyle?.copyWith(
                                 color: color,
                                 fontWeight: chosen
@@ -315,8 +329,8 @@ class _SettingsSelectState<T> extends State<SettingsSelect<T>> {
                           animationDuration: AppMotion.hover,
                           visualDensity: VisualDensity.standard,
                           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          minimumSize: const WidgetStatePropertyAll(
-                            Size(0, 36),
+                          minimumSize: WidgetStatePropertyAll(
+                            Size(0, controlHeight),
                           ),
                           padding: const WidgetStatePropertyAll(
                             EdgeInsets.symmetric(
@@ -358,7 +372,9 @@ class _SettingsSelectState<T> extends State<SettingsSelect<T>> {
                             ),
                             ExcludeSemantics(
                               child: Icon(
-                                menu.isOpen
+                                mac
+                                    ? Icons.unfold_more_rounded
+                                    : menu.isOpen
                                     ? Icons.keyboard_arrow_up_rounded
                                     : Icons.keyboard_arrow_down_rounded,
                                 size: 18,

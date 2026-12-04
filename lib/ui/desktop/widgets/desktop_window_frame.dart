@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import '../../../core/settings/models/appearance_preferences.dart';
 import '../window/desktop_window_manager.dart';
 import '../../theme/app_palette.dart';
+import '../../theme/app_appearance.dart';
 import 'desktop_title_bar.dart';
 
 /// The detail page measures its header; the frame owns the caption's palette.
@@ -31,6 +32,7 @@ class DesktopWindowFrame extends StatelessWidget {
   final VoidCallback? onDetailBack;
   final Widget? navigation;
   final VoidCallback? onPush, onSettingsBack, onFocusSearch;
+  final VoidCallback? onClassicCatalog;
   final bool welcome, underlay, overArtwork;
 
   const DesktopWindowFrame({
@@ -53,6 +55,7 @@ class DesktopWindowFrame extends StatelessWidget {
     this.onDetailBack,
     this.navigation,
     this.onPush,
+    this.onClassicCatalog,
     this.onSettingsBack,
     this.onFocusSearch,
     this.welcome = false,
@@ -90,6 +93,7 @@ class DesktopWindowFrame extends StatelessWidget {
     onSidebarToggle: onSidebarToggle,
     navigation: navigation,
     onPush: onPush,
+    onClassicCatalog: onClassicCatalog,
     onSettingsBack: onSettingsBack,
     welcome: welcome,
     overArtwork: overArtwork,
@@ -98,6 +102,8 @@ class DesktopWindowFrame extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final height = desktopTitleBarHeightOf(context);
+    final contentUnderlay = !AppAppearance.of(context).isClassic && underlay;
     return Scaffold(
       backgroundColor: palette.background,
       body: ValueListenableBuilder<bool>(
@@ -116,7 +122,9 @@ class DesktopWindowFrame extends StatelessWidget {
               bindings: {
                 if (detailBack != null)
                   const SingleActivator(LogicalKeyboardKey.escape): detailBack,
-                if (!hideTitleBar && onFocusSearch != null)
+                if (!hideTitleBar &&
+                    onFocusSearch != null &&
+                    Theme.of(context).platform != TargetPlatform.macOS)
                   const SingleActivator(LogicalKeyboardKey.keyK, control: true):
                       onFocusSearch!,
               },
@@ -130,15 +138,18 @@ class DesktopWindowFrame extends StatelessWidget {
                     Column(
                       children: [
                         SizedBox(
-                          height: hideTitleBar || detailBack != null || underlay
+                          height:
+                              hideTitleBar ||
+                                  detailBack != null ||
+                                  contentUnderlay
                               ? 0
-                              : kDesktopTitleBarHeight,
+                              : height,
                         ),
                         Expanded(
                           child: _DetailBackScope(
                             active: detailBack != null,
-                            originInset: detailBack != null && !underlay
-                                ? kDesktopTitleBarHeight
+                            originInset: detailBack != null && !contentUnderlay
+                                ? height
                                 : 0,
                             child: child,
                           ),

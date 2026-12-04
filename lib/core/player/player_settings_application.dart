@@ -102,7 +102,8 @@ class PlayerSettingsApplication {
     final settings = _settings;
     final generation = _generation;
     final target = _target!;
-    bool current() => !_closed && _generation == generation;
+    bool sameTarget() => !_closed && identical(_target, target);
+    bool current() => sameTarget() && _generation == generation;
     _pending++;
     _publish();
     final next = _chain.then((_) async {
@@ -114,11 +115,14 @@ class PlayerSettingsApplication {
           if (_confirmed[entry.key] == entry.value) continue;
           try {
             await target.setProperty(entry.key, entry.value);
-            if (!current()) return;
+            // A newer settings revision does not undo a completed native write.
+            // Keep its confirmation so unrelated updates cannot restart hwdec.
+            if (!sameTarget()) return;
             _confirmed[entry.key] = entry.value;
           } catch (error) {
-            if (!current()) return;
+            if (!sameTarget()) return;
             _confirmed.remove(entry.key);
+            if (!current()) return;
             failures[entry.key] = '${entry.value}：$error';
           }
         }
@@ -132,7 +136,7 @@ class PlayerSettingsApplication {
             } else {
               await target.setStartupRate(startup.defaultRate);
             }
-            if (!current()) return;
+            if (!sameTarget()) return;
             _startupConfirmed.add(name);
           } catch (error) {
             if (!current()) return;

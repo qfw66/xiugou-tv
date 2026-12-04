@@ -84,6 +84,7 @@ final class _EpisodePreloadCoordinator {
     try {
       job.warm = job.engine.preloadNextEpisode(resolved.copyWith(
         headers: resolved.headers ?? session.site?.header,
+        subtitleGroupKey: _episodeSubtitleGroupKey(session.item, session.site),
         startPosition: start,
       ), bufferMiB);
     } catch (_) {

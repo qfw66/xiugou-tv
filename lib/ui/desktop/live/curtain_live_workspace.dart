@@ -121,6 +121,16 @@ extension on _LiveChannelsDialogState {
                         _sourcePicker(),
                       const SizedBox(height: 8),
                       _channelSearch(p),
+                      if (LocalLiveServices.isSupported && widget.repository != null)
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: TextButton.icon(
+                            key: const ValueKey('live-workspace-scripts'),
+                            onPressed: _busy ? null : _localScripts,
+                            icon: const Icon(Icons.code_rounded, size: 18),
+                            label: const Text('部署 JS / Python / PHP'),
+                          ),
+                        ),
                     ],
                   ),
                 ),

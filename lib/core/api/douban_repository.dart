@@ -88,6 +88,7 @@ class DoubanException implements Exception {
 /// 用来判断「还有没有下一页」；接口缺失 `total` 时按本页已到末尾处理。
 class DoubanPage {
   final List<DoubanItem> items;
+  final List<String> titles;
   final int total;
 
   /// 本页的起始偏移（0 基）
@@ -95,6 +96,7 @@ class DoubanPage {
 
   const DoubanPage({
     required this.items,
+    this.titles = const [],
     required this.total,
     required this.start,
   });
@@ -227,6 +229,10 @@ class DoubanRepository {
   /// 同片原生横图，海报在剧照之前，最多三张供图片加载失败时依次回退。
   Future<List<String>> detailBackdropsFor(DoubanDetailMetadata film, {CancelToken? cancel}) =>
       _backdrops.forFilm(film, cancel);
+
+  /// 搜索热词只使用榜单片名，缺少海报的条目也可搜索。
+  Future<List<String>> fetchDomesticTitles() async =>
+      (await fetchPage('tv_domestic', count: 36)).titles;
 
   /// 一页分类内容：带上 `total` 才能判断「还有没有下一页」（§19 无限滚动）。
   Future<DoubanPage> fetchPage(
@@ -438,13 +444,17 @@ class DoubanRepository {
       throw const DoubanException('豆瓣接口未返回条目列表');
     }
     final items = <DoubanItem>[];
+    final titles = <String>{};
     for (final entry in raw) {
       if (entry is! Map) continue;
+      final title = entry['title'];
+      if (title is String && title.trim().isNotEmpty) titles.add(title.trim());
       final item = parseItem(entry);
       if (item != null) items.add(item);
     }
     return DoubanPage(
       items: List<DoubanItem>.unmodifiable(items),
+      titles: List.unmodifiable(titles),
       total: (decoded['total'] as num?)?.toInt() ?? start + items.length,
       start: start,
     );

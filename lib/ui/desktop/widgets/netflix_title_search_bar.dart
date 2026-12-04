@@ -17,12 +17,14 @@ class NetflixTitleSearchBar extends StatelessWidget {
     this.isAggregate = true,
     this.adaptive = false,
     this.overArtwork = false,
+    this.suggestionShortcuts = const {},
   });
   final TextEditingController controller;
   final FocusNode focusNode;
   final ValueChanged<String> onSearch;
   final VoidCallback onClear;
   final bool isBusy, isAggregate, adaptive, overArtwork;
+  final Map<ShortcutActivator, VoidCallback> suggestionShortcuts;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -30,6 +32,8 @@ class NetflixTitleSearchBar extends StatelessWidget {
     builder: (context, _) {
       final p = context.palette;
       final focused = focusNode.hasFocus;
+      final mac = Theme.of(context).platform == TargetPlatform.macOS;
+      final radius = mac ? AppRadii.sm : AppRadii.pill;
       final compact = adaptive && MediaQuery.sizeOf(context).width <= 1040;
       final hint = isAggregate ? '搜索全网影片…' : '搜索当前站源…';
       final style = TextStyle(
@@ -53,7 +57,7 @@ class NetflixTitleSearchBar extends StatelessWidget {
               : overArtwork
               ? AppOverlay.fill
               : p.s2,
-          borderRadius: BorderRadius.circular(AppRadii.pill),
+          borderRadius: BorderRadius.circular(radius),
           border: Border.all(
             color: focused
                 ? p.focus
@@ -83,7 +87,7 @@ class NetflixTitleSearchBar extends StatelessWidget {
                     child: Semantics(
                       label: hint,
                       child: FocusOutline(
-                        radius: AppRadii.pill,
+                        radius: radius,
                         child: IconButton(
                           iconSize: 18,
                           padding: EdgeInsets.zero,
@@ -103,7 +107,7 @@ class NetflixTitleSearchBar extends StatelessWidget {
                 ),
                 child: Icon(Icons.search_rounded, size: 16, color: p.t3),
               ),
-            // Keep the field attached so the same focus node can expand it via Ctrl+K.
+            // Keep the field attached for menu and keyboard focus requests.
             Flexible(
               flex: collapsed ? 0 : 1,
               child: Offstage(
@@ -114,6 +118,7 @@ class NetflixTitleSearchBar extends StatelessWidget {
                     bindings: {
                       const SingleActivator(LogicalKeyboardKey.escape):
                           focusNode.unfocus,
+                      ...suggestionShortcuts,
                     },
                     child: AppInputDensity(
                       child: TextField(
@@ -171,7 +176,7 @@ class NetflixTitleSearchBar extends StatelessWidget {
                   icon: Icons.arrow_forward_rounded,
                   onTap: () => onSearch(controller.text),
                 ),
-            ] else if (!collapsed && !compact)
+            ] else if (!collapsed && !compact && !mac)
               ExcludeSemantics(
                 child: Container(
                   height: 20,

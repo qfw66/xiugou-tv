@@ -35,6 +35,10 @@ class MpvSettingsTarget implements PlayerSettingsTarget {
 
   @override
   Future<void> setProperty(String name, String value) async {
+    // Rewriting hwdec can rebuild an active decoder, even with the same value.
+    // Compare the requested option (not hwdec-current): a native software
+    // fallback must survive settings replay when adopting a preloaded player.
+    if (name == 'hwdec' && await _native.getProperty(name) == value) return;
     await _native.setProperty(name, value);
     final actual = await _native.getProperty(name);
     // mpv 将旧 audio-channels=auto 规范化为 auto-safe。

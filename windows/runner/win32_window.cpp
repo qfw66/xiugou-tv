@@ -16,6 +16,11 @@ namespace {
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
 #endif
 
+// 保持旧 Windows SDK 可编译；Windows 10 不支持这个 DWM 属性。
+constexpr DWORD kDwmBorderColor = 34;
+constexpr COLORREF kDwmColorNone = 0xfffffffe;
+constexpr COLORREF kDwmColorDefault = 0xffffffff;
+
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
 
 /// Registry key for app theme preference.
@@ -145,6 +150,7 @@ bool Win32Window::Create(const std::wstring& title,
   }
 
   UpdateTheme(window);
+  UpdateFrameBorder(window);
 
   return OnCreate();
 }
@@ -216,6 +222,19 @@ Win32Window::MessageHandler(HWND hwnd,
     case WM_DWMCOLORIZATIONCOLORCHANGED:
       UpdateTheme(hwnd);
       return 0;
+
+    case WM_SETTINGCHANGE:
+      if (wparam != SPI_SETHIGHCONTRAST) break;
+      [[fallthrough]];
+
+    case WM_THEMECHANGED:
+      if (UpdateFrameBorder(hwnd)) {
+        // 对比度切换后重新计算客户区，不移动窗口或抢焦点。
+        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE |
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+      }
+      break;
   }
 
   return DefWindowProc(window_handle_, message, wparam, lparam);
@@ -270,6 +289,21 @@ bool Win32Window::OnCreate() {
 
 void Win32Window::OnDestroy() {
   // No-op; provided for subclasses.
+}
+
+bool Win32Window::UpdateFrameBorder(HWND window) {
+  HIGHCONTRASTW contrast{};
+  contrast.cbSize = sizeof(contrast);
+  const bool hide_outline =
+      SystemParametersInfoW(SPI_GETHIGHCONTRAST, contrast.cbSize, &contrast, 0) &&
+      !(contrast.dwFlags & HCF_HIGHCONTRASTON);
+  const COLORREF color = hide_outline ? kDwmColorNone : kDwmColorDefault;
+  const HRESULT status =
+      DwmSetWindowAttribute(window, kDwmBorderColor, &color, sizeof(color));
+  const bool hidden = SUCCEEDED(status) && hide_outline;
+  const bool changed = system_outline_hidden_ != hidden;
+  system_outline_hidden_ = hidden;
+  return changed;
 }
 
 void Win32Window::UpdateTheme(HWND const window) {

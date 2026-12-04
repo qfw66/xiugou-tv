@@ -59,11 +59,13 @@ class PlaybackErrorGate {
   }
 
   /// 收到一条候选错误。返回需要等待的时长，到期后调用 [resolve]；
-  /// 已有待定错误时只更新文本、沿用原计时，返回 null。
+  /// 已有待定错误时沿用原计时；跳读失败只在没有其他错误时作为原因。
   Duration? onError(String error,
       {required Duration position, required bool mediaOpened}) {
+    final text = error.trim();
+    if (text == "You can force it with '--force-seekable=yes'.") return null;
     if (_pending != null) {
-      _pending = error;
+      if (text != 'Cannot seek in this stream.') _pending = error;
       return null;
     }
     _pending = error;

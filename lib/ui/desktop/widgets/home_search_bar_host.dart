@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../shell/curtain_navigation.dart';
 import 'focus_ring.dart';
 import 'netflix_title_search_bar.dart';
+import 'home_title_suggestions.dart';
 
 /// 顶栏搜索栏的桥接模型。
 ///
@@ -55,8 +56,9 @@ class HomeSearchBridge {
   });
 }
 
-final homeSearchBridgeProvider =
-    StateProvider<HomeSearchBridge>((ref) => const HomeSearchBridge());
+final homeSearchBridgeProvider = StateProvider<HomeSearchBridge>(
+  (ref) => const HomeSearchBridge(),
+);
 
 /// 标题栏右侧的搜索区：主视图就绪后渲染紧凑搜索框 + 执行按钮。
 ///
@@ -64,7 +66,12 @@ final homeSearchBridgeProvider =
 /// 那批）必须共用同一份「什么时候显示搜索框、按什么状态显示」的判断。
 /// 搜索框从主视图搬到标题栏时，只改 app.dart 会让用例里的输入框凭空消失。
 class HomeSearchBarHost extends ConsumerWidget {
-  const HomeSearchBarHost({super.key, this.adaptive = false});
+  const HomeSearchBarHost({
+    super.key,
+    this.adaptive = false,
+    this.loadHotTitles,
+  });
+  final Future<List<String>> Function()? loadHotTitles;
   final bool adaptive;
 
   @override
@@ -75,6 +82,21 @@ class HomeSearchBarHost extends ConsumerWidget {
         bridge.searchFocusNode == null) {
       return const SizedBox.shrink();
     }
+    final submit = bridge.onSearch ?? (_) {};
+    Widget field(
+      ValueChanged<String> search,
+      Map<ShortcutActivator, VoidCallback> shortcuts,
+    ) => NetflixTitleSearchBar(
+      controller: bridge.searchController!,
+      focusNode: bridge.searchFocusNode!,
+      onSearch: search,
+      onClear: bridge.onClear ?? () {},
+      isBusy: bridge.searchBusy,
+      isAggregate: bridge.isAggregate,
+      adaptive: adaptive,
+      overArtwork: bridge.overArtwork,
+      suggestionShortcuts: shortcuts,
+    );
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -89,16 +111,19 @@ class HomeSearchBarHost extends ConsumerWidget {
               padding: EdgeInsets.zero,
             ),
           ),
-        NetflixTitleSearchBar(
-          controller: bridge.searchController!,
-          focusNode: bridge.searchFocusNode!,
-          onSearch: bridge.onSearch ?? (_) {},
-          onClear: bridge.onClear ?? () {},
-          isBusy: bridge.searchBusy,
-          isAggregate: bridge.isAggregate,
-          adaptive: adaptive,
-          overArtwork: bridge.overArtwork,
-        ),
+        if (loadHotTitles != null &&
+            bridge.destination == CurtainDestination.home &&
+            !bridge.isSearching &&
+            bridge.onDetailBack == null)
+          HomeTitleSuggestions(
+            controller: bridge.searchController!,
+            focusNode: bridge.searchFocusNode!,
+            load: loadHotTitles!,
+            submit: submit,
+            field: field,
+          )
+        else
+          field(submit, const {}),
       ],
     );
   }

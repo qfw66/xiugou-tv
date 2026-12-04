@@ -233,7 +233,7 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                   description:
                       '开启后播放页顶到窗口上沿（无边框观感）；'
                       '鼠标移到窗口顶部会临时滑出标题栏，可用于拖动 / 最小化 / 关闭',
-                  trailing: Switch(
+                  trailing: Switch.adaptive(
                     key: const ValueKey('setting-hide-window-title-bar'),
                     value: s.hideWindowTitleBar,
                     onChanged: (value) =>
@@ -245,7 +245,7 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                   description:
                       '控制条收起后，在画面最下方显示一条细进度线；'
                       '关闭后画面底部保持干净',
-                  trailing: Switch(
+                  trailing: Switch.adaptive(
                     key: const ValueKey('setting-show-mini-progress'),
                     value: s.showMiniProgress,
                     onChanged: (value) =>
@@ -254,7 +254,7 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                 ),
                 SettingsRow(
                   title: '显示片名标识',
-                  trailing: Switch(
+                  trailing: Switch.adaptive(
                     key: const ValueKey('setting-show-playback-title-logo'),
                     value: s.showPlaybackTitleLogo,
                     onChanged: (value) =>
@@ -264,7 +264,7 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                 SettingsRow(
                   title: '显示视频分辨率',
                   description: '在播放器左上角显示实际视频宽高；默认关闭，播放中即时生效',
-                  trailing: Switch(
+                  trailing: Switch.adaptive(
                     key: const ValueKey('setting-show-resolution'),
                     value: s.showResolution,
                     onChanged: (value) =>
@@ -276,7 +276,7 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                   description:
                       '播放中鼠标静止 5 秒后隐藏光标，一动立即出现；'
                       '关闭后光标始终可见',
-                  trailing: Switch(
+                  trailing: Switch.adaptive(
                     key: const ValueKey('setting-auto-hide-cursor'),
                     value: s.autoHideCursor,
                     onChanged: (value) =>
@@ -289,7 +289,7 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                       '站点没给 UA/Referer 时补浏览器默认值；'
                       '有些源按 UA 拦截非浏览器请求（清单读一半就断）可开启。'
                       '个别源若反而播不了，关掉即可回到原始请求头',
-                  trailing: Switch(
+                  trailing: Switch.adaptive(
                     key: const ValueKey('setting-browser-headers'),
                     value: s.browserHeaders,
                     onChanged: (value) =>
@@ -302,7 +302,7 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                       '播放直链时先只读清单（最多 4 秒）判定点播 / 直播：'
                       '识别为点播就启用进度条并按点播参数播放。'
                       '识别失败按直播播放；播放中可在直播页左上角「播放方式」改成「按点播 / 按直播」',
-                  trailing: Switch(
+                  trailing: Switch.adaptive(
                     key: const ValueKey('setting-auto-detect-direct-mode'),
                     value: s.autoDetectLiveDirectMode,
                     onChanged: (value) =>
@@ -313,7 +313,7 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                   child: SettingsRow(
                     title: '自动播放下一集',
                     description: '点播剧集',
-                    trailing: Switch(
+                    trailing: Switch.adaptive(
                       key: const ValueKey('setting-auto-play-next-episode'),
                       value: s.autoPlayNextEpisode,
                       onChanged: (value) =>
@@ -325,7 +325,7 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                   child: SettingsRow(
                     title: '预加载下一集',
                     description: s.autoPlayNextEpisode ? '' : '自动播放下一集已关闭',
-                    trailing: Switch(
+                    trailing: Switch.adaptive(
                       key: const ValueKey('setting-preload-next-episode'),
                       value: s.preloadNextEpisode,
                       onChanged: s.autoPlayNextEpisode
@@ -387,7 +387,7 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                   description:
                       '起播早期出错时自动尝试同一集的其他线路；'
                       '关闭后只提示错误，可在播放器「选集 / 线路」抽屉里手动换',
-                  trailing: Switch(
+                  trailing: Switch.adaptive(
                     key: const ValueKey('setting-auto-line-switch'),
                     value: s.autoLineSwitch,
                     onChanged: (value) =>
@@ -396,7 +396,7 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                 ),
                 SettingsRow(
                   title: '同站线路耗尽后自动换站',
-                  trailing: Switch(
+                  trailing: Switch.adaptive(
                     key: const ValueKey('setting-auto-cross-site-switch'),
                     value: s.autoLineSwitch && s.autoCrossSiteSwitch,
                     onChanged: s.autoLineSwitch
@@ -485,7 +485,7 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                     description:
                         '点播起播时自动匹配并显示弹幕（直播不显示）；'
                         '播放中可用控制条「弹幕」按钮或 D 键临时开关，不影响这里的默认值',
-                    trailing: Switch(
+                    trailing: Switch.adaptive(
                       key: const ValueKey('setting-danmaku-enabled'),
                       value: s.danmakuEnabled,
                       onChanged: (value) =>
@@ -530,7 +530,7 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                   descriptionColor: _playSkipReadFailed
                       ? context.palette.warning
                       : null,
-                  trailing: Switch(
+                  trailing: Switch.adaptive(
                     key: const ValueKey('setting-play-skip'),
                     value: _playSkip.enabled,
                     onChanged: _playSkipReadFailed
@@ -605,7 +605,7 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
   }
 }
 
-class _OptionDropdown extends StatelessWidget {
+class _OptionDropdown extends StatelessWidget implements SettingsOptionLabels {
   final List<PlayerOption> options;
   final String value;
   final ValueChanged<String>? onChanged;
@@ -616,6 +616,9 @@ class _OptionDropdown extends StatelessWidget {
     required this.value,
     required this.onChanged,
   });
+
+  @override
+  Iterable<String> get optionLabels => options.map((option) => option.label);
 
   @override
   Widget build(BuildContext context) {

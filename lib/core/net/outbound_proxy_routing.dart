@@ -1,13 +1,18 @@
 import 'dart:io';
 
 import '../settings/models/network_preferences.dart';
+import 'windows_manual_proxy.dart';
 
 /// Resolves the application policy against a request and its legacy routing.
 class OutboundProxyRouting {
-  const OutboundProxyRouting(this.preferences, {this.systemProxy});
+  const OutboundProxyRouting(
+    this.preferences, {
+    this.systemProxy = WindowsManualProxy.readServer,
+  });
 
   final NetworkPreferences preferences;
-  final String? Function()? systemProxy;
+  /// Returns the enabled manual server string before selecting a protocol.
+  final String? Function() systemProxy;
 
   bool get isExplicit => preferences.proxyMode != OutboundProxyMode.legacy;
 
@@ -22,7 +27,7 @@ class OutboundProxyRouting {
     final proxy = switch (preferences.proxyMode) {
       OutboundProxyMode.legacy || OutboundProxyMode.direct => null,
       OutboundProxyMode.system =>
-        NetworkPreferences.parseCustomProxyAddress(systemProxy?.call() ?? ''),
+        WindowsManualProxy.endpointFor(uri, systemProxy()),
       OutboundProxyMode.manual => preferences.manualProxyEndpoint ??
           (throw StateError('手动代理地址无效')),
     };

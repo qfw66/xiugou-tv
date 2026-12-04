@@ -1,13 +1,20 @@
 import 'package:flutter/material.dart';
 
+import '../../core/settings/models/appearance_preferences.dart';
+import 'app_appearance.dart';
 import 'app_palette.dart';
 import 'app_tokens.dart';
+import 'classic_app_theme.dart';
 
 /// Material 存量控件与新组件共享字号、边界和交互色。
 ThemeData buildAppTheme({
   required Brightness brightness,
   required AppPalette palette,
+  AppearanceProfile profile = AppearanceProfile.popular,
 }) {
+  if (profile == AppearanceProfile.classic) {
+    return buildClassicAppTheme(brightness: brightness);
+  }
   TextStyle text(
     double size,
     double height, {
@@ -224,6 +231,6 @@ ThemeData buildAppTheme({
         borderRadius: BorderRadius.circular(AppRadii.xs),
       ),
     ),
-    extensions: [palette],
+    extensions: [palette, const AppAppearance(AppearanceProfile.popular)],
   );
 }

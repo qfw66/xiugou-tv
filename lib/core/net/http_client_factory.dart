@@ -27,11 +27,14 @@ class HttpClientFactory {
 
   static bool get hasExplicitOutboundProxy => _proxyRouting.isExplicit;
 
+  /// [systemProxy] overrides the raw Windows manual server reader in tests.
   static void configureOutboundProxy(
     NetworkPreferences preferences, {
     String? Function()? systemProxy,
   }) {
-    _proxyRouting = OutboundProxyRouting(preferences, systemProxy: systemProxy);
+    _proxyRouting = systemProxy == null
+        ? OutboundProxyRouting(preferences)
+        : OutboundProxyRouting(preferences, systemProxy: systemProxy);
   }
 
   static String _findProxy(Uri uri, [String? Function()? legacyProxy]) =>

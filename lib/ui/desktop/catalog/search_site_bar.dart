@@ -2,11 +2,13 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../../theme/app_appearance.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
 import '../widgets/filter_pill.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/horizontal_scroll_area.dart';
+import 'classic_filter_pill.dart';
 import 'search_site_groups.dart';
 
 /// 搜索站点筛选栏；同一搜索的增量结果保留展开状态，新搜索可用新 key 复位。
@@ -46,10 +48,17 @@ class _SearchSiteBarState extends State<SearchSiteBar> {
 
   @override
   Widget build(BuildContext context) {
-    final rowHeight = math.max(
-      36.0,
-      MediaQuery.textScalerOf(context).scale(AppType.label) * 1.4 + 8,
-    );
+    final classic = context.palette.classic;
+    final rowHeight = classic
+        ? math.max(
+            38.0,
+            MediaQuery.textScalerOf(context).scale(ClassicTokens.body) * 1.5 +
+                16,
+          )
+        : math.max(
+            36.0,
+            MediaQuery.textScalerOf(context).scale(AppType.label) * 1.4 + 8,
+          );
     final expandedHeight = math.max(
       rowHeight,
       math.min(192.0, MediaQuery.sizeOf(context).height * 0.35),
@@ -63,8 +72,10 @@ class _SearchSiteBarState extends State<SearchSiteBar> {
             ? Duration.zero
             : _expanded
             ? AppMotion.enter
+            : classic
+            ? ClassicTokens.motionExit
             : AppMotion.exit,
-        curve: AppMotion.ease,
+        curve: classic ? ClassicTokens.ease : AppMotion.ease,
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -78,14 +89,22 @@ class _SearchSiteBarState extends State<SearchSiteBar> {
               key: const ValueKey('search-site-toggle'),
               expanded: _expanded,
               child: FocusOutline(
-                radius: AppRadii.pill,
+                radius: classic ? ClassicTokens.smallRadius : AppRadii.pill,
                 child: SizedBox.square(
-                  dimension: rowHeight - 4,
+                  dimension: classic ? rowHeight : rowHeight - 4,
                   child: IconButton(
                     tooltip: label,
                     onPressed: _toggleExpanded,
                     color: context.palette.textBody,
                     style: IconButton.styleFrom(
+                      backgroundColor: classic ? context.palette.card : null,
+                      shape: classic
+                          ? RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(
+                                ClassicTokens.smallRadius,
+                              ),
+                            )
+                          : null,
                       padding: EdgeInsets.zero,
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       animationDuration: Duration.zero,
@@ -204,6 +223,7 @@ class _SearchSiteBarState extends State<SearchSiteBar> {
     double? maxWidth,
     String? unavailable,
   }) {
+    final classic = context.palette.classic;
     final displayLabel = maxWidth == null
         ? label
         : _fitLabel(context, label, count, selected, maxWidth);
@@ -225,13 +245,20 @@ class _SearchSiteBarState extends State<SearchSiteBar> {
           // its visuals and pointer handling, with one full-name focus target.
           child: ExcludeSemantics(
             child: ExcludeFocus(
-              child: FilterPill(
-                label: displayLabel,
-                count: count,
-                noResults: count == 0,
-                isSelected: selected,
-                onTap: onTap,
-              ),
+              child: classic
+                  ? ClassicFilterPill(
+                      label: displayLabel,
+                      count: count,
+                      selected: selected,
+                      onTap: onTap,
+                    )
+                  : FilterPill(
+                      label: displayLabel,
+                      count: count,
+                      noResults: count == 0,
+                      isSelected: selected,
+                      onTap: onTap,
+                    ),
             ),
           ),
         ),
@@ -249,6 +276,7 @@ class _SearchSiteBarState extends State<SearchSiteBar> {
     bool selected,
     double maxWidth,
   ) {
+    final classic = context.palette.classic;
     final base = DefaultTextStyle.of(context).style;
     final painter = TextPainter(
       textDirection: Directionality.of(context),
@@ -272,11 +300,11 @@ class _SearchSiteBarState extends State<SearchSiteBar> {
       );
       final available = math.max(
         0.0,
-        math.min(220.0, maxWidth - badgeWidth - 52),
+        math.min(220.0, maxWidth - badgeWidth - (classic ? 54 : 52)),
       );
       final style = base.copyWith(
-        fontSize: AppType.label,
-        fontWeight: FontWeight.w500,
+        fontSize: classic ? ClassicTokens.body : AppType.label,
+        fontWeight: classic && selected ? FontWeight.bold : FontWeight.w500,
       );
       if (measure(label, style) <= available) return label;
       final characters = label.characters.toList(growable: false);

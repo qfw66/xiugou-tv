@@ -172,7 +172,12 @@ class EpisodeNumber {
   static const none = EpisodeNumber(null);
 
   /// [title] 为片名：集名里重复的片名先去掉，「流浪地球2.mp4」里的 2 不是集号。
-  static EpisodeNumber parse(String episode, {String? title}) {
+  /// [requireUnambiguous] 在没有明确集标记时，不从多个不同的数字中猜测集号。
+  static EpisodeNumber parse(
+    String episode, {
+    String? title,
+    bool requireUnambiguous = false,
+  }) {
     var e = _halfWidth(episode).toLowerCase().trim();
     if (e.isEmpty) return none;
 
@@ -196,11 +201,17 @@ class EpisodeNumber {
         .replaceAll(RegExp(r'\d+(\.\d+)?\s*(gb|mb|g|m|kbps|mbps|fps|bit)\b'), ' ')
         .replaceAll(RegExp(r'\d{3,4}\s*[pi]\b|\b[2-8]k\b|[xh]\.?26[45]|\b(19|20)\d{2}\b'), ' ')
         .replaceAll(RegExp(r'\b(dts|ddp?|aac|ac3|atmos|truehd)\s*\d*(\.\d)?\b'), ' ');
+    // 独立数字：排除相邻字母、小数和哈希；片名与规格已在上面剥离。
+    final loose = RegExp(r'(?<![\da-z.])(\d{1,4})(?![\da-z]|\.\d)');
+    if (requireUnambiguous &&
+        loose.allMatches(e).map((m) => int.parse(m.group(1)!)).toSet().length >
+            1) {
+      return none;
+    }
     final bracket = RegExp(r'[\[【(（]\s*(\d{1,4})\s*[\]】)）]').firstMatch(e);
     if (bracket != null) return EpisodeNumber(int.parse(bracket.group(1)!));
-    // 独立的 1~4 位数字：前后都不能紧挨数字、字母或小数点（排除「1.76」残留与「a3f9e1c2」这类哈希）
-    final loose = RegExp(r'(?<![\da-z.])(\d{1,4})(?![\da-z]|\.\d)').firstMatch(e);
-    if (loose != null) return EpisodeNumber(int.parse(loose.group(1)!));
+    final match = loose.firstMatch(e);
+    if (match != null) return EpisodeNumber(int.parse(match.group(1)!));
     return none;
   }
 }

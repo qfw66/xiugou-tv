@@ -10,6 +10,7 @@ import '../../../core/live/live_repository.dart';
 import '../../../core/live/live_switch_reconcile.dart';
 import '../../../core/live/live_source.dart';
 import '../../../core/live/live_text_loader.dart';
+import '../../../core/live/local_live_services.dart';
 import '../../../core/player/hls_playlist_probe.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
@@ -20,6 +21,7 @@ import '../widgets/live_indicator.dart';
 import 'live_channel_columns.dart';
 import 'live_channel_logo.dart';
 import 'live_import_dialog.dart';
+import 'live_service_dialog.dart';
 import 'live_source_filter.dart';
 import 'app_dialog.dart';
 import 'escape_closable.dart';
@@ -76,8 +78,7 @@ class LiveChannelsDialog extends StatefulWidget {
   final bool autoPreview;
   final int previewRequest;
 
-  /// 目录就绪后自动预览一次；之后仅响应用户明确的预览操作。
-  /// 选台本身只切换浏览和节目单。
+  /// 目录就绪后可自动预览一次；用户选台时立即切换预览。
   final ValueChanged<Live>? onPreview;
 
   /// 用户明确点击「全屏观看」时传递当前选台；宿主决定如何全屏。
@@ -459,15 +460,21 @@ class _LiveChannelsDialogState extends State<LiveChannelsDialog> {
 
   void _play(Live channel) => _requestPlayback(channel, widget.onPlayLive);
 
-  void _selectChannel(Live channel) => setState(() {
-    _restoreBookmark = false;
-    _autoPreviewPending = false;
-    _selectedChannelKey = channel.key;
-    _actionError = null;
-  });
+  void _selectChannel(Live channel, {bool preview = true}) {
+    setState(() {
+      _restoreBookmark = false;
+      _autoPreviewPending = false;
+      _selectedChannelKey = channel.key;
+      _actionError = null;
+    });
+    final request = widget.onPreview;
+    if (preview && request != null && widget.previewChannel?.key != channel.key) {
+      _requestPlayback(channel, request);
+    }
+  }
 
   void _playFromBrowser(Live channel) {
-    _selectChannel(channel);
+    _selectChannel(channel, preview: false);
     _play(channel);
   }
 
@@ -524,8 +531,33 @@ class _LiveChannelsDialogState extends State<LiveChannelsDialog> {
       ),
     );
     if (!mounted || imported == null || repository != widget.repository) return;
+    await _showImported(imported);
+  }
+
+  Future<void> _localScripts() async {
+    final repository = widget.repository;
+    if (repository == null) return;
+    final imported = await showLiveServiceDialog(
+      context: context,
+      repository: repository,
+    );
+    if (!mounted || imported == null || repository != widget.repository) return;
+    await _showImported(imported);
+  }
+
+  Future<void> _showImported(LiveSource imported) async {
+    if (imported.service != null) _autoPreviewPending = false;
     _resetBrowser();
+    if (imported.service != null) {
+      setState(() => _actionNotice = '已部署：${imported.name}');
+    }
     await _reload();
+    if (mounted && imported.service != null) {
+      final origin = _catalog.sources
+          .where((item) => item.importedSourceId == imported.id)
+          .firstOrNull;
+      if (origin != null) setState(() => _selectSource(origin.id));
+    }
   }
 
   void _resetBrowser({Live? manualChannel}) {
@@ -618,6 +650,7 @@ class _LiveChannelsDialogState extends State<LiveChannelsDialog> {
     return stored.where(
       (source) =>
           source.id != LiveRepository.manualSourceId &&
+          source.service == null &&
           (selected == null || selected.importedSourceId == source.id),
     );
   }
@@ -628,12 +661,14 @@ class _LiveChannelsDialogState extends State<LiveChannelsDialog> {
       _selectedSource?.canRefresh != false;
 
   String _emptyTitle() {
+    if (_selectedSource?.serviceEnabled == false) return '此直播服务已停用';
     if (_channels.isEmpty) return '暂无直播频道';
     if (_group == _favoriteGroup) return '收藏频道还是空的';
     return '未找到匹配的直播频道';
   }
 
   String _emptyHint() {
+    if (_selectedSource?.serviceEnabled == false) return '服务已加入直播来源；启用后自动加载频道，停用时释放监听端口。';
     if (_channels.isEmpty) return '可导入 M3U / TXT 清单，或直接播放直播流';
     if (_group == _favoriteGroup) {
       return _layout == LiveChannelsLayout.tabs
@@ -670,9 +705,9 @@ class _LiveChannelsDialogState extends State<LiveChannelsDialog> {
               radius: AppRadii.pill,
               child: FilledButton.icon(
                 key: const ValueKey('live-empty-import'),
-                onPressed: _import,
-                icon: const Icon(Icons.playlist_add_rounded, size: 18),
-                label: const Text('导入直播源'),
+                onPressed: _selectedSource?.serviceEnabled == false ? _localScripts : _import,
+                icon: Icon(_selectedSource?.serviceEnabled == false ? Icons.code_rounded : Icons.playlist_add_rounded, size: 18),
+                label: Text(_selectedSource?.serviceEnabled == false ? '管理本地服务' : '导入直播源'),
               ),
             ),
           ],

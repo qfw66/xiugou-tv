@@ -98,13 +98,38 @@ class _SettingsDocumentState extends State<_SettingsDocument> {
     });
   }
 
-  void open(SettingsSection section) => unawaited(_open(section));
+  void open(SettingsSection section, {SettingsSearchEntry? entry}) =>
+      unawaited(_open(section, entry: entry));
 
   double? _offsetOf(SettingsSection section) {
     final sliver = _anchors[section]?.currentContext?.findRenderObject();
     return sliver is RenderSliver && sliver.geometry != null
         ? sliver.constraints.precedingScrollExtent
         : null;
+  }
+
+  double? _searchOffset(SettingsSearchEntry entry) {
+    if (!entry.anchor.mounted) return null;
+    if (entry.anchor.findAncestorWidgetOfExactType<PinnedHeaderSliver>() !=
+        null) {
+      return _offsetOf(entry.section);
+    }
+    final target = entry.anchor.findRenderObject();
+    if (target is! RenderBox || !target.attached || !target.hasSize) {
+      return null;
+    }
+    final viewport = RenderAbstractViewport.maybeOf(target);
+    if (viewport == null) return null;
+    final headerContext = _headers[entry.section]?.currentContext;
+    final header = headerContext?.findRenderObject();
+    final pinned =
+        headerContext?.findAncestorWidgetOfExactType<PinnedHeaderSliver>() !=
+        null;
+    // The viewport sees the section sliver, not the pinned header inside it.
+    final inset = pinned && header is RenderBox && header.hasSize
+        ? header.size.height
+        : 0.0;
+    return viewport.getOffsetToReveal(target, 0).offset - inset - AppSpacing.sm;
   }
 
   double _clamp(double offset) => offset.clamp(
@@ -118,7 +143,11 @@ class _SettingsDocumentState extends State<_SettingsDocument> {
     if (report) widget.onSectionChanged?.call(section);
   }
 
-  Future<void> _open(SettingsSection section, {bool fromHost = false}) async {
+  Future<void> _open(
+    SettingsSection section, {
+    bool fromHost = false,
+    SettingsSearchEntry? entry,
+  }) async {
     if (!widget.visible ||
         !_scroll.hasClients ||
         !widget.sections.containsKey(section)) {
@@ -134,13 +163,15 @@ class _SettingsDocumentState extends State<_SettingsDocument> {
     _setActive(section, report: !fromHost);
     final editor = FocusManager.instance.primaryFocus?.context
         ?.findAncestorWidgetOfExactType<EditableText>();
-    if (editor != null) {
+    if (editor != null && entry == null) {
       // Finish any pending caret reveal before scrolling away from the field.
       _headings[section]?.requestFocus();
       await WidgetsBinding.instance.endOfFrame;
       if (!mounted || request != _request) return;
     }
-    final offset = _offsetOf(section);
+    double? resolveOffset() =>
+        entry == null ? _offsetOf(section) : _searchOffset(entry);
+    final offset = resolveOffset();
     if (offset == null) {
       _opening = false;
       _scheduleSync();
@@ -161,12 +192,13 @@ class _SettingsDocumentState extends State<_SettingsDocument> {
     _opening = false;
     if ((_scroll.offset - target).abs() < 1) {
       // Content above the anchor may have reflowed while the scroll was moving.
-      final current = _clamp(_offsetOf(section) ?? offset);
-      _alignedAnchor = (section, current);
+      final current = _clamp(resolveOffset() ?? offset);
+      if (entry == null) _alignedAnchor = (section, current);
       if ((current - _scroll.offset).abs() >= 1) _scroll.jumpTo(current);
-      if (duration == Duration.zero ||
-          FocusManager.instance.primaryFocus == focusAtStart) {
-        _headings[section]?.requestFocus();
+      if (entry?.anchor.mounted != false &&
+          (duration == Duration.zero ||
+              FocusManager.instance.primaryFocus == focusAtStart)) {
+        (entry?.focusNode ?? _headings[section])?.requestFocus();
       }
     }
     _scheduleSync();

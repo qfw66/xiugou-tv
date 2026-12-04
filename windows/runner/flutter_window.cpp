@@ -121,10 +121,21 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
 
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
+    auto* client_rect = IsSystemOutlineHidden() && message == WM_NCCALCSIZE &&
+                                wparam && lparam
+                            ? &reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam)->rgrc[0]
+                            : nullptr;
+    const LONG original_top = client_rect ? client_rect->top : 0;
     std::optional<LRESULT> result =
         flutter_controller_->HandleTopLevelWindowProc(hwnd, message, wparam,
                                                       lparam);
     if (result) {
+      // window_manager 隐藏标题栏后仍给还原态留 1px 顶边；关闭系统描边时让
+      // 客户区填满该行。不要改插件为最大化或边缘缩放保留的其它尺寸。
+      if (*result == 0 && client_rect && !::IsZoomed(hwnd) &&
+          client_rect->top == original_top + 1) {
+        client_rect->top = original_top;
+      }
       return *result;
     }
   }

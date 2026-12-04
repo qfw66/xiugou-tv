@@ -53,6 +53,7 @@ class _PlayerTopBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final window = windowManager;
+    final mac = Theme.of(context).platform == TargetPlatform.macOS;
     return Padding(
       padding: const EdgeInsets.only(left: 12),
       child: Row(
@@ -67,14 +68,19 @@ class _PlayerTopBar extends StatelessWidget {
                 tooltip: backTooltip,
                 onPressed: onBack,
                 style: _playerIconStyle(const Size.square(36)),
-                icon: const Icon(Icons.arrow_back_rounded, size: 18),
+                icon: Icon(
+                  mac ? Icons.chevron_left_rounded : Icons.arrow_back_rounded,
+                  size: 18,
+                ),
               ),
             ),
           Expanded(
             child: GestureDetector(
               key: const ValueKey('player-drag-region'),
               behavior: HitTestBehavior.opaque,
-              onPanStart: window == null ? null : (_) => window.startDragging(),
+              onPanStart: window == null || mac
+                  ? null
+                  : (_) => window.startDragging(),
               child: Center(
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.baseline,
@@ -103,7 +109,8 @@ class _PlayerTopBar extends StatelessWidget {
           ),
           if (mode case final mode?) mode,
           if (liveSource case final source?) source,
-          if (window != null)
+          if (mac) const SizedBox(width: 4),
+          if (window != null && !mac)
             Row(
               mainAxisSize: MainAxisSize.min,
               children: [

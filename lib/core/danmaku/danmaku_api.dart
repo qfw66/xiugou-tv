@@ -278,10 +278,10 @@ class DanmakuApi {
     } on FormatException {
       throw const DanmakuException('弹幕搜索响应格式错误');
     }
-    if (decoded is! Map) return const [];
-    if (decoded['success'] == false) throw const DanmakuException('弹幕服务返回失败');
+    if (decoded is! Map) throw const DanmakuException('弹幕搜索响应格式错误');
+    _checkDandanplaySuccess(decoded);
     final animes = decoded['animes'];
-    if (animes is! List) return const [];
+    if (animes is! List) throw const DanmakuException('弹幕搜索响应格式错误');
     final out = <({int id, String title})>[];
     for (final item in animes) {
       if (item is! Map) continue;
@@ -291,7 +291,17 @@ class DanmakuApi {
       if (parsed == null || title.isEmpty) continue;
       out.add((id: parsed, title: title));
     }
+    if (animes.isNotEmpty && out.isEmpty) {
+      throw const DanmakuException('弹幕搜索响应格式错误');
+    }
     return out;
+  }
+
+  static void _checkDandanplaySuccess(Map decoded) {
+    final code = decoded['errorCode'];
+    if (decoded['success'] == false || (code != null && code != 0 && code != '0')) {
+      throw const DanmakuException('弹幕服务返回失败');
+    }
   }
 
   /// `{"bangumi":{"episodes":[{"episodeId":1,"episodeTitle":"…第1集"}]}}` → 候选。
@@ -305,11 +315,11 @@ class DanmakuApi {
     } on FormatException {
       throw const DanmakuException('弹幕分集响应格式错误');
     }
-    if (decoded is! Map) return const [];
-    if (decoded['success'] == false) throw const DanmakuException('弹幕服务返回失败');
+    if (decoded is! Map) throw const DanmakuException('弹幕分集响应格式错误');
+    _checkDandanplaySuccess(decoded);
     final bangumi = decoded['bangumi'];
     final episodes = bangumi is Map ? bangumi['episodes'] : null;
-    if (episodes is! List) return const [];
+    if (episodes is! List) throw const DanmakuException('弹幕分集响应格式错误');
     final out = <DanmakuCandidate>[];
     for (final item in episodes) {
       if (item is! Map) continue;
@@ -321,6 +331,9 @@ class DanmakuApi {
         name: episodeTitle.isEmpty ? animeTitle : '$animeTitle - $episodeTitle',
         url: '$_base/api/v2/comment/$parsed',
       ));
+    }
+    if (episodes.isNotEmpty && out.isEmpty) {
+      throw const DanmakuException('弹幕分集响应格式错误');
     }
     return out;
   }

@@ -322,7 +322,7 @@ class _HeroBillboardState extends State<_HeroBillboard>
       child: FutureBuilder<String?>(
         key: ValueKey(key),
         future: entry.resolve(item, lookup),
-        builder: (context, _) {
+        builder: (context, snapshot) {
           final url = lookup == null ? null : entry.still;
           return SizedBox.expand(
             child: _Artwork(
@@ -332,6 +332,8 @@ class _HeroBillboardState extends State<_HeroBillboard>
                   ? null
                   : entry.provider(item, decode, url, create),
               hero: true,
+              waitingForPreferred: lookup != null && entry.still == null &&
+                  snapshot.connectionState == ConnectionState.waiting,
             ),
           );
         },

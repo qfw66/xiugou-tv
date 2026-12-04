@@ -82,6 +82,7 @@ class _DetailEpisodeNumbers {
     final parsed = EpisodeNumber.parse(
       numbered.replaceAll(_seasonLabel, ' '),
       title: title,
+      requireUnambiguous: true,
     );
     final number = parsed.number ?? 0;
     return EpisodeNumber(

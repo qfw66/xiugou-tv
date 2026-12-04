@@ -7,20 +7,25 @@ enum DesktopControlAction {
   toggleWindow,
 }
 
+enum DesktopCloseBehavior { ask, exit, tray }
+
 /// Desktop controls are independent of in-player shortcuts and window geometry.
 class DesktopControlsPreferences {
   final bool minimizeToTray;
+  final DesktopCloseBehavior closeBehavior;
   final bool globalHotkeysEnabled;
   final Map<DesktopControlAction, PlayerKeyBinding> hotkeys;
 
   const DesktopControlsPreferences._({
     required this.minimizeToTray,
+    required this.closeBehavior,
     required this.globalHotkeysEnabled,
     required this.hotkeys,
   });
 
   static const defaults = DesktopControlsPreferences._(
     minimizeToTray: false,
+    closeBehavior: DesktopCloseBehavior.ask,
     globalHotkeysEnabled: false,
     hotkeys: {
       DesktopControlAction.playPause: PlayerKeyBinding(
@@ -57,6 +62,15 @@ class DesktopControlsPreferences {
       final value = json[name];
       if (value is! bool) throw FormatException('Invalid $name');
       return value;
+    }
+
+    final closeBehavior = json.containsKey('closeBehavior')
+        ? DesktopCloseBehavior.values
+              .where((value) => value.name == json['closeBehavior'])
+              .firstOrNull
+        : DesktopCloseBehavior.ask;
+    if (closeBehavior == null) {
+      throw const FormatException('Invalid desktop close behavior');
     }
 
     final bindings = Map<DesktopControlAction, PlayerKeyBinding>.of(
@@ -107,6 +121,7 @@ class DesktopControlsPreferences {
     }
     return DesktopControlsPreferences._(
       minimizeToTray: readFlag('minimizeToTray'),
+      closeBehavior: closeBehavior,
       globalHotkeysEnabled: readFlag('globalHotkeysEnabled'),
       hotkeys: Map.unmodifiable(bindings),
     );
@@ -115,6 +130,7 @@ class DesktopControlsPreferences {
   Map<String, dynamic> toJson() => {
     'version': 1,
     'minimizeToTray': minimizeToTray,
+    'closeBehavior': closeBehavior.name,
     'globalHotkeysEnabled': globalHotkeysEnabled,
     'hotkeys': {
       for (final action in DesktopControlAction.values)
@@ -124,9 +140,11 @@ class DesktopControlsPreferences {
 
   DesktopControlsPreferences copyWith({
     bool? minimizeToTray,
+    DesktopCloseBehavior? closeBehavior,
     bool? globalHotkeysEnabled,
   }) => DesktopControlsPreferences._(
     minimizeToTray: minimizeToTray ?? this.minimizeToTray,
+    closeBehavior: closeBehavior ?? this.closeBehavior,
     globalHotkeysEnabled: globalHotkeysEnabled ?? this.globalHotkeysEnabled,
     hotkeys: hotkeys,
   );
@@ -139,6 +157,7 @@ class DesktopControlsPreferences {
     if (error != null) throw FormatException(error);
     return DesktopControlsPreferences._(
       minimizeToTray: minimizeToTray,
+      closeBehavior: closeBehavior,
       globalHotkeysEnabled: globalHotkeysEnabled,
       hotkeys: Map.unmodifiable({...hotkeys, action: binding}),
     );
@@ -180,6 +199,7 @@ class DesktopControlsPreferences {
   bool operator ==(Object other) =>
       other is DesktopControlsPreferences &&
       minimizeToTray == other.minimizeToTray &&
+      closeBehavior == other.closeBehavior &&
       globalHotkeysEnabled == other.globalHotkeysEnabled &&
       DesktopControlAction.values.every(
         (action) => bindingFor(action) == other.bindingFor(action),
@@ -188,6 +208,7 @@ class DesktopControlsPreferences {
   @override
   int get hashCode => Object.hash(
     minimizeToTray,
+    closeBehavior,
     globalHotkeysEnabled,
     Object.hashAll(DesktopControlAction.values.map(bindingFor)),
   );

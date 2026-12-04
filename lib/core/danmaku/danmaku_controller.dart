@@ -122,23 +122,28 @@ class DanmakuController extends ValueNotifier<DanmakuState> {
 
   Future<T> _tryInOrder<T>(
     DanmakuCancelToken token,
-    Future<T> Function(DanmakuSource) attempt,
-  ) async {
+    Future<T> Function(DanmakuSource) attempt, {
+    required bool Function(T) isEmpty,
+  }) async {
     final routes = _routes;
     if (routes.isEmpty) throw const DanmakuException('未配置弹幕服务');
     final errors = <String>[];
+    T? emptyResult;
     for (final route in routes) {
       _checkCancelled(token);
       try {
         final result = await attempt(route);
         _checkCancelled(token);
-        return result; // 空结果也是正常响应，不换接口。
+        if (!isEmpty(result) || routes.length == 1) return result;
+        // 各服务的片库不同：自动模式不能让前一个接口的空结果挡住后续可用弹幕。
+        emptyResult ??= result;
       } on DanmakuException catch (error) {
         _checkCancelled(token);
         if (routes.length == 1 || error.message == '已取消') rethrow;
         errors.add('${route.label}：${error.message}');
       }
     }
+    if (emptyResult != null) return emptyResult;
     throw DanmakuException(errors.join('；'));
   }
 
@@ -244,6 +249,7 @@ class DanmakuController extends ValueNotifier<DanmakuState> {
       final result = await _tryInOrder(
         token,
         (route) => _loadFromSource(route, query, key, token),
+        isEmpty: (state) => state.phase == DanmakuLoadPhase.none,
       );
       if (!stale()) _set(result);
     } catch (error) {
@@ -326,10 +332,12 @@ class DanmakuController extends ValueNotifier<DanmakuState> {
     }
     _customApiUrl = nextUrl;
     _customProtocol = nextProtocol;
-    _closeApis();
+    // 固定内置来源的在途加载/搜索仍使用其客户端，只作废自定义客户端。
+    _apis.remove(DanmakuSource.custom)?.close();
     if (_source != DanmakuSource.custom && _source != DanmakuSource.automatic) {
       return;
     }
+    _closeApis();
     final query = _query;
     if (query == null) return;
     _token?.cancel();
@@ -370,11 +378,15 @@ class DanmakuController extends ValueNotifier<DanmakuState> {
     final token = _searchToken = DanmakuCancelToken();
     final unsubscribe = cancel?.onCancel(token.cancel);
     try {
-      final result = await _tryInOrder(token, (route) async {
-        final candidates =
-            await _apiFor(route).searchKeyword(trimmed, cancel: token);
-        return (source: route, candidates: candidates);
-      });
+      final result = await _tryInOrder(
+        token,
+        (route) async {
+          final candidates =
+              await _apiFor(route).searchKeyword(trimmed, cancel: token);
+          return (source: route, candidates: candidates);
+        },
+        isEmpty: (result) => result.candidates.isEmpty,
+      );
       _checkCancelled(token);
       return result.candidates.map((item) {
         // 按这次搜索结果绑定来源；即使客户端复用候选对象，也不会覆盖旧绑定。

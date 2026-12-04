@@ -20,6 +20,9 @@ class LiveSourceEntry {
   final int lastUsedAt;
   final int channelCount;
   final List<Live> lives;
+  /// Local deployment owner; prevents a stopped listener becoming an unrelated URL.
+  final String? serviceId;
+  final String? serviceName;
 
   const LiveSourceEntry({
     required this.location,
@@ -29,10 +32,13 @@ class LiveSourceEntry {
     this.category = '',
     this.channelCount = 0,
     this.lives = const [],
+    this.serviceId,
+    this.serviceName,
   });
 
   /// 列表与卡片上的短名称：远程取「主机 / 末段文件名」，本地取文件名。
   String get displayName {
+    if (serviceName?.isNotEmpty == true) return serviceName!;
     final uri = Uri.tryParse(location);
     if (uri != null && uri.scheme == 'file') {
       final name = p.basename(uri.toFilePath(windows: true));
@@ -60,6 +66,8 @@ class LiveSourceEntry {
         lastUsedAt: lastUsedAt ?? this.lastUsedAt,
         channelCount: channelCount ?? this.channelCount,
         lives: lives ?? this.lives,
+        serviceId: serviceId,
+        serviceName: serviceName,
       );
 
   static LiveSourceEntry? tryFromJson(Object? json) {
@@ -78,6 +86,8 @@ class LiveSourceEntry {
       kind: kind,
       note: json['note']?.toString() ?? '',
       category: json['category']?.toString() ?? '',
+      serviceId: json['serviceId'] is String ? json['serviceId'] as String : null,
+      serviceName: json['serviceName'] is String ? json['serviceName'] as String : null,
       lastUsedAt: json['lastUsedAt'] is int ? json['lastUsedAt'] as int : 0,
       channelCount:
           json['channelCount'] is int ? json['channelCount'] as int : 0,
@@ -95,6 +105,8 @@ class LiveSourceEntry {
         'kind': kind.name,
         if (note.isNotEmpty) 'note': note,
         if (category.isNotEmpty) 'category': category,
+        if (serviceId != null) 'serviceId': serviceId,
+        if (serviceName != null) 'serviceName': serviceName,
         'lastUsedAt': lastUsedAt,
         'channelCount': channelCount,
         if (kind == LiveSourceKind.config)

@@ -121,6 +121,7 @@ class AppMessageHostState extends State<AppMessageHost> {
   static const int maxVisible = 4;
 
   final List<_MessageEntry> _entries = [];
+  _MessageEntry? _confirmation;
   int _nextId = 0;
 
   /// Appends a message and returns a handle that dismisses only that message.
@@ -159,25 +160,53 @@ class AppMessageHostState extends State<AppMessageHost> {
     };
   }
 
+  void showConfirmation({
+    required String message,
+    required AppMessageAction action,
+    required String deferLabel,
+  }) {
+    if (!mounted) return;
+    setState(() {
+      _confirmation = _MessageEntry(
+        id: _nextId++,
+        data: AppMessageData(message: message, action: action),
+        deferLabel: deferLabel,
+      );
+    });
+  }
+
+  void dismissConfirmation() {
+    final confirmation = _confirmation;
+    if (confirmation == null || confirmation.leaving) return;
+    setState(() => confirmation.leaving = true);
+  }
+
   /// 逐条播退出动画后清空。
   void dismissAll() {
-    if (!mounted || _entries.isEmpty) return;
+    if (!mounted || (_entries.isEmpty && _confirmation == null)) return;
     setState(() {
       for (final entry in _entries) {
         entry.leaving = true;
       }
+      _confirmation?.leaving = true;
     });
   }
 
   void _remove(_MessageEntry entry) {
-    if (!mounted || !_entries.contains(entry)) return;
-    setState(() => _entries.remove(entry));
-    entry.data.onDismissed?.call();
+    if (!mounted) return;
+    if (identical(_confirmation, entry)) {
+      setState(() => _confirmation = null);
+    } else if (_entries.contains(entry)) {
+      setState(() => _entries.remove(entry));
+      entry.data.onDismissed?.call();
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_entries.isEmpty) return const SizedBox.shrink();
+    final confirmation = _confirmation;
+    if (_entries.isEmpty && confirmation == null)
+      return const SizedBox.shrink();
     final children = <Widget>[];
     for (final entry in _entries) {
       if (children.isNotEmpty) {
@@ -191,14 +220,40 @@ class AppMessageHostState extends State<AppMessageHost> {
         ),
       );
     }
-    return Align(
-      alignment: Alignment.topCenter,
-      child: Padding(
-        // 顶部让开标题栏（窗口控制区），消息从标题栏下方 8px 起排。
-        padding: const EdgeInsets.only(
-          top: kDesktopTitleBarHeight + AppSpacing.sm,
-        ),
-        child: Column(mainAxisSize: MainAxisSize.min, children: children),
+    return Padding(
+      padding: const EdgeInsets.only(
+        top: kDesktopTitleBarHeight + AppSpacing.sm,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (confirmation != null) ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
+              child: Align(
+                alignment: Alignment.topRight,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 360),
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: _AppMessageCard(
+                      key: ValueKey('app-confirmation-${confirmation.id}'),
+                      entry: confirmation,
+                      onGone: () => _remove(confirmation),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            if (children.isNotEmpty) const SizedBox(height: AppSpacing.sm),
+          ],
+          if (children.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
+              child: Column(mainAxisSize: MainAxisSize.min, children: children),
+            ),
+        ],
       ),
     );
   }
@@ -206,10 +261,11 @@ class AppMessageHostState extends State<AppMessageHost> {
 
 /// 内部条目：可变的展示状态（卡组件按 revision / leaving 做增量响应）。
 class _MessageEntry {
-  _MessageEntry({required this.id, required this.data});
+  _MessageEntry({required this.id, required this.data, this.deferLabel});
 
   final int id;
   AppMessageData data;
+  final String? deferLabel;
 
   /// 合并重置计数：变化时卡片重置倒计时
   int revision = 0;
@@ -290,6 +346,7 @@ class _AppMessageCardState extends State<_AppMessageCard>
   void _startCountdown(Duration remaining) {
     _timer?.cancel();
     _remaining = remaining;
+    if (widget.entry.deferLabel != null) return;
     if (widget.entry.data.action != null && _accessibleNavigation == true) {
       return;
     }
@@ -354,6 +411,12 @@ class _AppMessageCardState extends State<_AppMessageCard>
     if (mounted) widget.onGone();
   }
 
+  void _activate([VoidCallback? action]) {
+    if (_leaving || widget.entry.leaving) return;
+    unawaited(_leave());
+    action?.call();
+  }
+
   @override
   void dispose() {
     _timer?.cancel();
@@ -365,6 +428,7 @@ class _AppMessageCardState extends State<_AppMessageCard>
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final data = widget.entry.data;
+    final deferLabel = widget.entry.deferLabel;
     final statusColor = switch (data.type) {
       AppMessageType.success => palette.success,
       AppMessageType.warning => palette.warning,
@@ -390,48 +454,91 @@ class _AppMessageCardState extends State<_AppMessageCard>
             container: true,
             child: ConstrainedBox(
               constraints: const BoxConstraints(minWidth: 280, maxWidth: 520),
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: palette.raised,
-                  borderRadius: BorderRadius.circular(AppRadii.md),
-                  border: Border.all(color: palette.borderStrong),
-                  // 不投影：浅色主题下黑色投影会在卡片底部形成一条暗带，
-                  // 观感像「下划线」（用户反馈）；浮起感由底色 + 描边表达。
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: AppSpacing.lg,
-                    vertical: AppSpacing.md,
+              // The host is above the Navigator, so it has no Material text
+              // ancestor. Establish the same typography for every message.
+              child: IntrinsicWidth(
+                child: DefaultTextStyle(
+                  style: Theme.of(context).textTheme.labelLarge!.copyWith(
+                    color: palette.textMain,
+                    fontWeight: FontWeight.w400,
+                    decoration: TextDecoration.none,
                   ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Icon(statusIcon, size: 16, color: statusColor),
-                      const SizedBox(width: AppSpacing.sm),
-                      Flexible(
-                        child: Text(
-                          data.message,
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: AppType.label,
-                            color: palette.textMain,
-                          ),
-                        ),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: palette.raised,
+                      borderRadius: BorderRadius.circular(AppRadii.md),
+                      border: Border.all(color: palette.borderStrong),
+                      // 不投影：浅色主题下黑色投影会在卡片底部形成一条暗带，
+                      // 观感像「下划线」（用户反馈）；浮起感由底色 + 描边表达。
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.lg,
+                        vertical: AppSpacing.md,
                       ),
-                      if (data.action != null) ...[
-                        const SizedBox(width: AppSpacing.md),
-                        _MessageActionButton(
-                          action: data.action!,
-                          onTap: () {
-                            if (_leaving || widget.entry.leaving) return;
-                            data.action!.onPressed();
-                            _leave();
-                          },
-                        ),
-                      ],
-                    ],
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              ExcludeSemantics(
+                                child: Icon(
+                                  statusIcon,
+                                  size: 16,
+                                  color: statusColor,
+                                ),
+                              ),
+                              const SizedBox(width: AppSpacing.sm),
+                              Flexible(
+                                child: Text(
+                                  data.message,
+                                  maxLines: deferLabel == null ? 3 : null,
+                                  overflow: deferLabel == null
+                                      ? TextOverflow.ellipsis
+                                      : null,
+                                  style: TextStyle(
+                                    fontSize: AppType.label,
+                                    color: palette.textMain,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (data.action != null && deferLabel == null) ...[
+                            const SizedBox(height: AppSpacing.sm),
+                            Align(
+                              alignment: AlignmentDirectional.centerEnd,
+                              child: _MessageActionButton(
+                                action: data.action!,
+                                onTap: () => _activate(data.action!.onPressed),
+                              ),
+                            ),
+                          ],
+                          if (deferLabel != null) ...[
+                            const SizedBox(height: AppSpacing.sm),
+                            Wrap(
+                              alignment: WrapAlignment.end,
+                              spacing: AppSpacing.sm,
+                              runSpacing: AppSpacing.sm,
+                              children: [
+                                TextButton(
+                                  onPressed: () => _activate(),
+                                  child: Text(deferLabel),
+                                ),
+                                FilledButton(
+                                  onPressed: () =>
+                                      _activate(data.action!.onPressed),
+                                  child: Text(data.action!.label),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
                   ),
                 ),
               ),

@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 
+import '../../core/settings/models/appearance_preferences.dart';
+
 /// A 幕布的语义色；旧字段仅作为角色别名，避免迁移期间出现两套选中语义。
 @immutable
 class AppPalette extends ThemeExtension<AppPalette> {
   const AppPalette({
+    this.classicBrightness,
     required this.bg,
     required this.s1,
     required this.s2,
@@ -35,33 +38,53 @@ class AppPalette extends ThemeExtension<AppPalette> {
   final Color t1, t2, t3, accent, accentHover, onAccent, ink, wash;
   final Color danger, dangerFill, onDanger, success, warning, live, scrim;
   final Color sourceInputSelection;
+  final Brightness? classicBrightness;
+  bool get classic => classicBrightness != null;
+  bool get _light =>
+      classic ? classicBrightness == Brightness.light : bg == light.bg;
 
-  Color get focus => ink;
-  Color get selectionOutline => bg == light.bg
-      ? const Color(0xFF759EE6)
-      : const Color(0xFF627BA8);
+  Color get focus => selectionInk;
+  Color get selectionOutline =>
+      _light ? const Color(0xFF759EE6) : const Color(0xFF627BA8);
   Color get background => bg;
   Color get panel => s1;
   Color get card => s2;
   Color get raised => s3;
-  Color get border => line;
+  Color get border => classic
+      ? (_light ? const Color(0xFFE2E2EA) : const Color(0xFF262634))
+      : line;
   Color get borderSubtle => line;
   Color get borderStrong => lineStrong;
   Color get divider => line;
-  Color get textTitle => t1;
+  Color get textTitle =>
+      classic ? (_light ? const Color(0xFF14141A) : Colors.white) : t1;
   Color get textMain => t1;
   Color get textBody => t2;
-  Color get textSub => t3;
+  Color get textSub => classic
+      ? (_light ? const Color(0xFF5B5B6C) : const Color(0xFFA2A2B0))
+      : t3;
   Color get textDim => t3;
   Color get accentInk => ink;
-  Color get selectionInk => ink;
+  Color get selectionInk => classic
+      ? (_light ? const Color(0xFF1D4ED8) : const Color(0xFF83C4FF))
+      : ink;
   Color get accentWash => wash;
-  Color get selectionFill => wash;
-  Color get onSelectionInk => bg;
-  Color get hover => s3;
-  Color get pressed => wash;
-  Color get playerChrome => AppOverlay.panel;
-  Color get playerText => AppOverlay.foreground;
+  Color get selectionFill => classic
+      ? (_light ? const Color(0xFFC5D9F8) : const Color(0xFF163A60))
+      : wash;
+  Color get onSelectionInk => classic && _light ? Colors.white : bg;
+  Color get hover => classic
+      ? (_light ? const Color(0xFFEDEDF3) : const Color(0xFF2A2A38))
+      : s3;
+  Color get pressed => classic
+      ? (_light ? const Color(0xFFE3E3EC) : const Color(0xFF323242))
+      : wash;
+  Color get playerChrome => classic
+      ? (_light ? const Color(0xE6FFFFFF) : const Color(0xCC000000))
+      : AppOverlay.panel;
+  Color get playerText => classic
+      ? (_light ? const Color(0xFF1B1B22) : Colors.white)
+      : AppOverlay.foreground;
 
   static const windowCloseHover = Color(0xFFE81123);
 
@@ -121,6 +144,75 @@ class AppPalette extends ThemeExtension<AppPalette> {
     sourceInputSelection: Color(0xFF6688CC),
   );
 
+  /// v1.2.0 d57c239 的真实色值，映射到当前语义角色。
+  static const classicDark = AppPalette(
+    classicBrightness: Brightness.dark,
+    bg: Color(0xFF101014),
+    s1: Color(0xFF15151E),
+    s2: Color(0xFF1B1B25),
+    s3: Color(0xFF202026),
+    pop: Color(0xFF15151E),
+    raise: Color(0xFF202026),
+    line: Color(0xFF242430),
+    lineStrong: Color(0xFF2E2E3C),
+    ctl: Color(0xFF9292A0),
+    t1: Color(0xFFE6E6F0),
+    t2: Color(0xFFBCBCCA),
+    t3: Color(0xFF9292A0),
+    accent: Color(0xFF414A5B),
+    accentHover: Color(0xFF323242),
+    onAccent: Colors.white,
+    ink: Color(0xFF94A3B8),
+    wash: Color(0xFF232632),
+    danger: Color(0xFFF05252),
+    dangerFill: Color(0xFFF05252),
+    onDanger: Colors.white,
+    success: Color(0xFF4CAF50),
+    warning: Color(0xFFFFB300),
+    live: Color(0xFFF05252),
+    scrim: Color(0x8C000000),
+    sourceInputSelection: Color(0xFF3568AD),
+  );
+
+  static const classicLight = AppPalette(
+    classicBrightness: Brightness.light,
+    bg: Color(0xFFF5F5F8),
+    s1: Colors.white,
+    s2: Colors.white,
+    s3: Color(0xFFF0F0F5),
+    pop: Colors.white,
+    raise: Color(0xFFF0F0F5),
+    line: Color(0xFFE8E8EF),
+    lineStrong: Color(0xFFD2D2DC),
+    ctl: Color(0xFF6A6A7C),
+    t1: Color(0xFF1B1B22),
+    t2: Color(0xFF3A3A46),
+    t3: Color(0xFF6A6A7C),
+    accent: Color(0xFFD8E3F8),
+    accentHover: Color(0xFFE3E3EC),
+    onAccent: Color(0xFF2A3550),
+    ink: Color(0xFF334155),
+    wash: Color(0xFFE4EBFA),
+    danger: Color(0xFFC62828),
+    dangerFill: Color(0xFFC62828),
+    onDanger: Colors.white,
+    success: Color(0xFF2E7D32),
+    warning: Color(0xFF925800),
+    live: Color(0xFFC62828),
+    scrim: Color(0x8CFFFFFF),
+    sourceInputSelection: Color(0xFF6688CC),
+  );
+
+  static AppPalette forProfile(
+    AppearanceProfile profile,
+    Brightness brightness,
+  ) => switch ((profile, brightness)) {
+    (AppearanceProfile.classic, Brightness.dark) => classicDark,
+    (AppearanceProfile.classic, Brightness.light) => classicLight,
+    (AppearanceProfile.popular, Brightness.dark) => dark,
+    (AppearanceProfile.popular, Brightness.light) => light,
+  };
+
   static AppPalette of(BuildContext context) =>
       Theme.of(context).extension<AppPalette>() ?? dark;
 
@@ -132,6 +224,7 @@ class AppPalette extends ThemeExtension<AppPalette> {
     if (other == null) return this;
     Color mix(Color a, Color b) => Color.lerp(a, b, t)!;
     return AppPalette(
+      classicBrightness: t < .5 ? classicBrightness : other.classicBrightness,
       bg: mix(bg, other.bg),
       s1: mix(s1, other.s1),
       s2: mix(s2, other.s2),
@@ -181,7 +274,11 @@ abstract final class AppOverlay {
 
 extension AppPaletteContext on BuildContext {
   AppPalette get palette => AppPalette.of(this);
-  Color get glassBorder => palette.lineStrong;
-  Color get sidebarBackground => palette.s1;
-  Color get glassPill => AppOverlay.chip;
+  Color get glassBorder => palette.classic
+      ? (palette._light ? const Color(0x12000000) : const Color(0x1FFFFFFF))
+      : palette.lineStrong;
+  Color get sidebarBackground =>
+      palette.classic && !palette._light ? const Color(0xFF131318) : palette.s1;
+  Color get glassPill =>
+      palette.classic ? const Color(0x99000000) : AppOverlay.chip;
 }

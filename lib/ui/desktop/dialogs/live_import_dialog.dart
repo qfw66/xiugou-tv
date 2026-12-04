@@ -8,6 +8,7 @@ import '../../../core/live/live_playlist_parser.dart';
 import '../../../core/live/live_repository.dart';
 import '../../../core/live/live_source.dart';
 import '../../../core/live/live_text_loader.dart';
+import '../../../core/live/local_live_services.dart';
 import '../../../core/player/hls_playlist_probe.dart';
 import '../../../core/player/models/player_state.dart';
 import '../../../core/player/playback_http_headers.dart';
@@ -17,6 +18,7 @@ import '../components/curtain_button.dart';
 import '../widgets/focus_ring.dart';
 import 'escape_closable.dart';
 import 'app_dialog.dart';
+import 'live_service_dialog.dart';
 
 /// 导入只影响直播仓库，取消文件选择不会提交任何变更。
 class LiveImportDialog extends StatefulWidget {
@@ -54,6 +56,18 @@ class _LiveImportDialogState extends State<LiveImportDialog> {
 
   bool get _isHandoff =>
       widget.initialInput != null || widget.initialFilePath != null;
+
+  bool get _canDeploy => !_isHandoff && LocalLiveServices.isSupported;
+
+  bool _isScript(String path) =>
+      _canDeploy && PreparedLiveService.isScriptLocation(path);
+
+  Future<LiveSource?> _deployScript([String? path]) => showLiveServiceDialog(
+    context: context,
+    repository: widget.repository,
+    initialPath: path,
+    sourceName: _name.text,
+  );
 
   @override
   void initState() {
@@ -101,6 +115,7 @@ class _LiveImportDialogState extends State<LiveImportDialog> {
   Future<void> _selectFile() => _run(() async {
         final path = await (widget.pickPlaylistFile ?? _pickFile)();
         if (!mounted || path == null || path.isEmpty) return null;
+        if (_isScript(path)) return _deployScript(path);
         if (!_isHandoff) return _importFile(path);
         setState(() {
           _filePath = path;
@@ -116,6 +131,7 @@ class _LiveImportDialogState extends State<LiveImportDialog> {
         final path = _filePath;
         if (path != null) return _importFile(path);
         final value = _input.text.trim();
+        if (!value.contains('\n') && _isScript(value)) return _deployScript(value);
         final document = widget.initialRemoteDocument;
         if (document != null && value == widget.initialInput) {
           return widget.repository.importFetchedHttpPlaylist(
@@ -127,7 +143,9 @@ class _LiveImportDialogState extends State<LiveImportDialog> {
 
   Future<String?> _pickFile() async {
     final file = await openFile(acceptedTypeGroups: [
-      const XTypeGroup(label: '直播清单', extensions: ['m3u', 'm3u8', 'txt']),
+      XTypeGroup(label: '直播清单${_canDeploy ? '或脚本' : ''}', extensions: [
+        'm3u', 'm3u8', 'txt', if (_canDeploy) ...['js', 'mjs', 'cjs', 'py', 'php'],
+      ]),
     ]);
     return file?.path;
   }
@@ -148,6 +166,19 @@ class _LiveImportDialogState extends State<LiveImportDialog> {
           spacing: AppSpacing.lg,
           children: [
             const Text('支持 M3U / TXT 地址、粘贴清单或本地文件。不会覆盖影视配置。'),
+            if (_canDeploy)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  icon: const Icon(Icons.code_rounded),
+                  label: const Text('部署 JS / Python / PHP 脚本'),
+                  onPressed: _busy
+                      ? null
+                      : () => _run(() => _deployScript(
+                          _isScript(_input.text.trim()) ? _input.text.trim() : null,
+                        )),
+                ),
+              ),
             CurtainDialogField(
               label: '直播源名称（可选）',
               controller: _name,

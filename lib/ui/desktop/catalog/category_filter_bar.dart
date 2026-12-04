@@ -11,17 +11,20 @@
 /// 展开状态由调用方的浏览偏好与本次操作决定。
 library;
 
+import 'dart:math' as math;
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
 import '../../../core/api/models/vod_models.dart';
+import '../../theme/app_appearance.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
 import '../components/curtain_button.dart';
 import '../widgets/filter_pill.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/horizontal_scroll_area.dart';
+import 'classic_filter_pill.dart';
 
 /// 一行筛选的展示模型：[options] 已含默认项，[defaultIndex] 指向它。
 class FilterRowModel {
@@ -205,20 +208,24 @@ class _CategoryFilterToggleState extends State<CategoryFilterToggle> {
                       : palette.textSub,
                 ),
                 const SizedBox(width: 6),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 260),
-                  child: Text(
-                    label.toString(),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: AppType.body,
-                      fontWeight: FontWeight.w600,
-                      color: _hovered
-                          ? palette.textTitle
-                          : active
-                          ? palette.accentInk
-                          : palette.textBody,
+                Flexible(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 260),
+                    child: Text(
+                      label.toString(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: palette.classic
+                            ? ClassicTokens.body
+                            : AppType.body,
+                        fontWeight: FontWeight.w600,
+                        color: _hovered
+                            ? palette.textTitle
+                            : active
+                            ? palette.accentInk
+                            : palette.textBody,
+                      ),
                     ),
                   ),
                 ),
@@ -260,6 +267,22 @@ class CategoryFilterBar extends StatelessWidget {
   Widget build(BuildContext context) {
     if (filters.isEmpty) return const SizedBox.shrink();
     final p = context.palette;
+    if (p.classic) {
+      return Column(
+        key: const ValueKey('category-filter-bar'),
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final filter in filters)
+            _FilterRow(
+              key: ValueKey('category-filter-row-${filter.key}'),
+              row: FilterRowModel.of(filter),
+              selection: selection,
+              onChanged: onChanged,
+            ),
+        ],
+      );
+    }
     final count = selection.length;
     return DecoratedBox(
       key: const ValueKey('category-filter-bar'),
@@ -363,10 +386,17 @@ class _FilterRowState extends State<_FilterRow> {
   Widget build(BuildContext context) {
     final row = widget.row;
     final selected = row.selectedIndex(widget.selection);
+    final classic = context.palette.classic;
     return SizedBox(
-      height: 32,
+      height: classic
+          ? math.max(
+              36.0,
+              MediaQuery.textScalerOf(context).scale(ClassicTokens.body) * 1.5 +
+                  16,
+            )
+          : 32,
       child: Row(
-        spacing: AppSpacing.xs,
+        spacing: classic ? 0 : AppSpacing.xs,
         children: [
           SizedBox(
             width: 52,
@@ -375,8 +405,9 @@ class _FilterRowState extends State<_FilterRow> {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: AppType.label,
-                color: context.palette.t3,
+                fontSize: classic ? ClassicTokens.body : AppType.label,
+                fontWeight: classic ? FontWeight.w600 : null,
+                color: classic ? context.palette.textSub : context.palette.t3,
               ),
             ),
           ),
@@ -386,19 +417,33 @@ class _FilterRowState extends State<_FilterRow> {
               child: ListView.separated(
                 controller: _controller,
                 scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(vertical: 2),
+                padding: EdgeInsets.symmetric(vertical: classic ? 3 : 2),
                 itemCount: row.options.length,
                 separatorBuilder: (_, _) =>
-                    const SizedBox(width: AppSpacing.sm),
-                itemBuilder: (context, index) => FilterPill(
-                  key: ValueKey('category-filter-${row.filter.key}-$index'),
-                  label: row.options[index].name,
-                  isSelected: index == selected,
-                  subtle: true,
-                  onTap: () => widget.onChanged(
+                    SizedBox(width: classic ? 6 : AppSpacing.sm),
+                itemBuilder: (context, index) {
+                  final key = ValueKey(
+                    'category-filter-${row.filter.key}-$index',
+                  );
+                  final label = row.options[index].name;
+                  void tap() => widget.onChanged(
                     applyFilterSelection(widget.selection, row, index),
-                  ),
-                ),
+                  );
+                  return classic
+                      ? ClassicFilterPill(
+                          key: key,
+                          label: label,
+                          selected: index == selected,
+                          onTap: tap,
+                        )
+                      : FilterPill(
+                          key: key,
+                          label: label,
+                          isSelected: index == selected,
+                          subtle: true,
+                          onTap: tap,
+                        );
+                },
               ),
             ),
           ),

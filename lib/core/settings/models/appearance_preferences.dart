@@ -19,11 +19,28 @@ enum AppThemeMode {
   }
 }
 
-/// 外观偏好：主题 + 壁纸（SET-08 / 主题）。
+/// 主界面样式。选择只在下一次启动时应用。
+enum AppearanceProfile {
+  classic('经典版'),
+  popular('流行版');
+
+  const AppearanceProfile(this.label);
+  final String label;
+
+  static AppearanceProfile? tryParse(Object? raw) {
+    if (raw is! String) return null;
+    for (final profile in values) {
+      if (profile.name == raw) return profile;
+    }
+    return null;
+  }
+}
+
+/// 外观偏好：样式、主题、壁纸与 TMDB。
 ///
 /// 持久化于应用数据目录的 `appearance_preferences.json`。
-/// **version 2** 起新增 `themeMode`；缺省跟随系统，兼容 version 1，
-/// 写入一律为 version 2。
+/// version 2 的可选 `profile` 字段缺省为流行版；兼容没有样式的旧配置。
+/// `themeMode` 缺省跟随系统，兼容 version 1，写入一律为 version 2。
 ///
 /// 壁纸只存**文件名**（形如 `current.jpg`）：图片本体由 `WallpaperStore`
 /// 复制到 `wallpaper/` 子目录，因此用户移动 / 删除原图不会让壁纸失效；
@@ -44,12 +61,16 @@ class AppearancePreferences {
 
   /// 主题模式；未选择时跟随系统。
   final AppThemeMode themeMode;
+
+  /// 保存给下次启动；不是当前运行采用的样式。
+  final AppearanceProfile profile;
   final bool sidebarCollapsed;
   final TmdbPreferences tmdb;
 
   const AppearancePreferences({
     this.wallpaperFileName,
     this.themeMode = AppThemeMode.system,
+    this.profile = AppearanceProfile.popular,
     this.sidebarCollapsed = false,
     this.tmdb = const TmdbPreferences(),
   });
@@ -60,32 +81,49 @@ class AppearancePreferences {
   bool get hasWallpaper =>
       wallpaperFileName != null && wallpaperFileName!.isNotEmpty;
 
-  AppearancePreferences withWallpaper(String? fileName) => AppearancePreferences(
+  AppearancePreferences withWallpaper(String? fileName) =>
+      AppearancePreferences(
         wallpaperFileName: fileName,
+        profile: profile,
         tmdb: tmdb,
         themeMode: themeMode,
         sidebarCollapsed: sidebarCollapsed,
       );
 
-  AppearancePreferences withThemeMode(AppThemeMode mode) => AppearancePreferences(
+  AppearancePreferences withThemeMode(AppThemeMode mode) =>
+      AppearancePreferences(
         wallpaperFileName: wallpaperFileName,
+        profile: profile,
         themeMode: mode,
         tmdb: tmdb,
         sidebarCollapsed: sidebarCollapsed,
       );
 
-  AppearancePreferences withSidebarCollapsed(bool value) => AppearancePreferences(
+  AppearancePreferences withSidebarCollapsed(bool value) =>
+      AppearancePreferences(
         wallpaperFileName: wallpaperFileName,
+        profile: profile,
         themeMode: themeMode,
         sidebarCollapsed: value,
         tmdb: tmdb,
       );
 
-  AppearancePreferences withTmdb(TmdbPreferences value) => AppearancePreferences(
+  AppearancePreferences withTmdb(TmdbPreferences value) =>
+      AppearancePreferences(
         wallpaperFileName: wallpaperFileName,
+        profile: profile,
         themeMode: themeMode,
         sidebarCollapsed: sidebarCollapsed,
         tmdb: value,
+      );
+
+  AppearancePreferences withProfile(AppearanceProfile value) =>
+      AppearancePreferences(
+        wallpaperFileName: wallpaperFileName,
+        themeMode: themeMode,
+        profile: value,
+        sidebarCollapsed: sidebarCollapsed,
+        tmdb: tmdb,
       );
 
   static AppearancePreferences fromJson(Map<String, dynamic> json) {
@@ -93,6 +131,11 @@ class AppearancePreferences {
     if (version is! int || !readableVersions.contains(version)) {
       throw const FormatException('外观偏好格式无效');
     }
+    final rawProfile = json['profile'];
+    final profile = rawProfile == null
+        ? AppearanceProfile.popular
+        : AppearanceProfile.tryParse(rawProfile);
+    if (profile == null) throw const FormatException('外观偏好格式无效');
     final rawMode = json['themeMode'];
     if (rawMode != null && rawMode is! String) {
       throw const FormatException('外观偏好格式无效');
@@ -120,30 +163,41 @@ class AppearancePreferences {
     return AppearancePreferences(
       wallpaperFileName: name.isEmpty ? null : name,
       themeMode: themeMode,
+      profile: profile,
       sidebarCollapsed: sidebarCollapsed,
       tmdb: TmdbPreferences.fromJson(json['tmdb']),
     );
   }
 
   Map<String, dynamic> toJson() => {
-        'version': formatVersion,
-        'wallpaperFileName': wallpaperFileName,
-        'themeMode': themeMode.name,
-        'sidebarCollapsed': sidebarCollapsed,
-        if (tmdb != const TmdbPreferences()) 'tmdb': tmdb.toJson(),
-      };
+    'version': formatVersion,
+    'wallpaperFileName': wallpaperFileName,
+    'themeMode': themeMode.name,
+    'profile': profile.name,
+    'sidebarCollapsed': sidebarCollapsed,
+    if (tmdb != const TmdbPreferences()) 'tmdb': tmdb.toJson(),
+  };
 
   @override
   bool operator ==(Object other) =>
       other is AppearancePreferences &&
       other.wallpaperFileName == wallpaperFileName &&
-      other.themeMode == themeMode && other.sidebarCollapsed == sidebarCollapsed && other.tmdb == tmdb;
+      other.profile == profile &&
+      other.themeMode == themeMode &&
+      other.sidebarCollapsed == sidebarCollapsed &&
+      other.tmdb == tmdb;
 
   @override
-  int get hashCode => Object.hash(wallpaperFileName, themeMode, sidebarCollapsed, tmdb);
+  int get hashCode => Object.hash(
+    wallpaperFileName,
+    themeMode,
+    profile,
+    sidebarCollapsed,
+    tmdb,
+  );
 
   @override
   String toString() =>
       'AppearancePreferences(wallpaperFileName: $wallpaperFileName, '
-      'themeMode: ${themeMode.name}, sidebarCollapsed: $sidebarCollapsed)';
+      'themeMode: ${themeMode.name}, profile: ${profile.name}, sidebarCollapsed: $sidebarCollapsed)';
 }

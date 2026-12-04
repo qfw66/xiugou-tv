@@ -15,13 +15,13 @@ import '../../../core/api/tmdb_repository.dart';
 import '../../../core/danmaku/danmaku_matcher.dart'
     show EpisodeNumber, parseChineseNumber;
 import '../../../core/history/history_match.dart' show normalizeHistoryTitle;
-import '../../../core/net/tmdb_image_router.dart';
 import '../../../core/settings/models/tmdb_preferences.dart';
 import '../../../core/config/models/history_record.dart';
 import '../../../core/config/models/vod_config.dart';
 import '../../../core/player/cross_site_failover_planner.dart';
 import '../../../core/player/cross_site_search_service.dart';
 import '../../../core/player/line_switch_planner.dart';
+import '../../theme/app_appearance.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
 import '../components/curtain_button.dart';
@@ -37,6 +37,7 @@ import '../widgets/tmdb_title_logo.dart';
 import 'poster_image.dart';
 import 'douban_poster_image.dart';
 
+part 'classic_vod_detail.dart';
 part 'cinematic_vod_detail.dart';
 part 'cinematic_detail_rail.dart';
 part 'cinematic_detail_comments.dart';
@@ -75,15 +76,17 @@ class EpisodeSelection {
 /// 选集播放回调：携带当前播放源的剧集列表与索引，以及全部线路。
 typedef PlayEpisodeCallback = void Function(EpisodeSelection selection);
 
-typedef DetailSeasonLoader = Future<Map<int, TmdbEpisode>> Function(
-  int tmdbId,
-  int seasonNumber,
-  CancelToken cancel,
-);
-typedef DetailSeriesLoader = Future<TmdbSeriesIdentity?> Function(
-  CancelToken cancel,
-  ValueChanged<TmdbMovie> onMatched,
-);
+typedef DetailSeasonLoader =
+    Future<Map<int, TmdbEpisode>> Function(
+      int tmdbId,
+      int seasonNumber,
+      CancelToken cancel,
+    );
+typedef DetailSeriesLoader =
+    Future<TmdbSeriesIdentity?> Function(
+      CancelToken cancel,
+      ValueChanged<TmdbMovie> onMatched,
+    );
 
 typedef _DetailSitesBuilder = Widget Function(ValueChanged<int> onCountChanged);
 
@@ -142,7 +145,7 @@ String lastWatchedLabel(HistoryRecord record) {
   return '上次播放：${record.episodeName} · ${record.sourceName} · $progress';
 }
 
-/// 桌面点播全页详情。保留类名兼容既有调用；资料加载不决定布局。
+/// 桌面点播详情：按本次运行的外观使用经典弹窗或流行版页面。
 class VodDetailDialog extends StatefulWidget {
   final VodDetail detail;
   final PlayEpisodeCallback onPlayEpisode;
@@ -171,6 +174,7 @@ class VodDetailDialog extends StatefulWidget {
   final TmdbPreferences? cinematicPreferences;
   final TmdbRouteScope? tmdbScope;
   final Future<DoubanDetailMetadata?> Function(CancelToken)? loadDoubanMetadata;
+
   /// R6 caller compatibility; hero artwork no longer uses an external fallback gallery.
   final Future<List<String>> Function(DoubanDetailMetadata, CancelToken)?
   loadDoubanBackdrops;
@@ -251,15 +255,27 @@ class _VodDetailDialogState extends State<VodDetailDialog> {
   CancelToken? _webRequest;
   SiteDetailWebResult? _webResult;
   bool _awaitingSiteVerification = false;
+  bool? _classic;
+  bool _webReadStarted = false;
 
-  void _resetShares() {
+  void _resetShares({required bool readWeb}) {
     _awaitingSiteVerification = false;
     _webRequest?.cancel();
     _webRequest = null;
     _webResult = null;
+    _webReadStarted = false;
     _shareBusy = false;
     _shareLinks = extractNetdiskShareLinks(widget.detail);
-    if (widget.siteDetailPages.isEmpty || _shareLinks.isNotEmpty) return;
+    if (readWeb) _startWebShares();
+  }
+
+  void _startWebShares() {
+    if (_webRequest != null ||
+        widget.siteDetailPages.isEmpty ||
+        _shareLinks.isNotEmpty) {
+      return;
+    }
+    _webReadStarted = true;
     final cancel = _webRequest = CancelToken();
     unawaited(_loadWebShares(cancel));
   }
@@ -273,7 +289,8 @@ class _VodDetailDialogState extends State<VodDetailDialog> {
         widget.siteDetailPages,
         widget.detail.item.name,
         cancelToken: cancel,
-        mayPresentVerification: () => current() &&
+        mayPresentVerification: () =>
+            current() &&
             (ModalRoute.of(context)?.isCurrent ?? true) &&
             TickerMode.valuesOf(context).enabled,
         onVerificationShown: () {
@@ -296,16 +313,33 @@ class _VodDetailDialogState extends State<VodDetailDialog> {
     });
   }
 
-  Widget _webResources() {
+  Widget _webResources({bool classic = false}) {
     const key = ValueKey('detail-web-resources');
+    if (classic && _shareLinks.isNotEmpty) {
+      return KeyedSubtree(
+        key: key,
+        child: _buildShareLinkButton(classic: true),
+      );
+    }
+    if (classic && !_webReadStarted) {
+      return TextButton.icon(
+        key: key,
+        onPressed: () => setState(_startWebShares),
+        icon: const Icon(Icons.link_rounded),
+        label: const Text('读取原片资源'),
+      );
+    }
     if (_shareLinks.isNotEmpty) {
-      return Builder(key: key, builder: (buttonContext) => CurtainButton(
-        label: '复制网盘分享（${_shareLinks.length}）',
-        icon: Icons.copy_rounded,
-        size: CurtainButtonSize.large,
-        variant: CurtainButtonVariant.secondary,
-        onPressed: _shareBusy ? null : () => _share(buttonContext),
-      ));
+      return Builder(
+        key: key,
+        builder: (buttonContext) => CurtainButton(
+          label: '复制网盘分享（${_shareLinks.length}）',
+          icon: Icons.copy_rounded,
+          size: CurtainButtonSize.large,
+          variant: CurtainButtonVariant.secondary,
+          onPressed: _shareBusy ? null : () => _share(buttonContext),
+        ),
+      );
     }
     final checking = _webRequest != null;
     final label = checking
@@ -318,27 +352,39 @@ class _VodDetailDialogState extends State<VodDetailDialog> {
             SiteDetailWebStatus.browserUnavailable => '内置网页组件不可用',
             _ => '未能读取原片资源',
           };
+    final foreground = classic
+        ? context.palette.textBody
+        : AppOverlay.foreground;
     return Wrap(
       key: key,
       spacing: AppSpacing.sm,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        if (checking) ExcludeSemantics(child: SizedBox.square(
-          dimension: 16,
-          child: CircularProgressIndicator(
-            strokeWidth: 2, color: AppOverlay.foreground,
-            value: AppMotion.reduced(context) ? .65 : null,
+        if (checking)
+          ExcludeSemantics(
+            child: SizedBox.square(
+              dimension: 16,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: foreground,
+                value: AppMotion.reduced(context) ? .65 : null,
+              ),
+            ),
           ),
-        )),
-        Semantics(liveRegion: true, child: Text(label,
-          style: const TextStyle(color: AppOverlay.foreground))),
+        Semantics(
+          liveRegion: true,
+          child: Text(label, style: TextStyle(color: foreground)),
+        ),
         if (!checking && _webResult?.status != SiteDetailWebStatus.noShares)
-          FocusOutline(radius: AppRadii.pill, child: IconButton(
-            tooltip: '重新解析本片资源',
-            style: _detailOverlayButtonStyle(),
-            icon: const Icon(Icons.refresh_rounded),
-            onPressed: () => setState(_resetShares),
-          )),
+          FocusOutline(
+            radius: AppRadii.pill,
+            child: IconButton(
+              tooltip: '重新解析本片资源',
+              style: classic ? null : _detailOverlayButtonStyle(),
+              icon: const Icon(Icons.refresh_rounded),
+              onPressed: () => setState(() => _resetShares(readWeb: true)),
+            ),
+          ),
       ],
     );
   }
@@ -359,7 +405,9 @@ class _VodDetailDialogState extends State<VodDetailDialog> {
     final detail = widget.detail;
     final route = ModalRoute.of(buttonContext);
     final hadLocalHistory = route?.willHandlePopInternally ?? false;
-    bool stillOpen() => mounted && buttonContext.mounted &&
+    bool stillOpen() =>
+        mounted &&
+        buttonContext.mounted &&
         identical(detail, widget.detail) &&
         (route?.isCurrent ?? true) &&
         (!hadLocalHistory || route!.willHandlePopInternally);
@@ -405,7 +453,9 @@ class _VodDetailDialogState extends State<VodDetailDialog> {
         if (selected >= 0) links = [links[selected]];
       }
       if (!stillOpen()) return;
-      await Clipboard.setData(ClipboardData(text: links.map((link) => link.url).join('\n')));
+      await Clipboard.setData(
+        ClipboardData(text: links.map((link) => link.url).join('\n')),
+      );
       if (stillOpen()) {
         showAppMessage(
           links.length == 1
@@ -415,7 +465,9 @@ class _VodDetailDialogState extends State<VodDetailDialog> {
         );
       }
     } catch (_) {
-      if (stillOpen()) showAppMessage('未能复制网盘分享链接', type: AppMessageType.warning);
+      if (stillOpen()) {
+        showAppMessage('未能复制网盘分享链接', type: AppMessageType.warning);
+      }
     } finally {
       if (mounted && identical(detail, widget.detail)) {
         setState(() => _shareBusy = false);
@@ -423,7 +475,7 @@ class _VodDetailDialogState extends State<VodDetailDialog> {
     }
   }
 
-  Widget _buildShareLinkButton() => Builder(
+  Widget _buildShareLinkButton({bool classic = false}) => Builder(
     builder: (buttonContext) => FocusOutline(
       radius: AppRadii.pill,
       child: IconButton(
@@ -432,13 +484,17 @@ class _VodDetailDialogState extends State<VodDetailDialog> {
             ? '站源未提供公开网盘分享链接，播放地址不能作为分享链接复制'
             : '复制网盘分享链接',
         icon: const Icon(Icons.link_rounded, size: 20),
-        style: _detailOverlayButtonStyle(),
+        style: classic ? null : _detailOverlayButtonStyle(),
         onPressed: _shareBusy ? null : () => _share(buttonContext),
       ),
     ),
   );
 
-  Widget? _copyInfoAction(VodItem item, String? configUrl) {
+  Widget? _copyInfoAction(
+    VodItem item,
+    String? configUrl, {
+    bool classic = false,
+  }) {
     final title = _firstText([item.name]);
     if (title == null ||
         item.isFolder ||
@@ -461,7 +517,7 @@ class _VodDetailDialogState extends State<VodDetailDialog> {
         key: const ValueKey('curtain-detail-copy-info'),
         tooltip: '复制影片信息',
         icon: const Icon(Icons.ios_share_rounded, size: 20),
-        style: _detailOverlayButtonStyle(),
+        style: classic ? null : _detailOverlayButtonStyle(),
         onPressed: () async {
           await Clipboard.setData(ClipboardData(text: text));
           if (mounted) showAppMessage('已复制影片信息', type: AppMessageType.success);
@@ -474,7 +530,15 @@ class _VodDetailDialogState extends State<VodDetailDialog> {
   void initState() {
     super.initState();
     _favorited = widget.isFavorite;
-    _resetShares();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final classic = AppAppearance.of(context).isClassic;
+    if (_classic == classic) return;
+    _classic = classic;
+    _resetShares(readWeb: !classic);
   }
 
   @override
@@ -482,7 +546,7 @@ class _VodDetailDialogState extends State<VodDetailDialog> {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.detail, widget.detail) ||
         !listEquals(oldWidget.siteDetailPages, widget.siteDetailPages)) {
-      _resetShares();
+      _resetShares(readWeb: _classic != true);
     }
     if (_detailIdentity(oldWidget.detail.item) !=
         _detailIdentity(widget.detail.item)) {
@@ -525,7 +589,7 @@ class _VodDetailDialogState extends State<VodDetailDialog> {
     });
   }
 
-  _DetailSitesBuilder? _crossSiteSection(VodItem item) {
+  _DetailSitesBuilder? _crossSiteSection(VodItem item, {bool classic = false}) {
     final search = widget.loadCrossSiteCandidates;
     final load = widget.loadCrossSiteCandidate;
     final open = widget.onOpenCrossSiteDetail;
@@ -536,6 +600,16 @@ class _VodDetailDialogState extends State<VodDetailDialog> {
         (item.action?.trim().isNotEmpty ?? false) ||
         localConfigCenterUrlOf(item.content) != null) {
       return null;
+    }
+    if (classic) {
+      return (onCountChanged) => _ClassicCrossSiteSection(
+        key: ValueKey(_detailIdentity(item)),
+        target: item,
+        search: search,
+        load: load,
+        open: open,
+        onCountChanged: onCountChanged,
+      );
     }
     return (onCountChanged) => _CurtainCrossSiteSection(
       key: ValueKey(_detailIdentity(item)),
@@ -550,6 +624,49 @@ class _VodDetailDialogState extends State<VodDetailDialog> {
   @override
   Widget build(BuildContext context) {
     final item = widget.detail.item;
+    // Supplying null metadata loaders alone still builds the cinematic page.
+    if (_classic == true) {
+      final configUrl = localConfigCenterUrlOf(item.content);
+      return _ClassicVodDetail(
+        key: ValueKey(_detailIdentity(item)),
+        options: widget,
+        favorite: widget.onToggleFavorite == null
+            ? null
+            : FocusOutline(
+                child: IconButton(
+                  key: const ValueKey('detail-favorite'),
+                  tooltip: _favorited ? '取消收藏' : '收藏影片',
+                  icon: Icon(
+                    _favorited
+                        ? Icons.star_rounded
+                        : Icons.star_outline_rounded,
+                    color: _favorited
+                        ? context.palette.warning
+                        : context.palette.textSub,
+                  ),
+                  onPressed: _favoriteBusy ? null : _toggleFavorite,
+                ),
+              ),
+        actions: [
+          ?_copyInfoAction(item, configUrl, classic: true),
+          if (!item.isFolder && item.action == null) ...[
+            if (widget.siteDetailPages.isNotEmpty)
+              _webResources(classic: true)
+            else if (_shareLinks.isNotEmpty)
+              _buildShareLinkButton(classic: true),
+          ],
+          if (configUrl != null && widget.onOpenUrl != null)
+            OutlinedButton.icon(
+              key: const ValueKey('vod-open-config-center'),
+              onPressed: () => _openConfigCenter(configUrl),
+              icon: const Icon(Icons.open_in_browser_rounded),
+              label: const Text('在本机打开配置页'),
+            ),
+        ],
+        crossSite: _crossSiteSection(item, classic: true),
+        error: _error,
+      );
+    }
     final crossSite = _crossSiteSection(item);
     final configUrl = localConfigCenterUrlOf(item.content);
     final copyInfo = _copyInfoAction(item, configUrl);
@@ -592,7 +709,9 @@ class _VodDetailDialogState extends State<VodDetailDialog> {
                 onPressed: _favoriteBusy ? null : _toggleFavorite,
               ),
             ),
-      share: item.isFolder || item.action != null ||
+      share:
+          item.isFolder ||
+              item.action != null ||
               (configUrl != null && _shareLinks.isEmpty)
           ? null
           : Wrap(
@@ -631,7 +750,7 @@ ButtonStyle _detailOverlayButtonStyle({bool selected = false}) => ButtonStyle(
     WidgetState.disabled: AppPalette.dark.t3,
     WidgetState.any: selected ? AppPalette.dark.ink : AppOverlay.foreground,
   }),
-  backgroundColor: WidgetStateProperty.fromMap({
+  backgroundColor: const WidgetStateProperty.fromMap({
     WidgetState.hovered: AppOverlay.fillHover,
     WidgetState.pressed: AppOverlay.fillHover,
     WidgetState.any: AppOverlay.fill,

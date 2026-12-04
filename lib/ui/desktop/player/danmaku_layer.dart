@@ -109,12 +109,14 @@ class _DanmakuLayerState extends State<DanmakuLayer> with SingleTickerProviderSt
 
   /// 自定义字体是否已注册。加载是异步的，加载完要丢弃旧的 TextPainter 重算。
   bool _fontReady = false;
+  int _fontGeneration = 0;
 
   /// 把用户选的字体文件注册进引擎；失败就继续用默认字体（不抛、不遮挡弹幕）。
   void _loadFont(String path) {
+    final generation = ++_fontGeneration;
     _fontReady = false;
     ensureDanmakuFontLoaded(path).then((ok) {
-      if (!mounted || !ok) return;
+      if (!mounted || generation != _fontGeneration || !ok) return;
       setState(() {
         _fontReady = true;
         _disposePainters();

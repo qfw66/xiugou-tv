@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderAbstractViewport;
@@ -11,9 +12,11 @@ import '../../../core/config/models/vod_config.dart';
 import '../../../core/settings/models/history_preferences.dart';
 import '../../../core/settings/settings_repository.dart';
 import '../../../core/storage/data_restore_guard.dart';
+import '../../theme/app_appearance.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
 import '../catalog/poster_image.dart';
+import '../widgets/app_motion.dart';
 import '../components/curtain_components.dart';
 import '../dialogs/app_dialog.dart';
 import '../dialogs/history_sections.dart';
@@ -25,6 +28,7 @@ import '../widgets/horizontal_scroll_area.dart';
 part 'library_cards.dart';
 part 'library_favorites.dart';
 part 'library_header.dart';
+part 'classic_library_dialog.dart';
 
 enum _Section { history, favorites }
 
@@ -45,6 +49,7 @@ class CurtainLibraryPage extends StatefulWidget {
     required this.onResume,
     required this.onOpenFavorite,
     required this.onPlayLive,
+    this.classicModalFavorites,
   });
 
   final ConfigRepository repository;
@@ -56,11 +61,14 @@ class CurtainLibraryPage extends StatefulWidget {
   final ValueChanged<VodItem> onOpenFavorite;
   final ValueChanged<Live> onPlayLive;
 
+  /// Non-null only when the classic sidebar opened a dialog route.
+  final bool? classicModalFavorites;
+
   @override
-  State<CurtainLibraryPage> createState() => _CurtainLibraryPageState();
+  CurtainLibraryPageState createState() => CurtainLibraryPageState();
 }
 
-class _CurtainLibraryPageState extends State<CurtainLibraryPage> {
+class CurtainLibraryPageState extends State<CurtainLibraryPage> {
   final _scroll = ScrollController();
   final _favoritesAnchor = GlobalKey();
   VoidCallback? _dismissNotice;
@@ -92,6 +100,9 @@ class _CurtainLibraryPageState extends State<CurtainLibraryPage> {
         .offset
         .clamp(0.0, _scroll.position.maxScrollExtent);
   }
+
+  void revealSection({required bool favorites}) =>
+      _goTo(favorites ? _Section.favorites : _Section.history);
 
   void _goTo(_Section section) {
     if (!_scroll.hasClients) return;
@@ -321,6 +332,15 @@ class _CurtainLibraryPageState extends State<CurtainLibraryPage> {
               .where((r) => !_pendingRemovals.containsKey(r))
               .toList();
     final sections = groupHistoryRecords(records);
+    if (widget.classicModalFavorites case final favorites?
+        when AppAppearance.of(context).isClassic) {
+      return _ClassicLibraryDialog(
+        owner: this,
+        favorites: favorites,
+        sections: sections,
+        recordCount: records.length,
+      );
+    }
     final favoriteCount = widget.favorites.length + widget.liveFavorites.length;
     return LayoutBuilder(
       builder: (context, page) {

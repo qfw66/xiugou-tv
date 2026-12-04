@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
+import '../../../core/danmaku/danmaku_font.dart';
 import '../../../core/danmaku/danmaku_settings.dart';
 import '../../../core/danmaku/live_danmaku_models.dart';
 
@@ -43,11 +44,24 @@ class _LiveDanmakuLayerState extends State<LiveDanmakuLayer> with SingleTickerPr
   int _generation = 0;
   bool _visible = false;
   bool _hasSurface = false;
+  int _fontGeneration = 0;
+  String? _fontFamily;
+
+  void _loadFont() {
+    final generation = ++_fontGeneration;
+    final path = widget.settings.fontFamilyPath;
+    _fontFamily = null;
+    ensureDanmakuFontLoaded(path).then((ok) {
+      if (!mounted || generation != _fontGeneration || !ok) return;
+      setState(() => _fontFamily = danmakuFontFamily(path));
+    });
+  }
 
   @override
   void initState() {
     super.initState();
     _ticker = createTicker(_onTick);
+    _loadFont();
   }
 
   @override
@@ -60,6 +74,9 @@ class _LiveDanmakuLayerState extends State<LiveDanmakuLayer> with SingleTickerPr
   @override
   void didUpdateWidget(LiveDanmakuLayer oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.settings.fontFamilyPath != widget.settings.fontFamilyPath) {
+      _loadFont();
+    }
     if (oldWidget.messages != widget.messages) {
       _unsubscribe();
       _layout.clear();
@@ -127,6 +144,7 @@ class _LiveDanmakuLayerState extends State<LiveDanmakuLayer> with SingleTickerPr
             size: size,
             settings: widget.settings,
             fontSize: widget.fontSize ?? widget.settings.fontSize,
+            fontFamily: _fontFamily,
             area: widget.area ?? widget.settings.area,
             maxPerSecond: widget.maxPerSecond,
           );
@@ -171,6 +189,7 @@ class _LiveDanmakuLayout extends ChangeNotifier {
   Size _size = Size.zero;
   DanmakuSettings _settings = DanmakuSettings.defaults;
   double _fontSize = DanmakuSettings.defaults.fontSize;
+  String? _fontFamily;
   double _area = DanmakuSettings.defaults.area;
   int _maxPerSecond = 12;
   double _time = 0;
@@ -184,24 +203,28 @@ class _LiveDanmakuLayout extends ChangeNotifier {
     required Size size,
     required DanmakuSettings settings,
     required double fontSize,
+    required String? fontFamily,
     required double area,
     required int maxPerSecond,
   }) {
     if (size == _size &&
         settings == _settings &&
         fontSize == _fontSize &&
+        fontFamily == _fontFamily &&
         area == _area &&
         maxPerSecond == _maxPerSecond) {
       return;
     }
     final oldDuration = _settings.scrollDuration;
     final styleChanged = fontSize != _fontSize ||
+        fontFamily != _fontFamily ||
         settings.fontWeight != _settings.fontWeight ||
         settings.strokeWidth != _settings.strokeWidth;
     if (settings.mergeDuplicates != _settings.mergeDuplicates) _recent.clear();
     _size = size;
     _settings = settings;
     _fontSize = fontSize;
+    _fontFamily = fontFamily;
     _area = area.clamp(0.0, 1.0);
     _maxPerSecond = maxPerSecond;
     final lanes = (_size.height * _area / _lineHeight).floor().clamp(0, _capacity);
@@ -337,6 +360,7 @@ class _LiveDanmakuLayout extends ChangeNotifier {
     final style = TextStyle(
       color: Color(0xFF000000 | (message.color & 0xFFFFFF)),
       fontSize: _fontSize,
+      fontFamily: _fontFamily,
       fontWeight: FontWeight.values[((_settings.fontWeight ~/ 100) - 1).clamp(0, 8)],
       height: 1.2,
       shadows: [

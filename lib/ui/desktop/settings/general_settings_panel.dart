@@ -159,10 +159,38 @@ class GeneralSettingsPanel extends StatelessWidget {
           title: '桌面控制',
           children: [
             SettingsRow(
+              title: '关闭窗口时',
+              description: '选择直接退出、缩小到托盘，或恢复每次询问。托盘不可用时保留窗口。',
+              controlWidth: 240,
+              trailing: SettingsSelect<DesktopCloseBehavior>(
+                controlKey: const ValueKey('desktop-close-behavior'),
+                label: '关闭窗口时',
+                value: preferences.closeBehavior,
+                options: const {
+                  DesktopCloseBehavior.ask: '每次询问',
+                  DesktopCloseBehavior.exit: '直接关闭',
+                  DesktopCloseBehavior.tray: '缩小到托盘',
+                },
+                onChanged: readFailed
+                    ? null
+                    : (value) => unawaited(
+                        _saveWithStatus(
+                          settingsRepository.updateDesktopControlsPreferences(
+                            settingsRepository.desktopControlsPreferences
+                                .copyWith(closeBehavior: value),
+                          ),
+                        ),
+                      ),
+              ),
+            ),
+            SettingsRow(
               title: '最小化到托盘',
-              description: status.available
+              description: !preferences.minimizeToTray
+                  ? '最小化时保留在任务栏。'
+                  : status.available
                   ? '托盘可用，最小化时隐藏窗口。'
-                  : '${preferences.minimizeToTray ? '托盘不可用' : '托盘未启用'}，最小化时回退到任务栏。${details.isEmpty ? '' : '\n$details'}',
+                  : '托盘不可用，最小化时回退到任务栏。${details.isEmpty ? '' : '\n$details'}',
+              searchDescription: '最小化到托盘，托盘不可用时回退到任务栏',
               descriptionColor: preferences.minimizeToTray && !status.available
                   ? context.palette.warning
                   : null,
@@ -255,7 +283,7 @@ class GeneralSettingsPanel extends StatelessWidget {
                   description: readFailed ? '启动偏好读取失败，暂不可修改。' : '',
                   descriptionColor: readFailed ? context.palette.warning : null,
                   controlWidth: 56,
-                  trailing: Switch(
+                  trailing: Switch.adaptive(
                     key: const ValueKey('startup-auto-preview-live'),
                     value: repository.startupPreferences.autoPreviewLive,
                     onChanged: readFailed
@@ -335,7 +363,7 @@ class GeneralSettingsPanel extends StatelessWidget {
                       ? '聚合搜索暂不可用（搜索偏好读取失败），修复文件后可重新读取。'
                       : '开启时并发检索所选站点；关闭后仅检索当前站源。',
                   descriptionColor: readFailed ? context.palette.warning : null,
-                  trailing: Switch(
+                  trailing: Switch.adaptive(
                     key: const ValueKey('search-aggregate'),
                     value: preferences.aggregate,
                     onChanged: readFailed
@@ -395,7 +423,7 @@ class GeneralSettingsPanel extends StatelessWidget {
                       ? '暂不可用（搜索偏好读取失败），当前按默认展开；修复文件后可重新读取。'
                       : '站源提供筛选条件时，进入分类页是否直接展开筛选行；关闭时只显示「筛选」按钮，点击可临时展开。',
                   descriptionColor: readFailed ? context.palette.warning : null,
-                  trailing: Switch(
+                  trailing: Switch.adaptive(
                     key: const ValueKey('filter-bar-expanded'),
                     value: preferences.filterBarExpanded,
                     onChanged: readFailed
@@ -469,7 +497,7 @@ class GeneralSettingsPanel extends StatelessWidget {
                       description:
                           '开启后观看不写入播放历史、也不更新续播进度；'
                           '已有历史不删除，可照常续播。仅影响本应用',
-                      trailing: Switch(
+                      trailing: Switch.adaptive(
                         key: const ValueKey('history-incognito'),
                         value: preferences.incognito,
                         onChanged: readFailed
@@ -507,7 +535,7 @@ class GeneralSettingsPanel extends StatelessWidget {
                             '可在「配置源管理」中对当前配置执行「站点体检」。'
                       : '已关闭：不打印任何体检日志，也不允许发起体检。开启后立即同步给本地站点服务，无需重启应用。',
                   descriptionColor: readFailed ? context.palette.warning : null,
-                  trailing: Switch(
+                  trailing: Switch.adaptive(
                     key: const ValueKey('site-self-check'),
                     value: preferences.enabled,
                     onChanged: readFailed

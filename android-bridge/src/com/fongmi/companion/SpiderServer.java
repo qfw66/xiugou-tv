@@ -727,9 +727,10 @@ public class SpiderServer {
             result = NetdiskProxyUnwrap.unwrap(result);
         }
         // 配置中心入口（局域网 IP:19988/config）也换成本机代理地址：代理只绑回环（issue #6）。
-        return result != null
-                ? GuardProxyServer.rewriteLocalProxyUrls(result, spider.getClass().getClassLoader())
-                : "";
+        if (result == null) return "";
+        ClassLoader owner = spider.getClass().getClassLoader();
+        String rewritten = GuardProxyServer.rewriteLocalProxyUrls(result, owner);
+        return "playerContent".equals(method) ? GuardProxyServer.prepareQuarkUdfPlayback(rewritten, owner) : rewritten;
     }
 
     private static boolean isEmptyDetail(String result) {

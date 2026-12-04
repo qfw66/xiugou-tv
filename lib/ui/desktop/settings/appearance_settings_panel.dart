@@ -1,16 +1,18 @@
 part of 'settings_page.dart';
 
-/// 外观：主题（深色 / 浅色 / 跟随系统）+ 壁纸（本地图片，只影响主界面）。
+/// 外观：重启后应用的样式、主题与壁纸。
 class AppearancePanel extends StatefulWidget {
   final SettingsRepository settingsRepository;
   final WallpaperStore wallpaperStore;
   final Future<String?> Function()? pickWallpaperPath;
+  final Future<void> Function()? onRestart;
 
   const AppearancePanel({
     super.key,
     required this.settingsRepository,
     required this.wallpaperStore,
     this.pickWallpaperPath,
+    this.onRestart,
   });
 
   @override
@@ -114,7 +116,7 @@ class _AppearancePanelState extends State<AppearancePanel> {
   Widget build(BuildContext context) {
     return _PanelScaffold(
       title: '外观',
-      subtitle: '主题可切换深色 / 浅色 / 跟随系统；壁纸只影响主界面，浅色主题使用浅色遮罩保证文字可读。',
+      subtitle: '经典版 / 流行版在重启后生效；深浅色与壁纸可即时调整。',
       children: [
         StreamBuilder<AppearancePreferences>(
           stream: widget.settingsRepository.appearancePreferencesStream,
@@ -124,6 +126,10 @@ class _AppearancePanelState extends State<AppearancePanel> {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                AppearanceProfileControl(
+                  settingsRepository: widget.settingsRepository,
+                  onRestart: widget.onRestart,
+                ),
                 _ThemeCard(
                   value: preferences.themeMode,
                   onChanged: _chooseTheme,
@@ -197,6 +203,217 @@ class _AppearancePanelState extends State<AppearancePanel> {
   }
 }
 
+/// 只保存下次启动样式，当前运行始终显示仓库初始化时的样式。
+class AppearanceProfileControl extends StatefulWidget {
+  const AppearanceProfileControl({
+    super.key,
+    required this.settingsRepository,
+    this.onRestart,
+  });
+
+  final SettingsRepository settingsRepository;
+  final Future<void> Function()? onRestart;
+
+  @override
+  State<AppearanceProfileControl> createState() =>
+      _AppearanceProfileControlState();
+}
+
+class _AppearanceProfileControlState extends State<AppearanceProfileControl> {
+  bool _saving = false;
+  String? _restoreError;
+  AppearanceProfile? _requestedProfile;
+  StreamSubscription<SettingsSaveState>? _saveSubscription;
+
+  @override
+  void initState() {
+    super.initState();
+    _observeSaves();
+  }
+
+  @override
+  void didUpdateWidget(AppearanceProfileControl oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.settingsRepository != widget.settingsRepository) {
+      _requestedProfile = null;
+      _observeSaves();
+    }
+  }
+
+  void _observeSaves() {
+    unawaited(_saveSubscription?.cancel());
+    _saveSubscription = widget.settingsRepository.saveStateStream.listen((_) {
+      _offerRestart();
+    });
+  }
+
+  @override
+  void dispose() {
+    unawaited(_saveSubscription?.cancel());
+    super.dispose();
+  }
+
+  void _offerRestart() {
+    final requested = _requestedProfile;
+    final restart = widget.onRestart;
+    final repo = widget.settingsRepository;
+    if (!mounted || requested == null ||
+        repo.appearancePreferences.profile != requested ||
+        !repo.appearanceProfileSaved) {
+      return;
+    }
+    _requestedProfile = null;
+    if (restart == null || !repo.appearanceRestartRequired) return;
+    appMessageKey.currentState?.showConfirmation(
+      message: '已保存${requested.label}。是否立即重启？',
+      deferLabel: '稍后',
+      action: AppMessageAction(label: '立即重启', onPressed: () {
+        if (repo.appearanceProfileSaved && repo.appearanceRestartRequired &&
+            repo.appearancePreferences.profile == requested) {
+          unawaited(_restartWithMessage(restart));
+        }
+      }),
+    );
+  }
+
+  static Future<void> _restartWithMessage(Future<void> Function() restart) async {
+    try {
+      await restart();
+    } catch (_) {
+      showAppMessage('无法自动重启，请手动关闭后重新打开应用', type: AppMessageType.error);
+    }
+  }
+
+  Future<void> _choose(AppearanceProfile profile) async {
+    final repo = widget.settingsRepository;
+    if (_saving || profile == repo.appearancePreferences.profile) return;
+    _requestedProfile = profile;
+    if (widget.onRestart != null) appMessageKey.currentState?.dismissConfirmation();
+    setState(() {
+      _saving = true;
+      _restoreError = null;
+    });
+    try {
+      await repo.updateAppearancePreferences(
+        repo.appearancePreferences.withProfile(profile),
+      );
+      _offerRestart();
+    } on DataRestorePendingRestartException catch (error) {
+      if (mounted) setState(() => _restoreError = error.message);
+    } catch (_) {
+      // The repository's save state drives the retry banner and status below.
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final repo = widget.settingsRepository;
+    return StreamBuilder<AppearancePreferences>(
+      stream: repo.appearancePreferencesStream,
+      initialData: repo.appearancePreferences,
+      builder: (context, snapshot) {
+        final selected = repo.appearancePreferences.profile;
+        final active = repo.activeAppearanceProfile;
+        final enabled = !_saving && !repo.appearanceReadFailed;
+        Widget profileLabel(AppearanceProfile profile) => Flexible(
+          child: GestureDetector(
+            excludeFromSemantics: true,
+            onTap: enabled ? () => unawaited(_choose(profile)) : null,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
+              child: Text(
+                profile.label,
+                key: ValueKey('appearance-profile-${profile.name}'),
+                style: TextStyle(
+                  color: selected == profile ? context.palette.t1 : context.palette.t3,
+                  fontWeight: selected == profile ? FontWeight.w600 : FontWeight.normal,
+                ),
+              ),
+            ),
+          ),
+        );
+        return SettingsGroup(
+          title: '界面样式',
+          searchLabels: [
+            for (final profile in AppearanceProfile.values) profile.label,
+          ],
+          children: [
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  profileLabel(AppearanceProfile.classic),
+                  const SizedBox(width: AppSpacing.sm),
+                  Tooltip(
+                    message: '关闭为经典版，开启为流行版；重启后生效',
+                    child: Semantics(
+                      label: '流行版界面样式',
+                      child: FocusOutline(
+                        child: Switch.adaptive(
+                          key: const ValueKey('appearance-profile-switch'),
+                          value: selected == AppearanceProfile.popular,
+                          onChanged: !enabled ? null : (popular) => unawaited(_choose(
+                            popular ? AppearanceProfile.popular : AppearanceProfile.classic,
+                          )),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: AppSpacing.sm),
+                  profileLabel(AppearanceProfile.popular),
+                ],
+              ),
+            ),
+            const SizedBox(height: AppSpacing.md),
+            Text(
+              '当前运行：${active.label}',
+              key: const ValueKey('appearance-profile-current'),
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            StreamBuilder<SettingsSaveState>(
+              stream: repo.saveStateStream,
+              initialData: repo.saveState,
+              builder: (context, save) {
+                final state = save.data ?? repo.saveState;
+                final String status;
+                if (repo.appearanceReadFailed) {
+                  status = '外观偏好读取失败，请修复文件后重新读取';
+                } else if (_restoreError != null &&
+                    !repo.appearanceProfileSaved) {
+                  status = _restoreError!;
+                } else if (!repo.appearanceProfileSaved) {
+                  status =
+                      _saving ||
+                          state.isSaving &&
+                              !state.failedTargets.contains(
+                                SettingsSaveTarget.appearance,
+                              )
+                      ? '正在保存样式…'
+                      : '样式尚未保存，重启前请重试保存';
+                } else if (repo.appearanceRestartRequired) {
+                  status = '待重启：${selected.label}，重启应用后生效';
+                } else {
+                  status = '已生效，无需重启';
+                }
+                return Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    status,
+                    key: const ValueKey('appearance-profile-status'),
+                  ),
+                );
+              },
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
 class _ThemeCard extends StatelessWidget {
   final AppThemeMode value;
   final ValueChanged<AppThemeMode> onChanged;
@@ -208,13 +425,16 @@ class _ThemeCard extends StatelessWidget {
     AppThemeMode.light: Icons.light_mode_rounded,
     AppThemeMode.system: Icons.brightness_auto_rounded,
   };
+  static const _themeNote = '深色保持现有观感；跟随系统会随 Windows 的亮暗设置自动切换。';
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
     return SettingsGroup(
       title: '主题',
-      note: const Text('深色保持现有观感；跟随系统会随 Windows 的亮暗设置自动切换。'),
+      searchLabels: [for (final mode in AppThemeMode.values) mode.label],
+      searchDescription: _themeNote,
+      note: const Text(_themeNote),
       children: [
         LayoutBuilder(
           builder: (context, constraints) {
@@ -323,12 +543,15 @@ class _WallpaperCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    const imageDescription =
+        '支持 jpg / jpeg / png / webp / bmp；单张不超过 20 MB、8000×8000。'
+        '选图后会复制一份到数据目录，移动或删除原图都不影响壁纸。';
+    const chooseLabel = '选择壁纸…';
     final information = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          '支持 jpg / jpeg / png / webp / bmp；单张不超过 20 MB、8000×8000。'
-          '选图后会复制一份到数据目录，移动或删除原图都不影响壁纸。',
+          imageDescription,
           style: TextStyle(
             fontSize: AppType.caption,
             height: 1.5,
@@ -345,7 +568,7 @@ class _WallpaperCard extends StatelessWidget {
               key: const ValueKey('appearance-pick'),
               onPressed: busy ? null : onChoose,
               icon: Icons.image_outlined,
-              label: '选择壁纸…',
+              label: chooseLabel,
               loading: busy,
               variant: CurtainButtonVariant.secondary,
             ),
@@ -382,6 +605,8 @@ class _WallpaperCard extends StatelessWidget {
     );
     return SettingsGroup(
       title: '壁纸',
+      searchDescription: imageDescription,
+      searchLabels: const [chooseLabel],
       note: const Text(
         '「恢复默认」只删除应用内的副本，不会删除你的原图；'
         '壁纸不计入数据备份（备份只含配置 / 收藏 / 历史等 13 个文件）。',

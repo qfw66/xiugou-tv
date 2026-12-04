@@ -8,6 +8,7 @@ import '../../theme/app_tokens.dart';
 import '../components/curtain_panels.dart';
 import '../widgets/focus_ring.dart';
 import 'poster_image.dart';
+import 'classic_catalog_grid.dart';
 import 'search_site_groups.dart';
 
 abstract final class VodGridMetrics {
@@ -77,6 +78,7 @@ class VodGridView extends StatelessWidget {
     super.key,
     required this.items,
     required this.onItemTap,
+    this.onItemSearch,
     this.imageProviderFor,
     this.controller,
     this.searchResults = false,
@@ -86,6 +88,7 @@ class VodGridView extends StatelessWidget {
   });
   final List<VodItem> items;
   final ValueChanged<VodItem> onItemTap;
+  final ValueChanged<VodItem>? onItemSearch;
   final ImageProvider? Function(VodItem)? imageProviderFor;
   final ScrollController? controller;
   final bool searchResults, horizontalRows, asSliver;
@@ -100,6 +103,18 @@ class VodGridView extends StatelessWidget {
         message: '试试其他分类，或切换片源后重新查看。',
       );
       return asSliver ? const SliverToBoxAdapter(child: empty) : empty;
+    }
+    if (context.palette.classic &&
+        !asSliver &&
+        !horizontalRows &&
+        !searchResults) {
+      return ClassicCatalogGrid(
+        items: items,
+        onItem: onItemTap,
+        onItemSearch: onItemSearch,
+        controller: controller,
+        imageProviderFor: imageProviderFor,
+      );
     }
     final horizontal = horizontalRows || searchResults;
     final itemIndexes = searchResults
@@ -137,6 +152,12 @@ class VodGridView extends StatelessWidget {
           item: item,
           image: image,
           onOpen: () => onItemTap(item),
+          onSearch: onItemSearch != null &&
+                  !item.isFolder &&
+                  (item.action?.trim().isEmpty ?? true) &&
+                  item.name.trim().isNotEmpty
+              ? () => onItemSearch!(item)
+              : null,
           horizontal: horizontal,
           searchResult: searchResults,
           query: searchQuery,
@@ -180,6 +201,7 @@ class _CatalogCard extends StatefulWidget {
     required this.item,
     required this.image,
     required this.onOpen,
+    this.onSearch,
     required this.horizontal,
     required this.searchResult,
     required this.query,
@@ -189,6 +211,7 @@ class _CatalogCard extends StatefulWidget {
   final VodItem item;
   final ImageProvider? image;
   final VoidCallback onOpen;
+  final VoidCallback? onSearch;
   final bool horizontal, searchResult;
   final String? query;
   final double caption;
@@ -220,7 +243,9 @@ class _CatalogCardState extends State<_CatalogCard> {
       widget.horizontal ? AppRadii.md : AppRadii.sm,
     );
     return Tooltip(
-      message: item.name,
+      message: widget.onSearch == null
+          ? item.name
+          : '${item.name}\n长按左键搜索此片',
       excludeFromSemantics: true,
       child: Focus(
         canRequestFocus: false,
@@ -240,6 +265,7 @@ class _CatalogCardState extends State<_CatalogCard> {
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: widget.onOpen,
+              onLongPress: widget.onSearch,
               excludeFromSemantics: true,
               child: widget.horizontal
                   ? _row(context, active)

@@ -48,21 +48,24 @@ class ExternalPlayerLauncher {
   final Future<void> Function(String, List<String>) _start;
   final Future<bool> Function(String) _fileExists;
   final bool _isWindows;
+  final bool _isMacOS;
 
   ExternalPlayerLauncher({
     Future<void> Function(String, List<String>)? start,
     Future<bool> Function(String)? fileExists,
     bool? isWindows,
+    bool? isMacOS,
   })  : _start = start ?? _startDetached,
-        _fileExists = fileExists ?? ((path) => File(path).exists()),
-        _isWindows = isWindows ?? Platform.isWindows;
+        _fileExists = fileExists ?? _executableExists,
+        _isWindows = isWindows ?? Platform.isWindows,
+        _isMacOS = isMacOS ?? (isWindows == null && Platform.isMacOS);
 
   ExternalPlayerLaunchPlan buildPlan({
     required ExternalPlayerSettings settings,
     required MediaPlaySpec spec,
     Duration position = Duration.zero,
   }) {
-    _validateExecutable(settings.executablePath);
+    validateExecutable(settings.executablePath);
     _validateUrl(spec.url);
     final title = spec.title;
     if (title != null && _controlCharacters.hasMatch(title)) {
@@ -138,7 +141,7 @@ class ExternalPlayerLauncher {
     bool Function()? isCurrent,
   }) async {
     if (!_mayLaunch(isCurrent)) return false;
-    _validateExecutable(plan.executable);
+    validateExecutable(plan.executable);
     if (plan.arguments.isEmpty) {
       throw const ExternalPlayerLaunchException('外部播放器启动参数无效。');
     }
@@ -169,9 +172,19 @@ class ExternalPlayerLauncher {
     return true;
   }
 
-  void _validateExecutable(String executable) {
+  void validateExecutable(String executable) {
+    if (_isMacOS) {
+      if (_controlCharacters.hasMatch(executable) ||
+          !executable.startsWith('/') ||
+          executable.substring(1).split('/').any(
+                (part) => part.isEmpty || part == '.' || part == '..',
+              )) {
+        throw const ExternalPlayerLaunchException('请选择本机绝对路径下的 .app 或可执行播放器文件。');
+      }
+      return;
+    }
     if (!_isWindows) {
-      throw const ExternalPlayerLaunchException('外部播放器目前仅支持 Windows。');
+      throw const ExternalPlayerLaunchException('外部播放器目前支持 Windows 和 macOS。');
     }
     if (_controlCharacters.hasMatch(executable) ||
         !_driveRoot.hasMatch(executable) ||
@@ -271,10 +284,28 @@ class ExternalPlayerLauncher {
     return length + backslashes;
   }
 
+  static Future<bool> _executableExists(String path) async {
+    if (Platform.isMacOS && path.toLowerCase().endsWith('.app')) {
+      return Directory(path).exists();
+    }
+    return File(path).exists();
+  }
+
   static Future<void> _startDetached(
     String executable,
     List<String> arguments,
   ) async {
+    if (Platform.isMacOS && executable.toLowerCase().endsWith('.app')) {
+      final result = await Process.run(
+        '/usr/bin/open',
+        ['-n', '-a', executable, '--args', ...arguments],
+        runInShell: false,
+      );
+      if (result.exitCode != 0) {
+        throw const ExternalPlayerLaunchException('无法启动所选的播放器应用。');
+      }
+      return;
+    }
     await Process.start(
       executable,
       arguments,

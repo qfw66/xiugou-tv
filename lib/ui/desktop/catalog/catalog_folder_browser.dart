@@ -17,6 +17,7 @@ class CatalogFolderBrowser extends StatefulWidget {
     required this.api,
     required this.onClose,
     required this.onItemTap,
+    this.onItemSearch,
     this.extend = const {},
   });
 
@@ -26,6 +27,7 @@ class CatalogFolderBrowser extends StatefulWidget {
   final Map<String, String> extend;
   final VoidCallback onClose;
   final ValueChanged<VodItem> onItemTap;
+  final ValueChanged<VodItem>? onItemSearch;
 
   @override
   CatalogFolderBrowserState createState() => CatalogFolderBrowserState();
@@ -233,6 +235,7 @@ class CatalogFolderBrowserState extends State<CatalogFolderBrowser> {
                             key: ObjectKey(page),
                             items: page.items,
                             controller: page.scroll,
+                            onItemSearch: widget.onItemSearch,
                             onItemTap: _open)),
               ]),
             )),

@@ -14,6 +14,7 @@ import '../../../core/config/models/history_record.dart';
 import '../../../core/net/http_client_factory.dart';
 import '../../../core/net/tmdb_image_router.dart';
 import '../../../core/settings/models/tmdb_preferences.dart';
+import '../../theme/app_appearance.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
 import '../catalog/poster_image.dart';
@@ -25,6 +26,7 @@ part 'curtain_home_artwork.dart';
 part 'curtain_home_hero.dart';
 part 'curtain_home_rails.dart';
 part 'tmdb_home_backdrop.dart';
+part 'classic_home_view.dart';
 
 /// 焦点图可请求已知图床的大图或横版剧照。宽度为物理像素解码预算。
 class PosterSpec {
@@ -86,7 +88,8 @@ class NetflixHomeView extends StatelessWidget {
 
   /// 读取该历史记录的本地退出快照；没有可用快照时显示历史页的影片海报。
   final ImageProvider? Function(HistoryRecord record)? historyImageFor;
-  final Future<String?> Function(String siteKey, String vodId)? loadResumePoster;
+  final Future<String?> Function(String siteKey, String vodId)?
+  loadResumePoster;
   final ValueChanged<HistoryRecord>? onResume;
   final String? siteName;
   final VoidCallback? onBrowse, onRetry, onViewHistory;
@@ -161,12 +164,36 @@ class NetflixHomeView extends StatelessWidget {
       ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
   }
 
-  ImageProvider? _rowCover(VodItem item, _HomeDecode decode) => _homePoster(
-    item,
-    decode,
-    imageProviderFor,
-    highRes: decode.width > 540,
-  );
+  Map<(String, String), VodItem> _resumeFeedCovers(
+    List<HistoryRecord> resumes,
+    List<VodItem> focusItems,
+    List<VodCategory> rows,
+  ) {
+    final covers = <(String, String), VodItem>{};
+    if (resumes.isEmpty) return covers;
+    for (final item in (billboardItems ?? focusItems).followedBy(
+      rows.expand((row) => categoryItemsMap[row.id]!),
+    )) {
+      final siteKey = item.siteKey;
+      if (siteKey == null ||
+          siteKey.isEmpty ||
+          item.id.isEmpty ||
+          item.isFolder ||
+          item.action != null) {
+        continue;
+      }
+      final identity = (siteKey, item.id);
+      final current = covers[identity];
+      if (current == null ||
+          (current.pic.trim().isEmpty && item.pic.trim().isNotEmpty)) {
+        covers[identity] = item;
+      }
+    }
+    return covers;
+  }
+
+  ImageProvider? _rowCover(VodItem item, _HomeDecode decode) =>
+      _homePoster(item, decode, imageProviderFor, highRes: decode.width > 540);
 
   Widget _resumeArtwork(
     HistoryRecord record,
@@ -185,7 +212,10 @@ class NetflixHomeView extends StatelessWidget {
         saved: saved,
         feed: feed == saved ? null : feed,
         decode: decode,
-        load: load == null || siteKey == null || siteKey.trim().isEmpty ||
+        load:
+            load == null ||
+                siteKey == null ||
+                siteKey.trim().isEmpty ||
                 record.vodId.trim().isEmpty
             ? null
             : () => load(siteKey, record.vodId),
@@ -195,32 +225,15 @@ class NetflixHomeView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (AppAppearance.of(context).isClassic) {
+      return _ClassicHomeView(home: this);
+    }
     final focusItems = _focusItems();
     final resumes = _continueWatching();
     final rows = categories
         .where((c) => categoryItemsMap[c.id]?.isNotEmpty ?? false)
         .toList(growable: false);
-    final covers = <(String, String), VodItem>{};
-    if (resumes.isNotEmpty) {
-      for (final item in (billboardItems ?? focusItems).followedBy(
-        rows.expand((row) => categoryItemsMap[row.id]!),
-      )) {
-        final siteKey = item.siteKey;
-        if (siteKey == null ||
-            siteKey.isEmpty ||
-            item.id.isEmpty ||
-            item.isFolder ||
-            item.action != null) {
-          continue;
-        }
-        final identity = (siteKey, item.id);
-        final current = covers[identity];
-        if (current == null ||
-            (current.pic.trim().isEmpty && item.pic.trim().isNotEmpty)) {
-          covers[identity] = item;
-        }
-      }
-    }
+    final covers = _resumeFeedCovers(resumes, focusItems, rows);
     return ColoredBox(
       color: context.palette.bg,
       child: LayoutBuilder(
@@ -344,7 +357,10 @@ class NetflixHomeView extends StatelessWidget {
                           score: item.score,
                           action: action,
                           icon: icon,
-                          artwork: _Artwork(title: item.name, image: _rowCover(item, decode)),
+                          artwork: _Artwork(
+                            title: item.name,
+                            image: _rowCover(item, decode),
+                          ),
                           onTap: () => onItemTap(item),
                         );
                       },

@@ -535,8 +535,8 @@ class ConfigRepository {
     yield* _liveFavoritesController.stream;
   }
 
-  /// 初始化：从 Windows 本地持久化中恢复窗口配置与缓存的影视配置
-  Future<void> initialize() async {
+  /// 恢复本地配置。宿主可延后订阅刷新，先应用已保存的网络设置。
+  Future<void> initialize({bool refreshSubscription = true}) async {
     _credentials.replaceAll(await _storage.readConfigCredentials());
     await reloadHomeSitePreferences();
     _currentWindowConfig = await _storage.readWindowConfig();
@@ -570,11 +570,16 @@ class ConfigRepository {
     _liveFavorites = await _storage.readLiveFavorites();
     _liveFavoritesController.add(_liveFavorites);
 
-    // 如果此前保存了配置 URL，尝试后台异步更新最新配置
+    if (refreshSubscription) unawaited(refreshSavedSubscription());
+  }
+
+  Future<void> refreshSavedSubscription() async {
     final lastUrl = _currentWindowConfig.lastConfigUrl;
-    if (lastUrl != null && lastUrl.isNotEmpty) {
-      unawaited(
-          loadFromUrl(lastUrl).catchError((_) => const VodConfig(sites: [])));
+    if (lastUrl == null || lastUrl.isEmpty) return;
+    try {
+      await loadFromUrl(lastUrl);
+    } catch (_) {
+      // The cached configuration stays active if the refresh fails.
     }
   }
 
