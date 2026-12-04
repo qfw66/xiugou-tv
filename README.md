@@ -8,7 +8,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/平台-Windows%20%2F%20Mac-0078D4" alt="平台">
-  <img src="https://img.shields.io/badge/版本-1.3.0-2ea44f" alt="版本">
+  <img src="https://img.shields.io/badge/版本-1.4.0-2ea44f" alt="版本">
   <img src="https://img.shields.io/badge/许可证-GPL--3.0-blue" alt="许可证">
   <a href="https://linux.do" target="_blank">
     <img src="https://img.shields.io/badge/LINUX-DO-blue" alt="社区">
