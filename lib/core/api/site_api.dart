@@ -549,10 +549,13 @@ class SiteApi {
     request?.check();
     PlaybackParserFailure.checkAddress(resolved.url);
     final uri = Uri.tryParse(resolved.url);
+    if (uri?.scheme == 'proxy') {
+      throw const PlaybackProxyUnavailable();
+    }
     if (uri == null || !['http', 'https', 'rtmp', 'rtsp', 'file'].contains(uri.scheme) ||
         (uri.scheme != 'file' && uri.host.isEmpty)) {
       debugPrint('--> [播放地址无效] site=${siteKey ?? '(清晰度切换)'} flag=$flag needsParse=${quality.needsParse} '
-          'scheme=${uri?.scheme} host=${uri?.host} len=${resolved.url.length}');
+          'scheme=${uri?.scheme} hasHost=${uri?.hasAuthority ?? false} len=${resolved.url.length}');
       throw const FormatException('Spider 未返回有效媒体地址');
     }
     return PlaybackQuality(

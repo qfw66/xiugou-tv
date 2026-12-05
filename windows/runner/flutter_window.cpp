@@ -1,9 +1,12 @@
 #include "flutter_window.h"
 
 #include <optional>
+#include <windowsx.h>
+#include <commctrl.h>
 
 #include "flutter/generated_plugin_registrant.h"
 #include "site_detail_webview_channel.h"
+#include "window_client_geometry.h"
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -65,6 +68,11 @@ bool FlutterWindow::OnCreate() {
   fullscreen_channel_ = RegisterWindowFullscreenChannel(
       flutter_controller_->engine()->messenger(), fullscreen_.get());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
+  if (!::SetWindowSubclass(flutter_controller_->view()->GetNativeWindow(),
+                           ContentWindowProc, 1,
+                           reinterpret_cast<DWORD_PTR>(this))) {
+    return false;
+  }
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
@@ -100,15 +108,57 @@ void FlutterWindow::OnDestroy() {
   Win32Window::OnDestroy();
 }
 
+LRESULT FlutterWindow::ResizeHitTest(HWND hwnd, LPARAM point) {
+  if (!custom_frame_client_ || !IsSystemOutlineHidden() || ::IsZoomed(hwnd) ||
+      (fullscreen_ && fullscreen_->IsFullScreen()) ||
+      !(::GetWindowLongPtr(hwnd, GWL_STYLE) & WS_THICKFRAME)) {
+    return HTCLIENT;
+  }
+  RECT window{};
+  if (!::GetWindowRect(hwnd, &window)) return HTCLIENT;
+  const UINT dpi = ::GetDpiForWindow(hwnd);
+  const int padding = ::GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+  return HiddenCaptionResizeHit(
+      window, POINT{GET_X_LPARAM(point), GET_Y_LPARAM(point)},
+      ::GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + padding,
+      ::GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + padding);
+}
+
+LRESULT CALLBACK FlutterWindow::ContentWindowProc(
+    HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam,
+    UINT_PTR subclass_id, DWORD_PTR data) {
+  auto* window = reinterpret_cast<FlutterWindow*>(data);
+  if (message == WM_NCDESTROY) {
+    ::RemoveWindowSubclass(hwnd, ContentWindowProc, subclass_id);
+  } else if (message == WM_NCHITTEST &&
+             window->ResizeHitTest(window->GetHandle(), lparam) != HTCLIENT) {
+    // Let the parent perform native resize handling for the shared thread.
+    return HTTRANSPARENT;
+  }
+  return ::DefSubclassProc(hwnd, message, wparam, lparam);
+}
+
 LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  // Keep the Flutter HWND flush with the host client before plugins can consume
+  // the size message or publish a window-state change to Dart.
+  const bool resize_content = message == WM_SIZE && wparam != SIZE_MINIMIZED;
+  if (resize_content) {
+    Win32Window::MessageHandler(hwnd, message, wparam, lparam);
+  }
+
   // §52：全屏期间的 WM_NCCALCSIZE 必须先于 window_manager 插件处理。
   if (fullscreen_) {
     if (auto handled = fullscreen_->HandleMessage(message, wparam, lparam)) {
       return *handled;
     }
+  }
+
+  if (message == WM_NCHITTEST) {
+    const auto hit = ResizeHitTest(hwnd, lparam);
+    if (hit != HTCLIENT) return hit;
   }
 
   if (message == WM_TIMER && native_playback_ && native_playback_->HandleTimer(wparam)) return 0;
@@ -121,23 +171,27 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
 
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
-    auto* client_rect = IsSystemOutlineHidden() && message == WM_NCCALCSIZE &&
-                                wparam && lparam
+    auto* client_rect = message == WM_NCCALCSIZE && wparam && lparam
                             ? &reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam)->rgrc[0]
                             : nullptr;
-    const LONG original_top = client_rect ? client_rect->top : 0;
+    const RECT window_rect = client_rect ? *client_rect : RECT{};
+    NCCALCSIZE_PARAMS system_params{};
+    if (client_rect) {
+      system_params = *reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
+      ::DefWindowProc(hwnd, message, wparam,
+                      reinterpret_cast<LPARAM>(&system_params));
+    }
     std::optional<LRESULT> result =
         flutter_controller_->HandleTopLevelWindowProc(hwnd, message, wparam,
                                                       lparam);
-    if (result) {
-      // window_manager 隐藏标题栏后仍给还原态留 1px 顶边；关闭系统描边时让
-      // 客户区填满该行。不要改插件为最大化或边缘缩放保留的其它尺寸。
-      if (*result == 0 && client_rect && !::IsZoomed(hwnd) &&
-          client_rect->top == original_top + 1) {
-        client_rect->top = original_top;
-      }
-      return *result;
+    if (client_rect) {
+      custom_frame_client_ = result && *result == 0 &&
+          NormalizeHiddenCaptionClientRect(
+              window_rect, system_params.rgrc[0], ::IsZoomed(hwnd) != FALSE,
+              IsSystemOutlineHidden(), client_rect) &&
+          !::IsZoomed(hwnd) && IsSystemOutlineHidden();
     }
+    if (result) return *result;
   }
 
   switch (message) {
@@ -149,5 +203,6 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       break;
   }
 
+  if (resize_content) return 0;
   return Win32Window::MessageHandler(hwnd, message, wparam, lparam);
 }

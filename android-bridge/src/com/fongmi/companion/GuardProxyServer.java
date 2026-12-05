@@ -202,6 +202,24 @@ public final class GuardProxyServer {
         return p != null ? p : -1;
     }
 
+    /** Resolves the payload loader hidden behind DexSpiderLoader's generic RPC wrapper. */
+    public static ClassLoader payloadLoader(Object spider) {
+        if (spider == null) return null;
+        Class<?> wrapper = spider.getClass();
+        if (!"com.fongmi.companion.DexSpiderLoader$GenericSpiderWrapper".equals(wrapper.getName())) {
+            return wrapper.getClassLoader();
+        }
+        try {
+            Field target = wrapper.getDeclaredField("target");
+            if (target.trySetAccessible()) {
+                Object payload = target.get(spider);
+                if (payload != null) return payload.getClass().getClassLoader();
+            }
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+        }
+        return wrapper.getClassLoader();
+    }
+
     private static Class<?> loadProxyClass(ClassLoader loader, String name) {
         try {
             Class<?> type = Class.forName("com.github.catvod.spider." + name, false, loader);
@@ -585,16 +603,71 @@ public final class GuardProxyServer {
     private static final java.util.regex.Pattern CONFIG_CENTER_URL = java.util.regex.Pattern.compile(
             "http://(?:\\d{1,3}(?:\\.\\d{1,3}){3}|localhost|\\[[0-9A-Fa-f:]+\\]):(?:1998[89]|1999[0-7])/config(?![\\w/])");
 
+    /** 仅在 BiliYs 的载荷代理和 mpd handler 已就绪时改写 B 站代理指令。 */
+    private static String rewriteBiliProxyUrls(String text, ClassLoader loader) {
+        int port = portOf(loader);
+        if (text == null || port <= 0 || !hasBiliYsProxyHandler(loader)
+                || !text.contains("proxy://")) return text;
+        try {
+            org.json.JSONObject play = new org.json.JSONObject(text);
+            boolean[] changed = {false};
+            Object urls = play.opt("url");
+            Object rewritten = rewriteBiliProxyValue(urls, port, changed);
+            if (!changed[0]) return text;
+            play.put("url", rewritten);
+            return play.toString();
+        } catch (Exception ignored) {
+            return text;
+        }
+    }
+
+    private static boolean hasBiliYsProxyHandler(ClassLoader loader) {
+        if (loader == null) return false;
+        Class<?> origin = PROXY_CLASSES.get(loader);
+        Method registered = PROXY_METHODS.get(loader);
+        if (origin == null || registered == null
+                || !"com.github.catvod.spider.ProxyOrigin".equals(origin.getName())
+                || registered.getDeclaringClass() != origin) return false;
+        return proxyHandler(loadProxyClass(loader, "BiliYs")) != null;
+    }
+
+    private static Object rewriteBiliProxyValue(Object value, int port, boolean[] changed)
+            throws org.json.JSONException {
+        if (value instanceof String address) {
+            final String prefix = "proxy://";
+            if (!address.startsWith(prefix)) return value;
+            String query = address.substring(prefix.length());
+            Map<String, String> params = parseQuery(query);
+            if (!"biliys".equals(params.get("do")) || !"mpd".equals(params.get("type"))) {
+                return value;
+            }
+            String token = java.util.Base64.getUrlEncoder().withoutPadding()
+                    .encodeToString(query.getBytes(StandardCharsets.UTF_8));
+            changed[0] = true;
+            return "http://127.0.0.1:" + port + TOKEN_PREFIX + token;
+        }
+        if (value instanceof org.json.JSONArray array) {
+            for (int i = 0; i < array.length(); i++) {
+                array.put(i, rewriteBiliProxyValue(array.opt(i), port, changed));
+            }
+            return array;
+        }
+        if (value instanceof org.json.JSONObject object) {
+            for (var keys = object.keys(); keys.hasNext();) {
+                Object keyValue = keys.next();
+                if (!(keyValue instanceof String key)) continue;
+                object.put(key, rewriteBiliProxyValue(object.opt(key), port, changed));
+            }
+        }
+        return value;
+    }
+
     /**
-     * 先做 {@link #rewriteLocalProxyUrls(String)}，再把载荷文字里的配置中心入口
-     * 换成本机可打开的 `http://127.0.0.1:<代理端口>/proxy?do=pan&action=config`。
-     *
-     * <p>原因（issue #6）：载荷的 `/config` 会 302 到「局域网 IP:代理端口」，而代理只绑回环，
-     * 桌面浏览器打开会被拒绝连接；改绑通配地址会把网盘凭证暴露给局域网，所以桌面端直接给本机地址。
-     * [loader] 为 null 或该加载器没有代理时原样返回。
+     * 改写已注册代理的回环 URL、BiliYs MPD 命令和载荷配置中心入口。
+     * BiliYs scheme 只有在本 loader 的 ProxyOrigin 与 BiliYs handler 均就绪时才转换。
      */
     public static String rewriteLocalProxyUrls(String text, ClassLoader loader) {
-        String out = rewriteLocalProxyUrls(text);
+        String out = rewriteBiliProxyUrls(rewriteLocalProxyUrls(text), loader);
         if (out == null || out.indexOf("/config") < 0) return out;
         return rewriteConfigCenterUrls(out, proxyPortFor(loader));
     }

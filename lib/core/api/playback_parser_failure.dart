@@ -22,3 +22,9 @@ final class PlaybackParserFailure extends FormatException {
     }
   }
 }
+
+/// A source-local proxy command reached the player without host translation.
+final class PlaybackProxyUnavailable extends FormatException {
+  const PlaybackProxyUnavailable()
+      : super('当前客户端未能处理站源的本机代理播放地址，请重启或更新客户端后重试');
+}

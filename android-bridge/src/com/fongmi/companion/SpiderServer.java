@@ -722,13 +722,13 @@ public class SpiderServer {
         // 载荷拿不到 url → 空流 → 播放器报 "Failed to recognize file format."。
         // 统一改写成 `/proxy/<base64url>`，播放器与 curl 都可用。
         // 网盘直链：载荷把直链包进 8096 多线程代理（ARM 原生库，Windows 起不来），拆壳直连。
+        ClassLoader owner = GuardProxyServer.payloadLoader(spider);
         if (result != null && "playerContent".equals(method)) {
-            result = PgPlaybackRoute.check(result, spider.getClass().getClassLoader());
+            result = PgPlaybackRoute.check(result, owner);
             result = NetdiskProxyUnwrap.unwrap(result);
         }
         // 配置中心入口（局域网 IP:19988/config）也换成本机代理地址：代理只绑回环（issue #6）。
         if (result == null) return "";
-        ClassLoader owner = spider.getClass().getClassLoader();
         String rewritten = GuardProxyServer.rewriteLocalProxyUrls(result, owner);
         return "playerContent".equals(method) ? GuardProxyServer.prepareQuarkUdfPlayback(rewritten, owner) : rewritten;
     }

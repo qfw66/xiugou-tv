@@ -100,8 +100,17 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
       unawaited(_metadata.start(null, cachedMetadata: cached));
     }
     _playback = _DetailPlayback(widget);
-    if (!identical(oldWidget.detail.sources, _sources) ||
-        oldWidget.current != widget.current) {
+    final previous = oldWidget.current;
+    final current = widget.current;
+    final sameEpisode = current == null
+        ? previous == null
+        : previous?.matches(
+                sourceName: current.sourceName,
+                index: current.index,
+                episodeName: current.episodeName,
+              ) ==
+              true;
+    if (!identical(oldWidget.detail.sources, _sources) || !sameEpisode) {
       _selectedLineByUser = false;
       _source = _playback.initialSource;
     }

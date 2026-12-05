@@ -57,6 +57,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
   List<DanmakuCandidate> _candidates = const [];
   DanmakuSearchView? _view;
   bool _searching = false;
+  bool _searchCancelled = false;
   String? _error;
 
   /// 正在绑定的候选地址（只锁这一行，其余行照常可点）
@@ -132,12 +133,23 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
     }
   }
 
+  void _cancelSearch() {
+    _token?.cancel();
+    _token = null;
+    setState(() {
+      _searching = false;
+      _searchCancelled = true;
+      _error = null;
+    });
+  }
+
   void _submit() {
     final keyword = _keyword.text.trim();
     if (keyword.isEmpty) {
       _resetToken();
       setState(() {
         _searching = false;
+        _searchCancelled = false;
         _view = null;
         _candidates = const [];
         _error = '请输入片名';
@@ -146,6 +158,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
     }
     setState(() {
       _searching = true;
+      _searchCancelled = false;
       _error = null;
       _view = null;
       _candidates = const [];
@@ -307,12 +320,22 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
         ),
       ),
       const SizedBox(width: 10),
-      FilledButton.icon(
-        key: const ValueKey('danmaku-search-submit'),
-        style: FilledButton.styleFrom(backgroundColor: palette.accent),
-        onPressed: _searching ? null : _submit,
-        icon: const Icon(Icons.search_rounded, size: 18),
-        label: const Text('搜索'),
+      SizedBox(
+        width: 124,
+        child: _searching
+            ? OutlinedButton.icon(
+                key: const ValueKey('danmaku-search-cancel'),
+                onPressed: _cancelSearch,
+                icon: const Icon(Icons.close_rounded, size: 18),
+                label: const Text('取消搜索'),
+              )
+            : FilledButton.icon(
+                key: const ValueKey('danmaku-search-submit'),
+                style: FilledButton.styleFrom(backgroundColor: palette.accent),
+                onPressed: _submit,
+                icon: const Icon(Icons.search_rounded, size: 18),
+                label: const Text('搜索'),
+              ),
       ),
     ]);
   }
@@ -356,7 +379,9 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
     if (view == null) {
       return Center(
         child: Text(
-          _error == null ? '输入片名后点「搜索」' : '搜索失败，可以改关键词再试',
+          _searchCancelled
+              ? '搜索已取消，可修改片名后重新搜索'
+              : _error == null ? '输入片名后点「搜索」' : '搜索失败，可以改关键词再试',
           textAlign: TextAlign.center,
           style: TextStyle(color: palette.textSub, fontSize: AppType.label),
         ),

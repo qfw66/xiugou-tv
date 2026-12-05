@@ -8,6 +8,7 @@ import 'package:flutter/scheduler.dart';
 import '../../../core/danmaku/danmaku_font.dart';
 import '../../../core/danmaku/danmaku_settings.dart';
 import '../../../core/danmaku/live_danmaku_models.dart';
+import 'danmaku_render_surface.dart';
 
 /// Realtime scrolling comments, timed independently of the media position.
 ///
@@ -219,7 +220,8 @@ class _LiveDanmakuLayout extends ChangeNotifier {
     final styleChanged = fontSize != _fontSize ||
         fontFamily != _fontFamily ||
         settings.fontWeight != _settings.fontWeight ||
-        settings.strokeWidth != _settings.strokeWidth;
+        settings.strokeWidth != _settings.strokeWidth ||
+        settings.opacity != _settings.opacity;
     if (settings.mergeDuplicates != _settings.mergeDuplicates) _recent.clear();
     _size = size;
     _settings = settings;
@@ -357,26 +359,20 @@ class _LiveDanmakuLayout extends ChangeNotifier {
 
   TextPainter _textPainter(String text, LiveDanmakuMessage message) {
     final stroke = _settings.strokeWidth;
+    final opacity = _settings.opacity;
     final style = TextStyle(
-      color: Color(0xFF000000 | (message.color & 0xFFFFFF)),
+      color: DanmakuRenderSurface.withOpacity(
+        Color(0xFF000000 | (message.color & 0xFFFFFF)),
+        opacity,
+      ),
       fontSize: _fontSize,
       fontFamily: _fontFamily,
       fontWeight: FontWeight.values[((_settings.fontWeight ~/ 100) - 1).clamp(0, 8)],
       height: 1.2,
-      shadows: [
-        if (stroke > 0)
-          for (final offset in const [
-            Offset(1, 0),
-            Offset(-1, 0),
-            Offset(0, 1),
-            Offset(0, -1),
-            Offset(0.7, 0.7),
-            Offset(-0.7, 0.7),
-            Offset(0.7, -0.7),
-            Offset(-0.7, -0.7),
-          ])
-            Shadow(color: const Color(0xE6000000), offset: offset * stroke),
-      ],
+      shadows: DanmakuRenderSurface.outlineShadows(
+        strokeWidth: stroke,
+        opacity: opacity,
+      ),
     );
     final painter = TextPainter(
       text: TextSpan(text: text, style: style),
@@ -389,7 +385,13 @@ class _LiveDanmakuLayout extends ChangeNotifier {
         style: style.copyWith(
           foreground: Paint()
             ..shader = LinearGradient(
-              colors: [for (final color in message.colors) Color(0xFF000000 | (color & 0xFFFFFF))],
+              colors: [
+                for (final color in message.colors)
+                  DanmakuRenderSurface.withOpacity(
+                    Color(0xFF000000 | (color & 0xFFFFFF)),
+                    opacity,
+                  ),
+              ],
             ).createShader(Rect.fromLTWH(0, 0, painter.width, painter.height)),
         ),
       );
@@ -428,8 +430,6 @@ class _LiveDanmakuPainter extends CustomPainter {
     final bounds = Rect.fromLTWH(0, 0, size.width, size.height * layout._area);
     canvas.save();
     canvas.clipRect(bounds);
-    final opacity = layout._settings.opacity.clamp(0.0, 1.0);
-    if (opacity < 1) canvas.saveLayer(bounds, Paint()..color = Color.fromRGBO(0, 0, 0, opacity));
     for (final flight in layout._active) {
       final y = flight.lane * layout._lineHeight + (layout._lineHeight - flight.painter.height) / 2;
       canvas.save();
@@ -437,7 +437,6 @@ class _LiveDanmakuPainter extends CustomPainter {
       flight.painter.paint(canvas, Offset.zero);
       canvas.restore();
     }
-    if (opacity < 1) canvas.restore();
     canvas.restore();
   }
 

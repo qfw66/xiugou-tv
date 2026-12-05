@@ -132,7 +132,7 @@ import 'ui/desktop/shell/classic_desktop_layout.dart';
 import 'ui/desktop/shell/curtain_navigation.dart';
 import 'ui/desktop/shell/curtain_welcome.dart';
 import 'ui/desktop/widgets/desktop_title_bar.dart'
-    show ClassicHomeSearchBarHost, kDesktopTitleBarHeight;
+    show ClassicHomeSearchBarHost, desktopTitleBarHeightOf, kDesktopTitleBarHeight;
 import 'ui/desktop/widgets/app_message.dart';
 import 'ui/desktop/widgets/desktop_config_source_menu.dart';
 import 'ui/desktop/widgets/desktop_window_frame.dart';
@@ -4329,11 +4329,11 @@ class XiugouTvApp extends ConsumerWidget {
             const _LiveSourceWatcher(),
             const BrowserVerificationHost(),
             AppMessageHost(key: appMessageKey),
-            const Positioned(
-              top: 14,
+            Positioned(
+              top: desktopTitleBarHeightOf(context) + AppSpacing.md,
               left: 0,
               right: 0,
-              child: Center(child: PrewarmBanner()),
+              child: const Center(child: PrewarmBanner()),
             ),
             if (!Platform.isMacOS)
               DialogDragStrip(windowManager: windowMgr, observer: observer),

@@ -9,6 +9,7 @@ import '../../../core/danmaku/danmaku_layout.dart';
 import '../../../core/danmaku/danmaku_merge.dart';
 import '../../../core/danmaku/danmaku_models.dart';
 import '../../../core/danmaku/danmaku_settings.dart';
+import 'danmaku_render_surface.dart';
 
 /// 弹幕层（§43）：叠在视频之上、控制条之下，不接收指针事件。
 ///
@@ -163,6 +164,7 @@ class _DanmakuLayerState extends State<DanmakuLayer> with SingleTickerProviderSt
     final styleChanged = fontChanged ||
         old.settings.fontWeight != widget.settings.fontWeight ||
         old.settings.strokeWidth != widget.settings.strokeWidth ||
+        old.settings.opacity != widget.settings.opacity ||
         (old.fontSize ?? old.settings.fontSize) != _fontSize;
     final layoutChanged = styleChanged ||
         old.settings != widget.settings ||
@@ -208,18 +210,16 @@ class _DanmakuLayerState extends State<DanmakuLayer> with SingleTickerProviderSt
 
   TextPainter _painterFor(DanmakuItem item) => _painters.putIfAbsent(item, () {
         final s = widget.settings;
-        final color = Color(0xFF000000 | item.color);
+        final color = DanmakuRenderSurface.withOpacity(
+          Color(0xFF000000 | item.color),
+          s.opacity,
+        );
         final weight = FontWeight.values[((s.fontWeight ~/ 100) - 1).clamp(0, 8)];
         final stroke = s.strokeWidth;
-        // 描边：用 4 向 + 4 角的零模糊阴影近似（Flutter 文本描边需双层绘制，阴影更省）
-        final shadows = <Shadow>[
-          if (stroke > 0)
-            for (final o in const [
-              Offset(1, 0), Offset(-1, 0), Offset(0, 1), Offset(0, -1),
-              Offset(0.7, 0.7), Offset(-0.7, 0.7), Offset(0.7, -0.7), Offset(-0.7, -0.7),
-            ])
-              Shadow(color: const Color(0xE6000000), offset: o * stroke),
-        ];
+        final shadows = DanmakuRenderSurface.outlineShadows(
+          strokeWidth: stroke,
+          opacity: s.opacity,
+        );
         return TextPainter(
           text: TextSpan(
             text: item.text,
@@ -309,10 +309,6 @@ class _DanmakuPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final t = time.value;
     final visible = layout.advance(t);
-    final useLayer = opacity < 0.999;
-    if (useLayer) {
-      canvas.saveLayer(Offset.zero & size, Paint()..color = Color.fromRGBO(0, 0, 0, opacity));
-    }
     // 底部弹幕从显示区域的下沿往上排（区域 < 全屏时不贴到画面最底下）
     final areaBottom = size.height * layout.config.areaFraction;
     for (final d in visible) {
@@ -333,7 +329,6 @@ class _DanmakuPainter extends CustomPainter {
       }
       tp.paint(canvas, Offset(x, y + (lineHeight - tp.height) / 2));
     }
-    if (useLayer) canvas.restore();
   }
 
   @override

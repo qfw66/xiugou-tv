@@ -19,6 +19,7 @@ import 'playback_parser_failure.dart';
 String playResolveFailureText(Object? error, {bool allLines = false}) {
   final reason = switch (error) {
     PlaybackParserFailure(:final message) => message,
+    PlaybackProxyUnavailable(:final message) => message,
     SpiderCallException(:final message) => message,
     _ => '',
   }.trim();

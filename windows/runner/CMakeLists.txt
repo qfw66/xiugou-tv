@@ -45,7 +45,7 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 # dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
 target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
-target_link_libraries(${BINARY_NAME} PRIVATE "crypt32.lib" shell32 user32)
+target_link_libraries(${BINARY_NAME} PRIVATE "crypt32.lib" shell32 user32 comctl32)
 
 option(XIUGOU_DESKTOP_INTEGRATION_TESTS "Build local desktop integration checks" OFF)
 if(XIUGOU_DESKTOP_INTEGRATION_TESTS)
