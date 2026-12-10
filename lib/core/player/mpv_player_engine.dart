@@ -6,6 +6,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:path/path.dart' as p;
 import 'decode_diagnostics.dart';
+import 'dash_manifest_input.dart';
 import 'embedded_playback.dart';
 import 'live_stream_tuning.dart';
 import 'local_subtitle_files.dart';
@@ -173,6 +174,7 @@ class MpvPlayerEngine
   String? _openedMediaUri;
   int? _seekEvidenceGeneration;
   final _seekRecovery = SeekRecoveryController();
+  DashManifestInput? _dashInput;
 
   @override
   ValueListenable<SeekRecoveryState> get seekRecovery => _seekRecovery;
@@ -940,14 +942,15 @@ class MpvPlayerEngine
   ///
   /// 两条约束：① 回环地址（本机网盘代理）必须显式直连，否则会被塞进代理；
   /// ② 没有系统代理时**不动**，避免把用环境变量代理的用户清掉。
-  Future<void> _applyPlaybackProxy(String url) async {
+  Future<bool> _applyPlaybackProxy(String url) async {
     final platform = _player.platform;
-    if (platform is! NativePlayer) return;
+    if (platform is! NativePlayer) return false;
     _usingSystemProxy = await _setMpvMediaProxy(platform, url,
         systemProxy: _systemProxy,
         forceDirect: identical(_directProxyRetrySpec, _currentSpec) &&
             _directProxyRetrySpec != null &&
             !HttpClientFactory.hasExplicitOutboundProxy);
+    return _usingSystemProxy;
   }
 
   Future<void> _applySessionStreamProperties(MediaPlaySpec spec, int epoch) async {
@@ -1027,10 +1030,21 @@ class MpvPlayerEngine
       }
       await _applySessionStreamProperties(spec, epoch);
       if (!_isCurrentSession(epoch) || openEpoch != _openEpoch) return;
-      await _applyPlaybackProxy(spec.url);
+      final usingProxy = await _applyPlaybackProxy(spec.url);
       if (!_isCurrentSession(epoch) || openEpoch != _openEpoch) return;
+      final prepared = !usingProxy && !spec.isLive && _player.platform is NativePlayer
+          ? await DashManifestInput.prepare(spec.url, withBrowserHeaderFallbacks(
+              spec.headers, spec.url, enabled: playbackSettings.browserHeaders) ?? const {})
+          : null;
+      if (!_isCurrentSession(epoch) || openEpoch != _openEpoch) {
+        await prepared?.close();
+        return;
+      }
+      final previousInput = _dashInput;
+      _dashInput = prepared;
       final media = _mpvMedia(spec, browserHeaders: playbackSettings.browserHeaders,
-          resumePosition: resumePosition);
+          resumePosition: resumePosition, preparedUrl: prepared?.uri.toString());
+      if (previousInput != null) unawaited(previousInput.close());
       final platform = _player.platform;
       if (media.start == null && platform is NativePlayer) {
         // media_kit only writes non-null start values; mpv retains the previous one.
@@ -1321,6 +1335,10 @@ class MpvPlayerEngine
     cancelNextEpisodePreload();
     final epoch = ++_sessionEpoch;
     _openEpoch++;
+    final dashInput = _dashInput;
+    _dashInput = null;
+    await dashInput?.close();
+    if (!_isCurrentSession(epoch)) return;
     final closing = _retireEmbedded();
     _cancelLiveReconnect();
     _cancelErrorConfirm();
@@ -1983,6 +2001,9 @@ class MpvPlayerEngine
     _disposed = true;
     _sessionEpoch++;
     _openEpoch++;
+    final dashInput = _dashInput;
+    _dashInput = null;
+    await dashInput?.close();
     final closing = _retireEmbedded();
     _embeddedTexture.dispose();
     _videoRevision.dispose();

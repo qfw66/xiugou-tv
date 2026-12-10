@@ -27,6 +27,7 @@ class MpvEpisodePreload {
   bool _ready = false;
   bool _taken = false;
   Future<void>? _closing, _opening;
+  DashManifestInput? _dashInput;
 
   bool get ready => _ready && _closing == null && !_taken &&
       !_player.state.completed && _player.state.buffer > _player.state.position;
@@ -56,11 +57,24 @@ class MpvEpisodePreload {
         await native.setProperty(entry.key, entry.value);
       }
       if (!active()) return;
-      await _setMpvMediaProxy(native, spec.url);
+      final usingProxy = await _setMpvMediaProxy(native, spec.url);
       if (!active()) return;
       await native.setVolume(0, synchronized: false);
       if (!active()) return;
-      final media = _mpvMedia(spec, browserHeaders: _settings.browserHeaders);
+      // Explicit HTTP proxies can forward loopback requests too. Keep native
+      // playback in that case so remote media retains the selected proxy.
+      final prepared = !usingProxy
+          ? await DashManifestInput.prepare(spec.url,
+              withBrowserHeaderFallbacks(spec.headers, spec.url,
+                  enabled: _settings.browserHeaders) ?? const {})
+          : null;
+      if (!active()) {
+        await prepared?.close();
+        return;
+      }
+      _dashInput = prepared;
+      final media = _mpvMedia(spec, browserHeaders: _settings.browserHeaders,
+          preparedUrl: prepared?.uri.toString());
       _uri = media.uri;
       // The private player must not queue foreground controls behind its open.
       final opening = _opening = native.open(media, play: false, synchronized: false);
@@ -113,6 +127,8 @@ class MpvEpisodePreload {
     } catch (_) {
       // A rejected open still owns a native handle.
     }
+    await _dashInput?.close();
+    _dashInput = null;
     await _disposeInactivePlayer(_player);
   }
 }
@@ -133,10 +149,11 @@ Future<void> _disposeInactivePlayer(Player player) async {
 Media _mpvMedia(MediaPlaySpec spec, {
   required bool browserHeaders,
   Duration? resumePosition,
+  String? preparedUrl,
 }) {
   final start = resumePosition ?? spec.startPosition;
   return Media(
-    spec.url,
+    preparedUrl ?? spec.url,
     httpHeaders: withBrowserHeaderFallbacks(
       spec.headers, spec.url, enabled: browserHeaders,
     ),
@@ -175,6 +192,7 @@ extension _MpvEpisodePreloadHandoff on MpvPlayerEngine {
     MediaPlaySpec spec, MpvEpisodePreload warm, int epoch,
   ) async {
     final previous = _player;
+    final previousDashInput = _dashInput;
     await previous.pause();
     if (!_isCurrentSession(epoch)) {
       _retireEpisodePreload(warm);
@@ -192,6 +210,8 @@ extension _MpvEpisodePreloadHandoff on MpvPlayerEngine {
     // native reads that still carry the previous player's open identifier.
     _openEpoch++;
     _player = warm._player;
+    _dashInput = warm._dashInput;
+    warm._dashInput = null;
     _videoController = warm._video;
     _bindNativeStreams();
     unawaited(_observeNativeSeekCompletion());
@@ -203,6 +223,7 @@ extension _MpvEpisodePreloadHandoff on MpvPlayerEngine {
         await subtitle;
       } finally {
         await _disposeInactivePlayer(previous);
+        await previousDashInput?.close();
       }
     }));
     _videoRevision.value++;
