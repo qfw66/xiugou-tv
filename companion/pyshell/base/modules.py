@@ -17,6 +17,8 @@ import urllib.parse
 import urllib.request
 import uuid
 
+from .outbound_proxy import urllib_proxy_handler
+
 
 MAX_SOURCE_BYTES = 1024 * 1024
 MAX_MODULES = 32
@@ -234,7 +236,7 @@ class RuntimeModules:
             def https_open(self, request):
                 return self.do_open(SecureConnection, request, context=self._context)
 
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), HTTPHandler(),
+        opener = urllib.request.build_opener(urllib_proxy_handler(legacy_direct=True), HTTPHandler(),
                                              HTTPSHandler(), _NoRedirect())
         request = urllib.request.Request(source, headers={"Accept-Encoding": "identity"})
         try:

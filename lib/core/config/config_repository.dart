@@ -13,6 +13,7 @@ import '../net/ascii_url.dart';
 import '../net/http_client_factory.dart';
 import '../net/relative_url.dart';
 import '../net/site_icon_url.dart';
+import '../push/push_share_catalog.dart';
 import 'cat_local_package.dart';
 import 'config_credentials.dart';
 import 'config_decoder.dart';
@@ -28,8 +29,12 @@ import 'pg_package_resources.dart';
 import 'windows_config_storage.dart';
 import '../storage/data_directory_manager.dart';
 import '../storage/data_restore_guard.dart';
+import 'aggregate_config_loader.dart';
+import 'models/source_context.dart';
+import '../settings/models/config_import_preferences.dart';
 
 export 'models/config_snapshot.dart' show ConfigSourceKind;
+export 'aggregate_config_loader.dart';
 
 /// 多仓（Depot）条目：一个命名订阅地址
 class DepotEntry {
@@ -223,6 +228,18 @@ class ConfigRepository {
   int _loadGeneration = 0;
   bool _disposed = false;
   Future<void> _snapshotSaveChain = Future<void>.value();
+  ConfigImportPreferences Function()? importPreferences;
+  Future<void> Function(bool enabled)? saveAggregatePreference;
+  void Function(AggregateImportSession session)? onAggregateImport;
+  AggregateImportSession? _aggregateSession;
+  AggregateImportReport? lastAggregateReport;
+  bool get aggregateImportEnabled => importPreferences?.call().aggregate ?? false;
+  bool get currentImportIsAggregate => _currentSnapshot?.aggregate ?? false;
+  Future<void> setAggregateImportEnabled(bool enabled) async {
+    final save = saveAggregatePreference;
+    if (save == null) throw StateError('导入偏好尚未就绪');
+    await save(enabled);
+  }
   Future<void> _windowSaveChain = Future<void>.value();
   List<HistoryRecord> _historyRecords = [];
   int _historyLimit = defaultHistoryLimit;
@@ -278,11 +295,11 @@ class ConfigRepository {
   /// 凭据按请求主机自动注入：主订阅、多仓子仓与同机接口都经过这里，
   /// 上层不必逐层传账号。401/407 转成 [ConfigAuthRequired] 交给界面提示输入。
   Future<Response<String>> _fetchText(String url, Options options,
-      {CancelToken? cancelToken}) async {
+      {CancelToken? cancelToken, ProgressCallback? onReceiveProgress}) async {
     final authorized = _authenticated(url, options);
     final explicitProxy = HttpClientFactory.hasExplicitOutboundProxy;
     try {
-      return await _dio.get<String>(url, options: authorized, cancelToken: cancelToken);
+      return await _dio.get<String>(url, options: authorized, cancelToken: cancelToken, onReceiveProgress: onReceiveProgress);
     } on DioException catch (error) {
       // An explicit route is authoritative; the legacy retry may use another proxy.
       if (explicitProxy || HttpClientFactory.hasExplicitOutboundProxy) {
@@ -295,7 +312,7 @@ class ConfigRepository {
       final viaProxy =
           _proxyDios.putIfAbsent(proxy, () => _proxyDioFactory(proxy));
       try {
-        return await viaProxy.get<String>(url, options: authorized, cancelToken: cancelToken);
+        return await viaProxy.get<String>(url, options: authorized, cancelToken: cancelToken, onReceiveProgress: onReceiveProgress);
       } on DioException {
         throw _authError(url, error);
       }
@@ -347,6 +364,7 @@ class ConfigRepository {
   VodConfig get currentVodConfig => _currentVodConfig;
 
   bool get currentSourceIsDepot =>
+      currentImportIsAggregate ||
       _currentWindowConfig.depotPath.isNotEmpty ||
       (_currentSnapshot != null &&
           _parseDepotEntries(_currentSnapshot!.rawContent) != null);
@@ -577,7 +595,7 @@ class ConfigRepository {
     final lastUrl = _currentWindowConfig.lastConfigUrl;
     if (lastUrl == null || lastUrl.isEmpty) return;
     try {
-      await loadFromUrl(lastUrl);
+      await _loadFromInput(lastUrl, aggregate: _currentSnapshot?.aggregate ?? false);
     } catch (_) {
       // The cached configuration stays active if the refresh fails.
     }
@@ -652,9 +670,11 @@ class ConfigRepository {
     bool sameSite(String other) =>
         other.isEmpty || site.isEmpty || other == site;
     _historyRecords.removeWhere((e) =>
+        (e.configIdentity == null || record.configIdentity == null ||
+            e.configIdentity == record.configIdentity) &&
         sameSite(siteOf(e)) &&
         (e.vodId == record.vodId ||
-            (e.vodName == record.vodName &&
+            (record.configIdentity == null && e.vodName == record.vodName &&
                 e.episodeName == record.episodeName)));
     _historyRecords.insert(0, record);
     if (_historyRecords.length > _historyLimit) {
@@ -737,10 +757,11 @@ class ConfigRepository {
     final index = _historyRecords.indexWhere((e) => e.id == id);
     if (index < 0) return;
     final current = _historyRecords[index];
+    final file = pushFile(episodeUrl);
     final next = current.copyWith(
       sourceName: sourceName,
-      playUrl: playUrl,
-      episodeUrl: episodeUrl,
+      playUrl: file == null ? playUrl : '',
+      episodeUrl: file?.id ?? episodeUrl,
       siteKey: siteKey ?? current.siteKey,
       siteName: siteName ?? current.siteName,
     );
@@ -897,10 +918,17 @@ class ConfigRepository {
   Future<VodConfig> _loadFromInput(String input,
       {DepotSelector? selectDepot,
       bool handoffLivePlaylist = false,
+      bool? aggregate,
       _DepotBrowse? browse,
       bool Function()? tryBeginCommit}) async {
     final generation = _beginLoad();
     final value = input.trim();
+    final exported = _exportedSnapshot(value);
+    if (exported != null) return _commitSnapshot(exported, generation, tryBeginCommit: tryBeginCommit);
+    if (aggregate ?? aggregateImportEnabled) {
+      return _loadAggregate(value, generation, cancelToken: browse?.cancelToken,
+          tryBeginCommit: tryBeginCommit);
+    }
     final resolved = await _readInput(
       value,
       selectDepot: selectDepot,
@@ -908,6 +936,8 @@ class ConfigRepository {
       savedPath: _savedDepotPath(ConfigSourceKind.url, value),
       liveHandoffGeneration: handoffLivePlaylist ? generation : null,
     );
+    final remoteSnapshot = _exportedSnapshot(resolved.rawContent);
+    if (remoteSnapshot != null) return _commitSnapshot(remoteSnapshot, generation, tryBeginCommit: tryBeginCommit);
     final remembered = _isHttpUrl(value);
     return _commitSnapshot(
         ConfigSnapshot(
@@ -999,6 +1029,10 @@ class ConfigRepository {
     if (LocalPythonConfigImporter.isScriptPath(filePath)) {
       throw const FormatException('不能将配置导出到 Python 脚本，请选择 .json 文件');
     }
+    if (_currentSnapshot?.aggregate == true) {
+      await File(filePath).writeAsString(jsonEncode(_currentSnapshot!.toJson()), flush: true);
+      return;
+    }
     final raw =
         _currentSnapshot?.rawContent ?? await _storage.readCachedVodConfigRaw();
     final content = raw ??
@@ -1036,6 +1070,7 @@ class ConfigRepository {
           );
         }
         raw = await _readLocalConfig(file);
+        isCatSource = _isLocalCatEntry(file);
       }
     } on ConfigAuthRequired catch (error) {
       return ConfigProbeResult(
@@ -1135,6 +1170,10 @@ class ConfigRepository {
   Future<VodConfig> loadFileOrHandoff(String filePath, {DepotSelector? selectDepot}) =>
       _loadFromFile(filePath, selectDepot: selectDepot, handoffLivePlaylist: true);
 
+  bool _isLocalCatEntry(File file) =>
+      p.basename(file.path) == 'index.js.md5' &&
+      _packageRootOf(file.absolute.path) == file.absolute.parent.path;
+
   Future<VodConfig> _loadFromFile(String filePath,
       {DepotSelector? selectDepot,
       bool handoffLivePlaylist = false,
@@ -1146,7 +1185,21 @@ class ConfigRepository {
         !await file.exists()) {
       throw FileSystemException('指定的配置文件不存在', filePath);
     }
-    final raw = await _readLocalConfig(file);
+    var raw = await _readLocalConfig(file);
+    if (_isLocalCatEntry(file)) {
+      final digest = _catDigest(raw);
+      if (digest == null) throw const FormatException('本地猫源 MD5 校验文件无效');
+      raw = await _catSourceLoader(file.uri.toString(), digest);
+      if (_parseConfig(raw).sites.isEmpty) {
+        throw const FormatException('本地猫源未返回可用的视频站点');
+      }
+    }
+    final exported = _exportedSnapshot(raw);
+    if (exported != null) return _commitSnapshot(exported, generation, tryBeginCommit: tryBeginCommit);
+    if (aggregateImportEnabled) {
+      return _loadAggregate(file.path, generation, fileContent: raw,
+          cancelToken: browse?.cancelToken, tryBeginCommit: tryBeginCommit);
+    }
     final localPackageRoot = _packageRootOf(file.path);
     if (handoffLivePlaylist && detectLivePlaylist(raw, baseUri: file.uri) != null) {
       _handoffLive(generation, LivePlaylistHandoff.file(file.path));
@@ -1422,6 +1475,7 @@ class ConfigRepository {
   }
 
   int _beginLoad() {
+    _aggregateSession?.cancel();
     if (_disposed) throw StateError('配置仓库已关闭');
     return ++_loadGeneration;
   }
@@ -1437,8 +1491,16 @@ class ConfigRepository {
         throw const ConfigLoadSuperseded();
       }
       if (tryBeginCommit?.call() == false) throw const DepotSelectionCancelled();
+      final previous = _currentSnapshot;
       await _storage.saveCurrentConfig(snapshot);
-      if (_disposed) throw const ConfigLoadSuperseded();
+      if (_disposed || generation != _loadGeneration) {
+        if (previous != null) {
+          await _storage.saveCurrentConfig(previous);
+        } else {
+          await _storage.deleteCurrentConfig();
+        }
+        throw const ConfigLoadSuperseded();
+      }
       _applySnapshot(snapshot, parsed);
       if (snapshot.sourceKind != null) {
         _emitLoaded(snapshot.sourceKind!, snapshot.sourceLocation!, parsed);
@@ -1463,6 +1525,7 @@ class ConfigRepository {
   }
 
   Future<VodConfig> _parseSnapshot(ConfigSnapshot snapshot) async {
+    if (snapshot.aggregate) return _parseAggregateSnapshot(snapshot);
     final config = _parseConfig(snapshot.rawContent);
     final baseUrl = _snapshotBaseUrl(snapshot);
     final baseUri = _configBaseUri(baseUrl);
@@ -1853,17 +1916,191 @@ class ConfigRepository {
                       _usesScriptPath(site) ? _scriptResourceSuffixes : const {},
                     ) ?? site.api,
                 ext: localExt[site] ?? _absolutizeSiteExt(site, base),
+                playUrl: _parserAddress(base, site.playUrl),
                 jar: _resolveDeclaredResource(base, site.jar, const {'.jar'}),
                 icon: resolveSiteIconUrl(site.icon, baseUrl: base.toString()),
                 logo: resolveSiteIconUrl(site.logo, baseUrl: base.toString()),
               ))
           .toList(),
-      parses: config.parses,
+      parses: [for (final parser in config.parses) Parse(name: parser.name,
+        type: parser.type, url: _parserAddress(base, parser.url)!,
+        ext: parser.ext, header: parser.header)],
       lives: config.lives,
       rules: config.rules,
       flags: config.flags,
       ads: config.ads,
     );
+  }
+
+  static String? _parserAddress(Uri base, String? value) {
+    if (value == null || value.isEmpty) return value;
+    if (value.startsWith('json:')) {
+      return 'json:${_parserAddress(base, value.substring(5))}';
+    }
+    final uri = Uri.tryParse(value);
+    if (uri == null || uri.hasScheme) return value;
+    return base.resolve(value).toString();
+  }
+
+  ConfigSnapshot? _exportedSnapshot(String raw) {
+    if (!raw.trimLeft().startsWith('{')) return null;
+    final decoded = ConfigDecoder.decode(raw);
+    if (decoded is Map && decoded['version'] == 2 && decoded['importMode'] == 'aggregate') {
+      return ConfigSnapshot.fromJson(Map<String, dynamic>.from(decoded));
+    }
+    return null;
+  }
+
+  Future<VodConfig> _loadAggregate(String input, int generation, {
+    String? fileContent, CancelToken? cancelToken, bool Function()? tryBeginCommit,
+  }) async {
+    var transferredBytes = fileContent == null ? 0 : utf8.encode(fileContent).length;
+    var transferLimitExceeded = false;
+    final session = AggregateImportSession(cancelToken ?? CancelToken());
+    _aggregateSession = session;
+    onAggregateImport?.call(session);
+    final isFile = fileContent != null;
+    final remote = !isFile && _isHttpUrl(input);
+    final root = isFile ? _packageRootOf(input) : null;
+    String canonical(String url) => _isHttpUrl(url)
+        ? Uri.parse(_normalizeConfigUrl(url)).removeFragment().normalizePath().toString() : url;
+    final location = isFile ? File(input).uri.toString() : remote
+        ? canonical(input) : 'paste:${SourceContext.documentIdentity(input)}';
+    final old = _currentSnapshot;
+    try {
+      final loader = AggregateConfigLoader(
+        cancelToken: session.cancelToken, onProgress: session.update,
+        normalize: canonical,
+        parse: (raw) {
+          final cms = _parseCmsInterfaceSites(raw);
+          return cms == null ? _parseConfig(raw) : VodConfig(sites: cms);
+        },
+        fetch: (url, packageRoot) async {
+          final local = _localDepotFile(Uri.tryParse(url), packageRoot);
+          if (local != null) {
+            if (await local.length() + transferredBytes > 32 * 1024 * 1024) {
+              transferLimitExceeded = true;
+              session.cancelToken.cancel('正文超过 32 MiB');
+              throw const AggregateImportLimit('多仓导入正文超过 32 MiB，未应用');
+            }
+            final raw = await _readLocalDepotFile(local, packageRoot!);
+            transferredBytes += utf8.encode(raw).length;
+            return AggregateDocument(raw, baseUrl: local.uri.toString(), localPackageRoot: packageRoot);
+          }
+          if (!_isHttpUrl(url)) throw const FormatException('子仓地址无效或超出本地包边界');
+          var received = 0;
+          final response = await _fetchText(url, Options(responseType: ResponseType.plain,
+            followRedirects: true, maxRedirects: 5), cancelToken: session.cancelToken,
+            onReceiveProgress: (count, _) {
+              transferredBytes += count >= received ? count - received : count;
+              received = count;
+              if (transferredBytes > 32 * 1024 * 1024) {
+                transferLimitExceeded = true;
+                session.cancelToken.cancel('正文超过 32 MiB');
+              }
+            });
+          final base = _responseUri(response);
+          var raw = response.data ?? '';
+          final cat = _catSourceEntry(url, base);
+          if (cat != null) {
+            final digest = _catDigest(raw);
+            if (digest == null) throw const FormatException('站源校验文件无效');
+            raw = await _catSourceLoader(cat, digest);
+          }
+          final exported = _exportedSnapshot(raw);
+          if (exported != null) throw const FormatException('聚合快照请作为本地文件或粘贴导入');
+          return AggregateDocument(raw, baseUrl: base.toString());
+        },
+      );
+      final result = await loader.load(location, document: remote ? null : AggregateDocument(
+        fileContent ?? input, baseUrl: isFile ? File(input).uri.toString() : null,
+        localPackageRoot: root));
+      if (result.leaves.isEmpty) {
+        lastAggregateReport = result;
+        throw FormatException('全部分支未返回点播站点；当前配置未改变。'
+          '${result.issues.map((e) => '${e.label}：${e.reason}').join('；')}'
+          '${result.emptyBranches.isEmpty ? '' : '无点播站点：${result.emptyBranches.join('、')}'}');
+      }
+      final identities = result.leaves.map((e) => e.identity).toSet();
+      final retained = old?.aggregate == true && old!.sourceLocation == input
+          ? old.leaves.where((e) => !identities.contains(e.identity)).toList()
+          : <ConfigLeaf>[];
+      final report = AggregateImportReport(leaves: result.leaves, issues: result.issues,
+        emptyBranches: result.emptyBranches, retainedBranches: retained.map((e) => e.label).toList(),
+        documents: result.documents, bytes: result.bytes, sites: result.sites);
+      lastAggregateReport = report;
+      if (report.needsReview) {
+        if (onAggregateImport == null || !await session.review(report)) throw const DepotSelectionCancelled();
+      } else {
+        session.report = report;
+      }
+      if (session.cancelToken.isCancelled) throw const DepotSelectionCancelled();
+      return await _commitSnapshot(ConfigSnapshot(rawContent: isFile || remote ? '{}'
+          : jsonEncode({'aggregateRoot': SourceContext.documentIdentity(input)}),
+        sourceKind: isFile ? ConfigSourceKind.file : remote ? ConfigSourceKind.url : null,
+        sourceLocation: isFile || remote ? input : null, aggregate: true,
+        leaves: [...result.leaves, ...retained]), generation,
+        tryBeginCommit: () {
+          if (session.cancelToken.isCancelled || tryBeginCommit?.call() == false) return false;
+          session.committing = true;
+          session.update(session.documents, session.bytes, session.sites);
+          return true;
+        });
+    } on DioException {
+      if (transferLimitExceeded) throw const AggregateImportLimit('多仓导入正文超过 32 MiB，未应用');
+      if (session.cancelToken.isCancelled) throw const DepotSelectionCancelled();
+      rethrow;
+    } finally {
+      if (!session.committing) session.cancel();
+      session.finish();
+      if (identical(_aggregateSession, session)) _aggregateSession = null;
+    }
+  }
+
+  Future<VodConfig> _parseAggregateSnapshot(ConfigSnapshot snapshot) async {
+    final sites = <Site>[];
+    var bytes = 0;
+    final identities = <String>{};
+    if (snapshot.leaves.length > 256) throw const FormatException('聚合快照超过文档上限');
+    for (final leaf in snapshot.leaves) {
+      bytes += utf8.encode(leaf.rawContent).length;
+      if (bytes > 32 * 1024 * 1024 || !identities.add(leaf.identity)) throw const FormatException('聚合快照超限或文档重复');
+      final cms = _parseCmsInterfaceSites(leaf.rawContent);
+      var config = cms == null ? _parseConfig(leaf.rawContent) : VodConfig(sites: cms);
+      final base = _configBaseUri(leaf.baseUrl);
+      final packageRoot = leaf.localPackageRoot;
+      if (packageRoot != null && (base == null || !base.isScheme('file') ||
+          _packageRootOf(File.fromUri(base).path) != p.normalize(packageRoot) ||
+          _localDepotFile(base, packageRoot) == null)) {
+        throw const FormatException('聚合配置文档超出本地包边界');
+      }
+      final localExt = base?.isScheme('file') == true
+          ? await PgPackageResources.localExtensions(File.fromUri(base!), config.sites)
+          : const <Site, String>{};
+      config = _absolutizeConfig(config, leaf.baseUrl, localExt: localExt);
+      final decoded = ConfigDecoder.decode(leaf.rawContent);
+      final header = decoded is Map ? decoded['header'] : null;
+      final context = SourceContext(identity: leaf.identity, label: leaf.label,
+        baseUrl: leaf.baseUrl, localPackageRoot: leaf.localPackageRoot,
+        spider: config.spider, parses: config.parses, flags: config.flags,
+        rules: config.rules, ads: config.ads,
+        headers: header is Map ? header.map((k, v) => MapEntry(k.toString(), v.toString())) : const {});
+      for (final site in config.sites) {
+        sites.add(site.copyWith(key: context.siteIdentity(site.key),
+          sourceKey: site.originalKey, sourceContext: context,
+          name: '${site.name} · ${leaf.label} [${leaf.identity.substring(0, 6)}]',
+          header: {...context.headers, ...?site.header}));
+      }
+      if (sites.length > 10000) throw const FormatException('聚合快照超过站点上限');
+    }
+    // Independent live repositories and the application's appearance are not imported.
+    return VodConfig(sites: sites);
+  }
+
+  Future<VodConfig> restoreBeforeAggregate() async {
+    final previous = await _storage.readBeforeAggregate();
+    if (previous == null) throw StateError('没有可恢复的旧快照');
+    return _commitSnapshot(previous, _beginLoad());
   }
 
   static const _scriptResourceSuffixes = {'.js', '.mjs', '.py'};
@@ -2085,6 +2322,7 @@ class ConfigRepository {
 
   /// 释放资源
   Future<void> dispose() async {
+    _aggregateSession?.cancel();
     _disposed = true;
     _loadGeneration++;
     for (final client in _proxyDios.values) {

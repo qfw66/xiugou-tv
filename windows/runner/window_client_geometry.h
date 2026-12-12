@@ -3,44 +3,43 @@
 
 #include <windows.h>
 
-// Normalize only window_manager's hidden-caption rectangle. Native captions,
-// frameless windows and other plugin policies keep their own client geometry.
-inline bool NormalizeHiddenCaptionClientRect(
-    const RECT& window, const RECT& system_client, bool maximized,
-    bool outline_hidden, RECT* client) {
-  if (client == nullptr || client->left != window.left + 8 ||
-      client->right != window.right - 8 ||
-      client->bottom != window.bottom - 8 ||
-      (maximized ? client->top != window.top + 8
-                 : (client->top != window.top &&
-                    client->top != window.top + 1))) {
+// Compute the client area for the runner's hidden-caption window using the
+// current system frame metrics. The proposed client rectangle is deliberately
+// not used as a signature: window_manager's fixed margins are not DPI-aware.
+inline bool CalculateHiddenCaptionClientRect(
+    const RECT& window, const RECT& work_area, bool maximized,
+    bool extend_client, int border_x, int border_y, RECT* client) {
+  if (client == nullptr || window.left >= window.right ||
+      window.top >= window.bottom || border_x < 0 || border_y < 0) {
     return false;
   }
 
-  // DefWindowProc supplies physical-pixel borders for the current DPI/style.
-  // Its caption height is intentionally excluded from our custom title bar.
-  const LONG bottom_border = window.bottom - system_client.bottom;
-  if (system_client.left < window.left ||
-      system_client.right > window.right || bottom_border < 0 ||
-      system_client.left >= system_client.right ||
-      system_client.bottom <= window.top) {
+  RECT adjusted{};
+  if (maximized) {
+    if (work_area.left >= work_area.right || work_area.top >= work_area.bottom) {
+      return false;
+    }
+    adjusted = work_area;
+  } else if (extend_client) {
+    adjusted = window;
+  } else {
+    const LONG width = window.right - window.left;
+    const LONG height = window.bottom - window.top;
+    if (2LL * border_x >= width || 2LL * border_y >= height) return false;
+    adjusted = RECT{window.left + border_x, window.top + border_y,
+                    window.right - border_x, window.bottom - border_y};
+  }
+
+  if (adjusted.left >= adjusted.right || adjusted.top >= adjusted.bottom) {
     return false;
   }
-  RECT adjusted = *client;
-  if (maximized) {
-    adjusted.left = system_client.left;
-    adjusted.right = system_client.right;
-    adjusted.bottom = system_client.bottom;
-    adjusted.top = window.top + bottom_border;
-  } else if (outline_hidden) {
-    // Hidden DWM outlines still leave an accent-filled nonclient band unless
-    // the restored client covers the whole frame. Resize hits are handled by
-    // the host without reserving visible pixels outside the Flutter view.
-    adjusted = window;
-  }
-  if (adjusted.top >= adjusted.bottom) return false;
   *client = adjusted;
   return true;
+}
+
+inline bool IsHiddenCaptionPluginResult(bool has_result, LRESULT result,
+                                        LONG_PTR style) {
+  return has_result && result == 0 && (style & WS_CAPTION) != 0;
 }
 
 inline LRESULT HiddenCaptionResizeHit(const RECT& window, const POINT& point,

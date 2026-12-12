@@ -45,6 +45,7 @@ DanmakuTrack mergeDuplicateDanmaku(DanmakuTrack track) {
           ? g.first
           : DanmakuItem(
               time: g.first.time,
+              mergeOrigin: g.first,
               text: '${g.base}\u200Ax\u200A${g.count}',
               mode: g.first.mode,
               color: g.first.color,

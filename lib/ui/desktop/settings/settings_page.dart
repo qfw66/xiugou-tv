@@ -1,4 +1,4 @@
-import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'dart:async';
 import 'dart:io';
 import 'package:file_selector/file_selector.dart';
@@ -66,19 +66,22 @@ import 'site_self_check_dialog.dart';
 import 'source_category_controls.dart';
 import 'source_history_table.dart';
 import 'tmdb_settings_card.dart';
+import '../../../core/api/mdblist_api_key.dart';
+import 'mdblist_settings_card.dart';
 import '../keyboard/player_shortcuts.dart';
+import '../player/danmaku_blocklist_dialog.dart';
 import '../player/danmaku_font_picker.dart';
 import '../../../core/settings/models/desktop_controls_preferences.dart';
 import '../window/desktop_controls_controller.dart';
 import '../window/desktop_integration.dart';
 import '../components/curtain_button.dart';
-import '../components/curtain_gallery.dart';
 import '../components/curtain_panels.dart';
 import '../components/curtain_selection.dart';
 import 'settings_controls.dart';
 import 'settings_dialog.dart';
 import 'settings_group.dart';
 import 'settings_search.dart';
+import 'custom_theme_settings_card.dart';
 
 export 'settings_search.dart' show SettingsSection;
 
@@ -103,14 +106,6 @@ typedef _SettingsSearchMatch = ({
   SettingsSearchEntry? entry,
 });
 
-/// Routes a host's existing window Back through the settings subview first.
-final class SettingsPageBackController {
-  _SettingsPageState? _page;
-
-  /// Returns true when Back returned from About to the settings document.
-  bool maybeBack() => _page?._returnFromAbout() ?? false;
-}
-
 /// 独立全屏设置中心：连续滚动的设置正文和独立的关于页。
 class SettingsPage extends StatefulWidget {
   final ConfigRepository configRepository;
@@ -118,7 +113,6 @@ class SettingsPage extends StatefulWidget {
   final DesktopControlsController desktopControls;
   final VoidCallback onClose;
   final bool hasWindowBack;
-  final SettingsPageBackController? backController;
 
   /// 打开「添加 / 导入配置源」弹窗
   final Future<void> Function(BuildContext context) onAddConfig;
@@ -175,6 +169,10 @@ class SettingsPage extends StatefulWidget {
   /// 关于页「重置所有设置」（宿主注入：重置偏好后重启应用）；缺省不显示该行。
   final Future<void> Function()? onResetAll;
   final Future<void> Function()? onRestart;
+  final MdblistApiKeyAccount? mdblistApiKeyAccount;
+  final Future<bool> Function()? checkMdblistAuthorization;
+  final Future<void> Function()? onMdblistAuthorize;
+  final Future<void> Function()? onMdblistDisconnect;
 
   /// §43 是否显示「弹幕」分组：缺省跟随本次构建是否配置了弹幕服务（可选功能，未配置就隐藏）
   final bool? danmakuAvailable;
@@ -193,7 +191,6 @@ class SettingsPage extends StatefulWidget {
     required this.desktopControls,
     required this.onClose,
     this.hasWindowBack = false,
-    this.backController,
     required this.onAddConfig,
     this.selectDepot,
     this.pickExportPath,
@@ -213,6 +210,10 @@ class SettingsPage extends StatefulWidget {
     this.updateSection,
     this.onResetAll,
     this.onRestart,
+    this.mdblistApiKeyAccount,
+    this.checkMdblistAuthorization,
+    this.onMdblistAuthorize,
+    this.onMdblistDisconnect,
     this.danmakuAvailable,
     this.companionSpiderApi,
     this.liveRepository,
@@ -264,17 +265,12 @@ class _SettingsPageState extends State<SettingsPage> {
   void initState() {
     super.initState();
     _showAbout = widget.initialSection == SettingsSection.about;
-    widget.backController?._page = this;
     if (_showAbout) _focusAbout();
   }
 
   @override
   void didUpdateWidget(covariant SettingsPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.backController != widget.backController) {
-      _detachBackController(oldWidget.backController);
-      widget.backController?._page = this;
-    }
     final showAbout = widget.initialSection == SettingsSection.about;
     if (oldWidget.initialSection != widget.initialSection ||
         (showAbout && oldWidget.aboutRequestId != widget.aboutRequestId)) {
@@ -282,10 +278,6 @@ class _SettingsPageState extends State<SettingsPage> {
       _showAbout = showAbout;
       if (_showAbout) _focusAbout();
     }
-  }
-
-  void _detachBackController(SettingsPageBackController? controller) {
-    if (controller?._page == this) controller?._page = null;
   }
 
   void _focusAbout() {
@@ -361,13 +353,8 @@ class _SettingsPageState extends State<SettingsPage> {
     return true;
   }
 
-  void _back() {
-    if (!_returnFromAbout()) widget.onClose();
-  }
-
   @override
   void dispose() {
-    _detachBackController(widget.backController);
     _aboutHeading.dispose();
     _aboutEntry.dispose();
     _searchController.dispose();
@@ -386,8 +373,8 @@ class _SettingsPageState extends State<SettingsPage> {
             _searchController.text.isNotEmpty) {
           _searchController.clear();
           _searchFocus.requestFocus();
-        } else {
-          _back();
+        } else if (!_returnFromAbout()) {
+          widget.onClose();
         }
       },
     },
@@ -469,11 +456,6 @@ class _SettingsPageState extends State<SettingsPage> {
                                   onResetAll: widget.onResetAll,
                                   headingFocusNode: _aboutHeading,
                                   visible: _showAbout,
-                                  onBack:
-                                      widget.hasWindowBack &&
-                                          widget.backController == null
-                                      ? _back
-                                      : null,
                                 ),
                               ),
                             ),
@@ -531,6 +513,7 @@ class _SettingsPageState extends State<SettingsPage> {
         SettingsSection.liveSources => switch (widget.liveRepository) {
           final liveRepository? => LiveSourcesPanel(
             key: const ValueKey('settings-live-sources'),
+            activeSection: _active,
             liveRepository: liveRepository,
           ),
           null => const SizedBox.shrink(),
@@ -556,6 +539,11 @@ class _SettingsPageState extends State<SettingsPage> {
               WallpaperStore(probeSize: probeWallpaperImageSize),
           pickWallpaperPath: widget.pickWallpaperPath,
           onRestart: widget.onRestart,
+          mdblistApiKeyAccount: widget.mdblistApiKeyAccount,
+          activeSection: _active,
+          checkMdblistAuthorization: widget.checkMdblistAuthorization,
+          onMdblistAuthorize: widget.onMdblistAuthorize,
+          onMdblistDisconnect: widget.onMdblistDisconnect,
         ),
         SettingsSection.player => PlayerSettingsPanel(
           key: const ValueKey('settings-player'),
@@ -747,7 +735,7 @@ class _SettingsPageState extends State<SettingsPage> {
     final back = FocusOutline(
       color: context.palette.focus,
       child: TextButton.icon(
-        onPressed: _back,
+        onPressed: widget.onClose,
         icon: const Icon(Icons.arrow_back_rounded, size: 18),
         label: const Text('返回'),
       ),

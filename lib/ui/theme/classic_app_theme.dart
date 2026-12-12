@@ -1,15 +1,23 @@
 import 'package:flutter/material.dart';
 
 import '../../core/settings/models/appearance_preferences.dart';
+import '../../core/settings/models/custom_theme_style.dart';
 import 'app_appearance.dart';
 import 'app_palette.dart';
+import 'app_tokens.dart';
 
 /// 适配 v1.2.0 d57c239 的 AppTheme；保留旧 Material 尺寸与 Segoe UI 字体。
-ThemeData buildClassicAppTheme({required Brightness brightness}) {
-  final palette = AppPalette.forProfile(AppearanceProfile.classic, brightness);
+ThemeData buildClassicAppTheme({
+  required Brightness brightness,
+  AppPalette? paletteOverride,
+  CustomThemeStyle? style,
+}) {
+  final palette = style != null
+      ? AppPalette.fromStyle(style, AppearanceProfile.classic, brightness)
+      : paletteOverride ?? AppPalette.forProfile(AppearanceProfile.classic, brightness);
   const typography = TextStyle(
-    fontFamily: 'Segoe UI',
-    fontFamilyFallback: ['Microsoft YaHei', 'PingFang SC', 'sans-serif'],
+    fontFamily: AppType.family,
+    fontFamilyFallback: AppType.fallback,
   );
   final scheme = ColorScheme(
     brightness: brightness,
@@ -18,7 +26,7 @@ ThemeData buildClassicAppTheme({required Brightness brightness}) {
     secondary: palette.accent,
     onSecondary: palette.onAccent,
     error: palette.danger,
-    onError: Colors.white,
+    onError: palette.hasOverrides ? palette.onDanger : Colors.white,
     surface: palette.card,
     onSurface: palette.textMain,
   );
@@ -56,13 +64,17 @@ ThemeData buildClassicAppTheme({required Brightness brightness}) {
     ),
     textSelectionTheme: TextSelectionThemeData(
       cursorColor: palette.selectionInk,
-      selectionColor: brightness == Brightness.dark
+      selectionColor: palette.hasOverrides ? palette.selectionFill : brightness == Brightness.dark
           ? const Color(0xFF1A2B43)
           : const Color(0xFFE7EFFF),
       selectionHandleColor: palette.selectionInk,
     ),
-    fontFamily: 'Segoe UI',
-    fontFamilyFallback: const ['Microsoft YaHei', 'PingFang SC', 'sans-serif'],
+    fontFamily: AppType.family,
+    fontFamilyFallback: AppType.fallback,
+    textTheme: palette.hasOverrides
+        ? ThemeData(brightness: brightness).textTheme.apply(
+            bodyColor: palette.t1, displayColor: palette.textTitle)
+        : null,
     textButtonTheme: TextButtonThemeData(
       style: TextButton.styleFrom(foregroundColor: palette.accentInk),
     ),

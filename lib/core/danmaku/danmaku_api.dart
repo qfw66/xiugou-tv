@@ -5,6 +5,7 @@ import 'dart:io';
 import '../config/app_env.dart';
 import '../net/http_client_factory.dart';
 import 'danmaku_models.dart';
+import '../net/windows_manual_proxy.dart';
 import 'danmaku_protocol.dart';
 import 'danmaku_source.dart';
 
@@ -144,8 +145,7 @@ class DanmakuCancelToken {
 ///   网盘文件名式集名如「[1.76 GB]01-4K.高码率.mkv」也能识别，实测见 docs/DANMAKU_PLAN.md §2）；
 /// - 取数：候选 `url` 换成 `format=json`。
 ///
-/// 网络：跟随 Windows 系统代理（`HttpClient.findProxyFromEnvironment` 不读注册表，
-/// 这里显式读取，见 [systemProxy]），直连失败的网络环境下仍可用。
+/// 网络沿用 Windows 系统代理快照；注册表读取由应用在后台 isolate 刷新，避免请求回调阻塞 UI。
 class DanmakuApi {
   DanmakuApi({
     String? base,
@@ -449,35 +449,9 @@ class DanmakuApi {
     _client?.close(force: true);
   }
 
-  /// Windows 系统代理（「设置 → 网络 → 代理」/ Clash 等写入的注册表项）。
-  ///
-  /// 只取 `ProxyEnable=1` 时的 `ProxyServer`；`http=a:1;https=b:2` 形式取 https 项。
-  /// 读失败一律当作无代理（直连）。结果缓存 60 s，避免每个请求都起进程。
-  static String? systemProxy() {
-    final now = DateTime.now();
-    if (_proxyCachedAt != null && now.difference(_proxyCachedAt!) < const Duration(seconds: 60)) {
-      return _proxyCache;
-    }
-    _proxyCachedAt = now;
-    _proxyCache = Platform.isWindows ? _readWindowsProxy() : null;
-    return _proxyCache;
-  }
-
-  static String? _proxyCache;
-  static DateTime? _proxyCachedAt;
-
-  static String? _readWindowsProxy() {
-    try {
-      const key = r'HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings';
-      final enable = Process.runSync('reg', ['query', key, '/v', 'ProxyEnable']);
-      if (!RegExp(r'ProxyEnable\s+REG_DWORD\s+0x0*1\b').hasMatch('${enable.stdout}')) return null;
-      final server = Process.runSync('reg', ['query', key, '/v', 'ProxyServer']);
-      final m = RegExp(r'ProxyServer\s+REG_SZ\s+(\S+)').firstMatch('${server.stdout}');
-      return m == null ? null : parseProxyServer(m.group(1)!);
-    } catch (_) {
-      return null;
-    }
-  }
+  /// Uses the asynchronously refreshed Windows proxy snapshot; request callbacks never spawn processes.
+  static String? systemProxy() =>
+      parseProxyServer(WindowsManualProxy.cachedServer() ?? '');
 
   /// `127.0.0.1:7890` / `http=127.0.0.1:7890;https=127.0.0.1:7891` / `http://h:p` → `host:port`。
   static String? parseProxyServer(String raw) {

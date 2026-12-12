@@ -17,8 +17,6 @@
     跳过发布产物冒烟门禁（scripts/verify_release.ps1）。仅限本地调试打包；发布不得使用。
 .PARAMETER AllowMachineInstallCoexistence
     允许门禁以 /CURRENTUSER 在临时目录测试；现有 HKLM 安装必须保持指纹不变，已有 HKCU 安装仍拒绝。
-.PARAMETER IncludeMdk
-    包含 MDK 运行库：要求显式配置 MDK SDK，校验完整运行库与通知。
 .PARAMETER BuildConfigFile
     客户端编译配置路径。测试包和正式包同样要求 TMDB、弹幕和共享片段均已配置。
 #>
@@ -30,7 +28,6 @@ param (
     [switch]$SkipInstaller = $false,
     [switch]$SkipSmoke = $false,
     [switch]$AllowMachineInstallCoexistence = $false,
-    [Alias('LocalMdkPreview')][switch]$IncludeMdk = $false,
     [string]$BuildConfigFile
 )
 
@@ -39,11 +36,6 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ProjectRoot = (Resolve-Path "$ScriptDir/..").Path
 $BuildOutputDir = "$ProjectRoot/build/windows/x64/runner/Release"
 $DistDir = "$ProjectRoot/dist"
-if ($IncludeMdk) {
-    if (!$env:XIUGOU_MDK_SDK_DIR -or !(Test-Path -LiteralPath (Join-Path $env:XIUGOU_MDK_SDK_DIR 'include/mdk/c/Player.h') -PathType Leaf)) {
-        throw 'MDK 构建需要 XIUGOU_MDK_SDK_DIR 指向已验证的 MDK SDK。'
-    }
-}
 . (Join-Path $ScriptDir 'package_tree.ps1')
 . (Join-Path $ScriptDir 'client_build_config.ps1')
 if (!$BuildConfigFile) { $BuildConfigFile = Join-Path $ProjectRoot 'config/app.env' }
@@ -179,15 +171,6 @@ if (-not (Test-Path -LiteralPath "$BuildOutputDir/xiugou_tv.exe" -PathType Leaf)
 }
 Assert-PackageClientConfig $clientConfig (Join-Path $BuildOutputDir 'data/app.so')
 
-# A cached CMake SDK can enable MDK even without -IncludeMdk. Keep that requirement if the DLLs are lost after install.
-if (-not $IncludeMdk) {
-    $CMakeReleaseRoot = [IO.Path]::GetFullPath($BuildOutputDir).Replace('\', '/')
-    $CMakeInstalled = Get-Content -Encoding UTF8 -LiteralPath (Join-Path $ProjectRoot 'build/windows/x64/install_manifest.txt')
-    if ($CMakeInstalled -notcontains "$CMakeReleaseRoot/flutter_windows.dll") {
-        throw 'CMake install manifest does not describe this Windows x64 Release; cannot determine the required MDK runtime.'
-    }
-    $IncludeMdk = $CMakeInstalled -contains "$CMakeReleaseRoot/mdk/mdk.dll"
-}
 
 # 3.2 Icon font subset gate
 Write-Host "[3.2/5] Verifying Release MaterialIcons..." -ForegroundColor Yellow
@@ -386,10 +369,10 @@ $FfmpegLicense = Join-Path $ProjectRoot 'licenses/FFmpeg-COPYING.LGPLv2.1'
 if (Test-Path -LiteralPath $FfmpegLicense) { Copy-Item -LiteralPath $FfmpegLicense -Destination $ReleaseLicenses -Force }
 $PackageStage = Join-Path $ProjectRoot ("build/packaging/" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $PackageStage -Force | Out-Null
-$ApplicationStage = New-StagedApplicationTree -SourceDir $BuildOutputDir -StageDir (Join-Path $PackageStage 'application') -IncludeMdk:$IncludeMdk
+$ApplicationStage = New-StagedApplicationTree -SourceDir $BuildOutputDir -StageDir (Join-Path $PackageStage 'application')
 $StagedAppDir = $ApplicationStage.Root
 $InnoFileList = Join-Path $PackageStage 'application-files.iss'
-Write-PackageInnoFileList -StageDir $StagedAppDir -DestinationPath $InnoFileList -IncludeMdk:$IncludeMdk
+Write-PackageInnoFileList -StageDir $StagedAppDir -DestinationPath $InnoFileList
 Write-Host "  [+] Clean application stage: $StagedAppDir ($($ApplicationStage.Files.Count) files; $($ApplicationStage.Excluded.Count) state/cache/log paths excluded)." -ForegroundColor Green
 $Artifacts = @()
 if (-not $SkipZip) {
@@ -486,7 +469,6 @@ if ($Artifacts.Count -gt 0) {
             "-Version", $Version, "-ArtifactDir", $PackageStage, "-StagedAppDir", $StagedAppDir, "-BuildConfigFile", $BuildConfigFile)
         if ($SkipZip) { $GateArgs += "-SkipZip" }
         if ($AllowMachineInstallCoexistence) { $GateArgs += '-AllowMachineInstallCoexistence' }
-        if ($IncludeMdk) { $GateArgs += '-IncludeMdk' }
         if ($SkipInstaller) { $GateArgs += "-SkipInstaller" }
         & $PowerShellExe @GateArgs
         if ($LASTEXITCODE -ne 0) {

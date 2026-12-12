@@ -179,7 +179,7 @@ class CurtainDialog extends StatelessWidget {
                     FocusOutline(
                       radius: AppRadii.pill,
                       child: SizedBox.square(
-                        dimension: 28,
+                        dimension: 32,
                         child: IconButton(
                           tooltip: '关闭',
                           onPressed: onClose,

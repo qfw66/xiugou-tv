@@ -3,6 +3,7 @@ import 'dart:developer' as developer;
 import '../config/models/vod_config.dart';
 import 'models/vod_models.dart';
 import 'search_cancel_token.dart';
+import 'search_result_ranking.dart';
 import 'site_api.dart';
 
 /// 单个站点的检索批次（增量搜索用）。
@@ -40,7 +41,7 @@ void appendUniqueSearchItems(
   }
 }
 
-/// 按 [searchItemKey] 合并去重，再按片名分为完全同名、包含关键词、其余三层。
+/// 按 [searchItemKey] 合并去重，再沿用统一的稳定片名相关性排序。
 /// [seen] 跨批持有，记录 [existing] 的键；没有新增条目时原样返回 [existing]。
 List<VodItem> mergeRankedSearchItems(
   List<VodItem> existing,
@@ -52,26 +53,7 @@ List<VodItem> mergeRankedSearchItems(
   appendUniqueSearchItems(added, seen, incoming);
   if (added.isEmpty) return existing;
 
-  final items = existing.followedBy(added);
-  final keyword = query.trim().toLowerCase();
-  if (keyword.isEmpty) return items.toList();
-
-  final exact = <VodItem>[];
-  final partial = <VodItem>[];
-  final other = <VodItem>[];
-  for (final item in items) {
-    final name = item.name.trim().toLowerCase();
-    if (name == keyword) {
-      exact.add(item);
-    } else if (name.contains(keyword)) {
-      partial.add(item);
-    } else {
-      other.add(item);
-    }
-  }
-  return exact
-    ..addAll(partial)
-    ..addAll(other);
+  return SearchResultRanking(query).order([...existing, ...added]);
 }
 
 /// 跨站点并发聚合搜索调度引擎
@@ -119,7 +101,7 @@ class SearchEngine {
 
     final targetSites = _searchableSites(sites);
     _log('========== [聚合搜索启动] ==========');
-    _log('搜索关键词: "$query", 待检索站源总数: ${targetSites.length}');
+    _log('待检索站源总数: ${targetSites.length}');
 
     if (targetSites.isEmpty) {
       _log('未找到可搜索的有效站源');
@@ -183,17 +165,22 @@ class SearchEngine {
 
   Future<_SiteSearchOutcome> _searchSiteOutcome(Site site, String query,
       {SearchCancelToken? cancelToken}) async {
-    final child = SearchCancelToken();
+    final child = SearchCancelToken(
+      allowJavaFirewallRecovery: cancelToken?.allowJavaFirewallRecovery ?? false);
     var finished = false;
     cancelToken?.onCancel(() { if (!finished) child.cancel(); });
     final budget = site.usesCompanion ? companionSiteTimeout : siteTimeout;
     try {
-      final res = await _siteApi
+      Future<VodPageResult> search() => _siteApi
           .search(site, keyword: query, cancelToken: child)
           .timeout(budget, onTimeout: () {
             child.cancel();
             throw TimeoutException('站源搜索超时，请稍后重试', budget);
           });
+      final res = child.allowJavaFirewallRecovery
+          ? await _siteApi.runForegroundJavaRequest(site, search,
+              operation: '搜索 ${site.name}', isCancelled: () => child.isCancelled)
+          : await search();
       // 取消后结果不再使用：既不打标签也不上报，直接收尾
       if (cancelToken?.isCancelled ?? false) {
         return _SiteSearchOutcome(site: site, items: const <VodItem>[]);
@@ -214,7 +201,7 @@ class SearchEngine {
       if (cancelToken?.isCancelled ?? false) {
         return _SiteSearchOutcome(site: site, items: const <VodItem>[]);
       }
-      _log('  -> 站源 [${site.name}] 检索异常: $e');
+      _log('  -> 站源 [${site.name}] 检索异常: ${e.runtimeType}');
       return _SiteSearchOutcome(site: site, items: const <VodItem>[], error: e);
     } finally {
       finished = true;
@@ -236,7 +223,7 @@ class SearchEngine {
     final query = keyword.trim();
     if (query.isNotEmpty) {
       _log('========== [聚合搜索汇总] ==========');
-      _log('关键词: "$query", 合并去重后总计获得: ${aggregated.length} 部影片');
+      _log('合并去重后总计获得: ${aggregated.length} 部影片');
     }
     return aggregated;
   }

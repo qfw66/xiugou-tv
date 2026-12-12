@@ -7,11 +7,13 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.Proxy;
-import java.net.ProxySelector;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HexFormat;
@@ -43,6 +45,7 @@ public final class CatNodeRuntime implements AutoCloseable {
     private volatile boolean closed;
     private int port;
     private int controlPort;
+    private volatile long proxyGeneration;
 
     static final class Source {
         final String url;
@@ -50,23 +53,30 @@ public final class CatNodeRuntime implements AutoCloseable {
         final String configMd5;
         final String route;
         final Object siteExt;
+        final Path localDirectory;
 
         Source(String url, String md5, String configMd5, String route, Object siteExt) throws IOException {
             try {
                 URI uri = URI.create(url);
-                // The HTTP import and persisted site descriptor are network-only contracts.
-                if (uri.getScheme() == null || "file".equalsIgnoreCase(uri.getScheme())) {
-                    throw new IOException("本地 CatNode 包未获运行授权；仅支持 HTTP(S) 校验入口");
-                }
-                if (!("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()))
-                        || uri.getHost() == null || uri.getUserInfo() != null || uri.getFragment() != null
-                        || !uri.getPath().toLowerCase(Locale.ROOT).endsWith(".js.md5")) {
-                    throw new IllegalArgumentException();
+                if ("file".equals(uri.getScheme())) {
+                    localDirectory = LocalBundle.directory(uri);
+                } else {
+                    localDirectory = null;
+                    if (!("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()))
+                            || uri.getHost() == null || uri.getUserInfo() != null || uri.getFragment() != null
+                            || !uri.getPath().toLowerCase(Locale.ROOT).endsWith(".js.md5")) {
+                        throw new IllegalArgumentException();
+                    }
                 }
             } catch (RuntimeException error) { throw new IOException("Invalid cat source URL"); }
             this.url = url;
             this.md5 = digest(md5);
-            this.configMd5 = configMd5 == null ? null : digest(configMd5);
+            this.configMd5 = configMd5 != null ? digest(configMd5)
+                    : localDirectory == null ? null : LocalBundle.CONFIG_MD5;
+            if (localDirectory != null && (!LocalBundle.MD5.equals(this.md5)
+                    || !LocalBundle.CONFIG_MD5.equals(this.configMd5))) {
+                throw new IOException("本地 CatNode 包摘要不匹配");
+            }
             this.route = route;
             this.siteExt = siteExt;
             if (route != null && !"@settings".equals(route) && !validRoute(route)) {
@@ -92,12 +102,122 @@ public final class CatNodeRuntime implements AutoCloseable {
         URI configUri() { return sibling(url, true, false); }
     }
 
+    // Only the reviewed four-file package is executable. Neither JSON nor a sidecar supplies the trust anchor.
+    private record LocalBundle(byte[] script, byte[] config) {
+        private static final String MD5 = "caa43d59378c54ceafbd2b27b13f3ce1";
+        private static final String CONFIG_MD5 = "b252c0f59f9d232904723fc5d4a1b528";
+        private static final String SCRIPT_SHA = "3124add9a6644eef15d13e7ecd73e53c0e1dde21ab71fb60b1b8050dd030deb8";
+        private static final String CONFIG_SHA = "d8c89bfbf0940e6f0cb0384ab43a0848fddb15a88ac3e25ee62bf6747ba969e1";
+
+        static Path directory(URI uri) throws IOException {
+            String path = uri.getPath();
+            if (uri.getRawAuthority() != null || uri.getRawQuery() != null || uri.getRawFragment() != null
+                    || path == null || path.contains("\\") || path.contains("//")
+                    || !path.endsWith("/index.js.md5") || uri.getRawPath().toLowerCase(Locale.ROOT).contains("%2f")
+                    || (File.separatorChar == '\\' && !path.matches("/[A-Za-z]:/[^:]+"))) {
+                throw new IOException("本地 CatNode 入口无效");
+            }
+            Path file = Path.of(uri);
+            Path directory = file.getParent();
+            Path pkg = directory.endsWith("彩豆12.11") ? directory.getParent() : directory;
+            if (!file.isAbsolute() || !file.normalize().equals(file) || pkg.getParent() == null
+                    || !pkg.getParent().endsWith("catvod")
+                    || !pkg.getFileName().toString().matches("[A-Za-z0-9_-]{1,40}-[a-f0-9]{10}")) {
+                throw new IOException("本地 CatNode 包目录无效");
+            }
+            return directory;
+        }
+
+        static LocalBundle read(Path directory) throws IOException, InterruptedException {
+            if (File.separatorChar == '\\') {
+                // Only a local volume has a Windows mount point with a volume GUID.
+                checkWindowsFile("mountvol.exe", directory.getRoot().toString(), "/L");
+            }
+            checkDirectories(directory);
+            byte[] mainDigest = readFile(directory, "index.js.md5", 33,
+                    "34f08fae61124aadfa826e9f2d520bbf7292c90f06a88232a2de0486c5f5e6ca");
+            byte[] configDigest = readFile(directory, "index.config.js.md5", 33,
+                    "24b450b2729d72722cbef88de66f274c29cc0449796f2c9f533e33a5201029c1");
+            byte[] config = readFile(directory, "index.config.js", 8363, CONFIG_SHA);
+            byte[] script = readFile(directory, "index.js", 20_555_017, SCRIPT_SHA);
+            if (!digest(new String(mainDigest, StandardCharsets.US_ASCII)).equals(hash("MD5", script))
+                    || !digest(new String(configDigest, StandardCharsets.US_ASCII)).equals(hash("MD5", config))) {
+                throw new IOException("本地 CatNode 包 MD5 校验失败");
+            }
+            return new LocalBundle(script, config);
+        }
+
+        private static void checkDirectories(Path directory) throws IOException {
+            Path current = directory.getRoot();
+            for (Path part : directory) {
+                current = current.resolve(part);
+                var attrs = Files.readAttributes(current, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                if (!attrs.isDirectory() || attrs.isOther() || attrs.isSymbolicLink()) {
+                    throw new IOException("本地 CatNode 包不能使用链接目录");
+                }
+            }
+        }
+
+        private static byte[] readFile(Path directory, String name, int size, String sha256)
+                throws IOException, InterruptedException {
+            Path file = directory.resolve(name);
+            var attrs = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!attrs.isRegularFile() || attrs.size() != size) throw new IOException("本地 CatNode 文件无效：" + name);
+            if (File.separatorChar == '\\') {
+                checkWindowsFile("fsutil.exe", "hardlink", "list", file.toString());
+            } else if (!Integer.valueOf(1).equals(Files.getAttribute(file, "unix:nlink", LinkOption.NOFOLLOW_LINKS))) {
+                throw new IOException("本地 CatNode 包不能使用硬链接");
+            }
+            try (var in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+                byte[] bytes = in.readNBytes(size + 1);
+                if (bytes.length != size || !sha256.equals(hash("SHA-256", bytes))) {
+                    throw new IOException("本地 CatNode 包 SHA-256 校验失败：" + name);
+                }
+                return bytes;
+            }
+        }
+
+        // The Windows NIO provider exposes neither drive type nor hard-link count.
+        private static void checkWindowsFile(String tool, String... args) throws IOException, InterruptedException {
+            List<String> command = new ArrayList<>();
+            command.add(Path.of(System.getenv("SystemRoot"), "System32", tool).toString());
+            command.addAll(List.of(args));
+            Process child = new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            try (var reader = child.inputReader()) {
+                if (!child.waitFor(3, TimeUnit.SECONDS) || child.exitValue() != 0) {
+                    throw new IOException("无法验证本地 CatNode 文件或磁盘类型");
+                }
+                String line = reader.readLine();
+                if (line == null || reader.readLine() != null
+                        || (tool.equals("mountvol.exe") && !line.trim().startsWith("\\\\?\\Volume{"))) {
+                    throw new IOException("本地 CatNode 包必须位于本机普通文件中，不能使用链接");
+                }
+            } finally { child.destroyForcibly(); }
+        }
+
+        private void install(Path version) throws IOException {
+            checkDirectories(version);
+            // Replace rather than trust a previous MD5 cache or run anything from the selected directory.
+            replace(version.resolve("index.js"), script);
+            replace(version.resolve("index.config.js"), config);
+        }
+
+        private static void replace(Path file, byte[] bytes) throws IOException {
+            Path pending = Files.createTempFile(file.getParent(), "cat-", ".tmp");
+            try {
+                Files.write(pending, bytes, LinkOption.NOFOLLOW_LINKS);
+                Files.move(pending, file, StandardCopyOption.REPLACE_EXISTING);
+            } finally { Files.deleteIfExists(pending); }
+        }
+    }
+
     private CatNodeRuntime(Source source, File root) {
         this.source = source;
         this.root = root.getAbsoluteFile();
     }
 
     static CatNodeRuntime acquire(Source source, File root, long expectedEpoch) throws Exception {
+        LocalBundle local = source.localDirectory == null ? null : LocalBundle.read(source.localDirectory);
         String key = root.getCanonicalPath() + "|" + source.url + "|" + source.md5 + "|" + source.configMd5;
         CatNodeRuntime runtime;
         synchronized (POOL_LOCK) {
@@ -113,7 +233,7 @@ public final class CatNodeRuntime implements AutoCloseable {
             }
         }
         try {
-            runtime.initialize();
+            runtime.initialize(local);
             return runtime;
         } catch (Exception error) {
             ACTIVE.remove(key, runtime); runtime.close(); throw error;
@@ -129,8 +249,8 @@ public final class CatNodeRuntime implements AutoCloseable {
     public static String importConfig(String url, String md5, File root) throws Exception {
         long expectedEpoch = epoch;
         Source initial = new Source(url, md5, null, null, null);
-        String configMd5 = digest(new String(download(sibling(url, true, true)), StandardCharsets.UTF_8));
-        Source pinned = new Source(url, md5, configMd5, null, null);
+        Source pinned = initial.localDirectory != null ? initial : new Source(url, md5,
+                digest(new String(download(sibling(url, true, true)), StandardCharsets.UTF_8)), null, null);
         CatNodeRuntime runtime = acquire(pinned, root, expectedEpoch);
         try {
         Map<String,Object> config = JsonCodec.parseObject(runtime.request("/config", null));
@@ -168,9 +288,9 @@ public final class CatNodeRuntime implements AutoCloseable {
         }
     }
 
-    private void initialize() throws Exception {
+    private void initialize(LocalBundle local) throws Exception {
         if (starting.compareAndSet(false, true)) {
-            try { boot(); ready.complete(null); }
+            try { boot(local); ready.complete(null); }
             catch (Exception error) { ready.completeExceptionally(error); throw error; }
         }
         try { ready.get(90, TimeUnit.SECONDS); }
@@ -181,7 +301,7 @@ public final class CatNodeRuntime implements AutoCloseable {
         if (closed) throw new IOException("Cat source was stopped");
     }
 
-    private void boot() throws Exception {
+    private void boot(LocalBundle local) throws Exception {
         String sourceId = hash("SHA-256", source.url.getBytes(StandardCharsets.UTF_8)).substring(0, 24);
         File directory = new File(root, sourceId);
         File version = new File(directory, "code/" + source.md5 + "-" + source.configMd5);
@@ -190,14 +310,21 @@ public final class CatNodeRuntime implements AutoCloseable {
         Files.createDirectories(state.toPath());
         File script = new File(version, "index.js");
         File config = new File(version, "index.config.js");
-        ensureVerified(script, source.scriptUri(), source.md5);
-        ensureVerified(config, source.configUri(), source.configMd5);
+        if (local == null) {
+            ensureVerified(script, source.scriptUri(), source.md5);
+            ensureVerified(config, source.configUri(), source.configMd5);
+        } else {
+            LocalBundle.checkDirectories(state.toPath());
+            local.install(version.toPath());
+        }
         File runner = new File(root, "runner.cjs");
         synchronized (POOL_LOCK) {
             try (InputStream in = CatNodeRuntime.class.getResourceAsStream("/catnode/runner.cjs")) {
                 if (in == null) throw new IOException("Cat runtime resource missing");
                 byte[] bytes = in.readAllBytes();
-                if (!runner.isFile() || !java.util.Arrays.equals(Files.readAllBytes(runner.toPath()), bytes)) {
+                if (local != null) {
+                    LocalBundle.replace(runner.toPath(), bytes);
+                } else if (!runner.isFile() || !java.util.Arrays.equals(Files.readAllBytes(runner.toPath()), bytes)) {
                     Files.createDirectories(root.toPath()); Files.write(runner.toPath(), bytes);
                 }
             }
@@ -207,6 +334,15 @@ public final class CatNodeRuntime implements AutoCloseable {
                 "--allow-fs-write=" + state.getAbsolutePath(), runner.getAbsolutePath()));
         ProcessBuilder builder = new ProcessBuilder(command).directory(state);
         Map<String,String> env = builder.environment();
+        if (local != null) {
+            command.add(1, "--no-global-search-paths");
+            env.keySet().removeIf(key -> !List.of("SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "PATH",
+                    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY").contains(key.toUpperCase(Locale.ROOT)));
+            env.put("CATPAW_CUSTOM_SPIDER_ENABLED", "false");
+        }
+        proxyGeneration = FallbackProxySelector.applyChildEnvironment(env);
+        if (env.containsKey("XIUGOU_OUTBOUND_PROXY_MODE")) command.add(1, "--use-env-proxy");
+        builder.command(command);
         env.remove("NODE_OPTIONS"); env.remove("NODE_V8_COVERAGE");
         for (String variable : List.of("APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOME", "TMP", "TEMP")) {
             File isolated = new File(state, variable.toLowerCase(Locale.ROOT));
@@ -218,8 +354,14 @@ public final class CatNodeRuntime implements AutoCloseable {
             if (closed || Thread.currentThread().isInterrupted()) throw new IOException("Cat source load cancelled");
             process = LineProcess.start(builder, "cat-node");
         }
-        process.send(JsonCodec.stringify(Map.of("bundle", script.getAbsolutePath(),
-                "config", config.getAbsolutePath(), "state", state.getAbsolutePath())));
+        Map<String,Object> boot = new LinkedHashMap<>();
+        boot.put("bundle", script.getAbsolutePath());
+        boot.put("config", config.getAbsolutePath());
+        boot.put("state", state.getAbsolutePath());
+        if (local != null) {
+            boot.put("localPins", Map.of("script", LocalBundle.SCRIPT_SHA, "config", LocalBundle.CONFIG_SHA));
+        }
+        process.send(JsonCodec.stringify(boot));
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
         while (!closed && System.nanoTime() < deadline) {
             String line = process.readLine(1000);
@@ -249,8 +391,10 @@ public final class CatNodeRuntime implements AutoCloseable {
             if (!isAlive()) return acquire(source, root, expectedEpoch);
             state = JsonCodec.parseObject(requestAt(controlPort, "/configuration-state", null));
         } finally { requests.readLock().unlock(); }
-        if (!"restart".equals(state.get("reload")) || !(state.get("generation") instanceof Number generation)
-                || generation.longValue() == 0) return this;
+        boolean proxyChanged = proxyGeneration != FallbackProxySelector.generation();
+        if (!proxyChanged && (!"restart".equals(state.get("reload"))
+                || !(state.get("generation") instanceof Number generation)
+                || generation.longValue() == 0)) return this;
         requests.writeLock().lockInterruptibly();
         try {
             // A source may retain module-level address caches even after /init.
@@ -420,20 +564,18 @@ public final class CatNodeRuntime implements AutoCloseable {
         String mirror = XptvSpider.jsDelivrMirror(uri.toString());
         if (mirror != null) candidates.add(URI.create(mirror));
         for (URI candidate : candidates) {
-            List<Proxy> proxies = new ArrayList<>(); proxies.add(Proxy.NO_PROXY);
-            if (ProxySelector.getDefault() != null) for (Proxy proxy : ProxySelector.getDefault().select(candidate)) {
-                if (!proxies.contains(proxy)) proxies.add(proxy);
-            }
-            for (Proxy proxy : proxies) {
-                if (Thread.currentThread().isInterrupted()) throw new InterruptedException("Cat download cancelled");
-                HttpURLConnection connection = (HttpURLConnection) candidate.toURL().openConnection(proxy);
-                connection.setConnectTimeout(15_000); connection.setReadTimeout(20_000);
-                connection.setRequestProperty("User-Agent", "okhttp/5.5.0");
-                try {
-                    if (connection.getResponseCode() != 200) throw new IOException("猫源下载 HTTP " + connection.getResponseCode());
-                    try (InputStream in = connection.getInputStream()) { return HttpBridge.readCapped(in); }
-                } catch (IOException error) { last = error; }
-                finally { connection.disconnect(); }
+            ScriptHttpTransport transport = new ScriptHttpTransport(java.net.http.HttpClient.Redirect.NORMAL, null);
+            try {
+                var request = java.net.http.HttpRequest.newBuilder(candidate)
+                        .timeout(java.time.Duration.ofSeconds(20)).header("User-Agent", "okhttp/5.5.0").build();
+                var response = transport.send(request);
+                try (InputStream in = response.body()) {
+                    if (response.statusCode() != 200) throw new IOException("猫源下载 HTTP " + response.statusCode());
+                    return HttpBridge.readCapped(in);
+                }
+            } catch (IOException error) {
+                if (FallbackProxySelector.explicit()) throw error;
+                last = error;
             }
         }
         throw new IOException("猫源下载失败：" + uri.getHost(), last);

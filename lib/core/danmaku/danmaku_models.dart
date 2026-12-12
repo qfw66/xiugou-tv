@@ -11,12 +11,15 @@ class DanmakuItem implements Comparable<DanmakuItem> {
     required this.text,
     this.mode = DanmakuMode.scroll,
     this.color = 0xFFFFFF,
+    this.mergeOrigin,
   });
 
   final double time;
   final String text;
   final DanmakuMode mode;
   final int color;
+  /// 合并后的首条原文，用于规则变化时在原轨道更新计数。
+  final DanmakuItem? mergeOrigin;
 
   @override
   int compareTo(DanmakuItem other) => time.compareTo(other.time);

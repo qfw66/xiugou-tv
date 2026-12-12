@@ -10,6 +10,45 @@ public class Context {
 
     /** 按名字全局共享（Application/Context/Activity 各实例看到同一份） */
     private static final ConcurrentHashMap<String, SharedPreferences> PREFS = new ConcurrentHashMap<>();
+    private static final java.util.Map<ClassLoader, StorageScope> STORAGE_SCOPES =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+    private static final StackWalker CALLERS = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
+
+    /** Bind before payload initialization; revoked scopes keep late callbacks out of global storage. */
+    public static AutoCloseable bindStorageScope(ClassLoader loader, String namespace) {
+        if (loader == null || namespace == null || !namespace.matches("[a-f0-9]{64}")) {
+            throw new IllegalArgumentException("Invalid payload storage scope");
+        }
+        StorageScope scope = new StorageScope(namespace);
+        synchronized (STORAGE_SCOPES) {
+            if (STORAGE_SCOPES.containsKey(loader)) throw new IllegalStateException("Payload scope already bound");
+            STORAGE_SCOPES.put(loader, scope);
+        }
+        return scope::close;
+    }
+
+    private static StorageScope storageScope() {
+        if (STORAGE_SCOPES.isEmpty()) return null;
+        return CALLERS.walk(frames -> frames.map(frame -> STORAGE_SCOPES.get(frame.getDeclaringClass().getClassLoader()))
+                .filter(java.util.Objects::nonNull).findFirst().orElse(null));
+    }
+
+    static final class StorageScope {
+        final java.io.File root;
+        final ConcurrentHashMap<String, SharedPreferences> preferences = new ConcurrentHashMap<>();
+        private boolean active = true;
+
+        StorageScope(String namespace) {
+            root = new java.io.File(new java.io.File(System.getProperty("user.home", "."),
+                    ".xiugou_tv_companion/sessions"), namespace);
+        }
+
+        synchronized boolean commit(java.util.function.BooleanSupplier write) {
+            return active && write.getAsBoolean();
+        }
+
+        synchronized void close() { active = false; }
+    }
 
     public static Context get() {
         // 必须返回 Application 实例：Android 里 Application 就是 Context，
@@ -102,7 +141,12 @@ public class Context {
 
     public SharedPreferences getSharedPreferences(String name, int mode) {
         final String key = (name == null || name.trim().isEmpty()) ? "default" : name;
-        return PREFS.computeIfAbsent(key, k -> new SharedPreferencesImpl(k, prefsDir()));
+        StorageScope scope = storageScope();
+        if (scope != null) return scope.preferences.computeIfAbsent(key,
+                k -> new SharedPreferencesImpl(k, new java.io.File(scope.root, "prefs"), scope));
+        java.io.File directory = prefsDir();
+        return PREFS.computeIfAbsent(directory.getAbsolutePath() + "/" + key,
+                k -> new SharedPreferencesImpl(key, directory));
     }
 
     /** 载荷初始化路径会取 ContentResolver（读取系统设置/监听变化），返回共享 stub 实例。 */
@@ -213,6 +257,12 @@ public class Context {
      * 放系统临时目录会被清理，用户就得反复扫码登录。旧版本用的临时目录在首次访问时整体复制过来（不删除原目录）。
      */
     private static java.io.File persistentDir(String name, String legacyTempName) {
+        StorageScope scope = storageScope();
+        if (scope != null) {
+            java.io.File directory = new java.io.File(scope.root, name);
+            if (!directory.isDirectory()) directory.mkdirs();
+            return directory;
+        }
         java.io.File dir = new java.io.File(
                 new java.io.File(System.getProperty("user.home", "."), ".xiugou_tv_companion"), name);
         if (!dir.exists()) {

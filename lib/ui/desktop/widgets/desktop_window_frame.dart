@@ -5,12 +5,21 @@ import '../window/desktop_window_manager.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_appearance.dart';
 import 'desktop_title_bar.dart';
+import 'artwork_title_bar_style.dart';
+import 'home_search_bar_host.dart' show TitleBarControlScope;
 
 /// The detail page measures its header; the frame owns the caption's palette.
 class DetailArtworkChanged extends Notification {
   const DetailArtworkChanged(this.visible);
 
   final bool visible;
+}
+
+class DetailArtworkPaletteChanged extends Notification {
+  const DetailArtworkPaletteChanged(this.sample, {this.regions});
+
+  final Color? sample;
+  final ArtworkTitleBarSample? regions;
 }
 
 class DesktopWindowFrame extends StatelessWidget {
@@ -34,6 +43,8 @@ class DesktopWindowFrame extends StatelessWidget {
   final VoidCallback? onPush, onSettingsBack, onFocusSearch;
   final VoidCallback? onClassicCatalog;
   final bool welcome, underlay, overArtwork;
+  final Color? artworkSample;
+  final ArtworkTitleBarSample? artworkRegions;
 
   const DesktopWindowFrame({
     super.key,
@@ -61,6 +72,8 @@ class DesktopWindowFrame extends StatelessWidget {
     this.welcome = false,
     this.underlay = false,
     this.overArtwork = false,
+    this.artworkSample,
+    this.artworkRegions,
   });
 
   static bool hasDetailBackButton(BuildContext context) =>
@@ -75,7 +88,7 @@ class DesktopWindowFrame extends StatelessWidget {
       0;
 
   Widget _titleBar(VoidCallback? detailBack) => DesktopTitleBar(
-    key: detailBack == null ? null : const ValueKey('detail-top-bar'),
+    key: const ValueKey('desktop-title-bar'),
     onDetailBack: detailBack,
     windowManager: windowManager,
     activeSiteName: activeSiteName,
@@ -97,6 +110,8 @@ class DesktopWindowFrame extends StatelessWidget {
     onSettingsBack: onSettingsBack,
     welcome: welcome,
     overArtwork: overArtwork,
+    artworkSample: artworkSample,
+    artworkRegions: artworkRegions,
   );
 
   @override
@@ -116,7 +131,7 @@ class DesktopWindowFrame extends StatelessWidget {
             // 沉浸期间**不再**用「顶部热区滑出标题栏」：浮出的标题栏正好压在
             // 播放页顶栏的返回按钮上，用户点不到返回（2026-10-27 实机反馈）。
             // 现在标题栏彻底不渲染，窗口三键与拖动由播放页顶栏接管。
-            final hideTitleBar = pip || immersive;
+            final hideTitleBar = onSettingsBack == null && (pip || immersive);
             final detailBack = hideTitleBar ? null : onDetailBack;
             return CallbackShortcuts(
               bindings: {
@@ -156,13 +171,22 @@ class DesktopWindowFrame extends StatelessWidget {
                         ),
                       ],
                     ),
-                    if (!hideTitleBar)
-                      Positioned(
-                        top: 0,
-                        left: 0,
-                        right: 0,
-                        child: _titleBar(detailBack),
+                    Positioned(
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      child: Visibility(
+                        visible: !hideTitleBar,
+                        maintainState: true,
+                        child: ExcludeFocus(
+                          excluding: hideTitleBar,
+                          child: TitleBarControlScope(
+                            enabled: !hideTitleBar,
+                            child: _titleBar(detailBack),
+                          ),
+                        ),
                       ),
+                    ),
                     _WindowChromeSync(windowManager: windowManager),
                   ],
                 ),

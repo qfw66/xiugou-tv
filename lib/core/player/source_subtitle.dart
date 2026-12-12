@@ -46,12 +46,10 @@ class SourceSubtitle {
     final media = Uri.tryParse(mediaUrl);
     final client = HttpClientFactory.createHttpClient(
       connectionTimeout: const Duration(seconds: 5),
+      bypassLoopback: true,
+      // Without a legacy callback subtitles historically connected directly.
+      proxy: proxy ?? () => null,
     );
-    client.findProxy = (u) =>
-        u.host == 'localhost' ||
-            InternetAddress.tryParse(u.host)?.isLoopback == true
-        ? 'DIRECT'
-        : HttpClientFactory.pacFor(proxy?.call());
     Future<String> read() async {
       var url = uri;
       var forwardHeaders =

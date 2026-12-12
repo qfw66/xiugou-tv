@@ -14,6 +14,7 @@ add_executable(${BINARY_NAME} WIN32
   "native_playback_texture.cpp"
   "native_playback_mf.cpp"
   "process_job.cpp"
+  "java_firewall.cpp"
   "site_detail_webview_channel.cpp"
   "utils.cpp"
   "webdav_secrets.cpp"
@@ -54,9 +55,6 @@ endif()
 # MF entry points are resolved by the backend at runtime; mfuuid is GUID data.
 target_link_libraries(${BINARY_NAME} PRIVATE mfuuid uuid ole32 oleaut32
   propsys d3d11 urlmon shlwapi)
-include(native_playback_mdk.cmake)
-# Adds native_playback_mdk.cpp even when building without the optional SDK.
-xiugou_add_mdk(${BINARY_NAME})
 include(site_detail_webview.cmake)
 xiugou_add_site_detail_webview(${BINARY_NAME})
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")

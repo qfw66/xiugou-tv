@@ -35,7 +35,9 @@ import '../widgets/horizontal_scroll_area.dart';
 import '../widgets/tmdb_artwork_image.dart';
 import '../widgets/tmdb_title_logo.dart';
 import 'poster_image.dart';
+import '../widgets/artwork_title_bar_style.dart';
 import 'douban_poster_image.dart';
+import 'mdblist_rating_line.dart';
 
 part 'classic_vod_detail.dart';
 part 'cinematic_vod_detail.dart';
@@ -174,6 +176,7 @@ class VodDetailDialog extends StatefulWidget {
   final TmdbPreferences? cinematicPreferences;
   final TmdbRouteScope? tmdbScope;
   final Future<DoubanDetailMetadata?> Function(CancelToken)? loadDoubanMetadata;
+  final MdblistRatingsLoader? loadMdblistRatings;
 
   /// R6 caller compatibility; hero artwork no longer uses an external fallback gallery.
   final Future<List<String>> Function(DoubanDetailMetadata, CancelToken)?
@@ -229,6 +232,7 @@ class VodDetailDialog extends StatefulWidget {
     this.tmdbScope,
     this.loadDoubanMetadata,
     this.loadDoubanBackdrops,
+    this.loadMdblistRatings,
     this.loadHotComments,
     this.onSearchRecommendation,
     this.onBrowseCatalog,
@@ -682,6 +686,7 @@ class _VodDetailDialogState extends State<VodDetailDialog> {
       cinematicPreferences: widget.cinematicPreferences,
       tmdbScope: widget.tmdbScope,
       loadDoubanMetadata: widget.loadDoubanMetadata,
+      loadMdblistRatings: widget.loadMdblistRatings,
       loadHotComments: widget.loadHotComments,
       current: widget.currentEpisode,
       lastWatched: widget.lastWatched,

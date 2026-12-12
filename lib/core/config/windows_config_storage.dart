@@ -129,8 +129,27 @@ class WindowsConfigStorage {
 
   Future<void> saveCurrentConfig(ConfigSnapshot snapshot) async {
     final dir = await getStorageDirectory();
-    await _atomicWrite(
-        p.join(dir.path, 'current_config.json'), jsonEncode(snapshot.toJson()));
+    final current = File(p.join(dir.path, 'current_config.json'));
+    final rollback = File(p.join(dir.path, 'current_config_before_aggregate.json'));
+    if (snapshot.aggregate && !await rollback.exists()) {
+      final previous = await readCurrentConfig();
+      if (previous != null && !previous.aggregate) {
+        await _atomicWrite(rollback.path, jsonEncode(previous.toJson()), throwWhenBlocked: true);
+      } else if (previous == null) {
+        final legacy = await readCachedVodConfigRaw();
+        if (legacy != null) {
+          await _atomicWrite(rollback.path,
+              jsonEncode(ConfigSnapshot(rawContent: legacy).toJson()), throwWhenBlocked: true);
+        }
+      }
+    }
+    await _atomicWrite(current.path, jsonEncode(snapshot.toJson()), throwWhenBlocked: true);
+  }
+
+  Future<ConfigSnapshot?> readBeforeAggregate() async {
+    final file = File(p.join((await getStorageDirectory()).path, 'current_config_before_aggregate.json'));
+    if (!await file.exists()) return null;
+    return ConfigSnapshot.fromJson(jsonDecode(await file.readAsString()) as Map<String, dynamic>);
   }
 
   /// 读取配置源凭据（按主机）。

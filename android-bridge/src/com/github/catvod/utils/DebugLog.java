@@ -52,6 +52,26 @@ public final class DebugLog {
     /** 每个主机当前窗口的分段请求统计。 */
     private static final Map<String, BulkStats> BULK = new ConcurrentHashMap<>();
     private static volatile boolean bulkFlusherStarted;
+    private static final InheritableThreadLocal<Boolean> PRIVATE_INPUT = new InheritableThreadLocal<>();
+    private static final java.util.Set<Long> PRIVATE_HTTP = ConcurrentHashMap.newKeySet();
+
+    /** Search input remains private even when full diagnostic payloads are enabled. */
+    public static final class InputScope implements AutoCloseable {
+        private final Boolean previous = PRIVATE_INPUT.get();
+
+        private InputScope(boolean privateInput) {
+            if (privateInput) PRIVATE_INPUT.set(true);
+        }
+
+        @Override public void close() {
+            if (previous == null) PRIVATE_INPUT.remove();
+            else PRIVATE_INPUT.set(previous);
+        }
+    }
+
+    public static InputScope inputScope(boolean privateInput) {
+        return new InputScope(privateInput);
+    }
 
     private DebugLog() {
     }
@@ -82,6 +102,11 @@ public final class DebugLog {
 
     public static void httpRequest(long id, String method, String url, Map<String, String> headers, byte[] body) {
         if (!HTTP) return;
+        if (Boolean.TRUE.equals(PRIVATE_INPUT.get())) {
+            PRIVATE_HTTP.add(id);
+            out("HTTP", id, "--> " + method + " [private search]");
+            return;
+        }
         if (!RANGES && hasRange(headers)) {
             BULK_INFLIGHT.put(id, hostOf(url));
             startBulkFlusher();
@@ -96,6 +121,10 @@ public final class DebugLog {
 
     public static void httpResponse(long id, int code, long costMs, String contentType, long length, byte[] body) {
         if (!HTTP) return;
+        if (PRIVATE_HTTP.remove(id) || Boolean.TRUE.equals(PRIVATE_INPUT.get())) {
+            out("HTTP", id, "<-- " + code + " " + costMs + "ms " + length + "B");
+            return;
+        }
         String bulkHost = BULK_INFLIGHT.remove(id);
         if (bulkHost != null) {
             BULK.computeIfAbsent(bulkHost, h -> new BulkStats()).add(code, costMs, length);
@@ -110,6 +139,10 @@ public final class DebugLog {
 
     public static void httpError(long id, Throwable t) {
         if (!HTTP) return;
+        if (PRIVATE_HTTP.remove(id) || Boolean.TRUE.equals(PRIVATE_INPUT.get())) {
+            out("HTTP", id, "!! " + (t == null ? "unknown" : t.getClass().getSimpleName()));
+            return;
+        }
         String bulkHost = BULK_INFLIGHT.remove(id);
         if (bulkHost != null) {
             BULK.computeIfAbsent(bulkHost, h -> new BulkStats()).fail();
@@ -224,6 +257,7 @@ public final class DebugLog {
             Map<String, String> params) {
         if (!RPC) return;
         out("RPC", id, "--> " + method + " site=" + safe(siteKey) + " api=" + safe(api));
+        if ("searchContent".equals(method)) return;
         if ("csp_GM".equals(api) || "GM".equals(api)) return;
         if (ext != null && !ext.isEmpty()) out("RPC", id, "    ext(" + ext.length() + "B): " + truncate(ext));
         if (jar != null && !jar.isEmpty()) out("RPC", id, "    jar: " + tail(jar, 90));
@@ -249,7 +283,8 @@ public final class DebugLog {
         if (!RPC) return;
         int size = result == null ? 0 : result.length();
         out("RPC", id, "<-- " + method + " " + size + "B");
-        if (size > 0 && !metadataOnly && !"playerContent".equals(method)) out("RPC", id, "    " + truncate(result));
+        if (size > 0 && !metadataOnly && !"playerContent".equals(method)
+                && !"searchContent".equals(method)) out("RPC", id, "    " + truncate(result));
     }
 
     // ==================================================================================
@@ -258,7 +293,8 @@ public final class DebugLog {
 
     public static void line(String tag, String msg) {
         if (!MASTER) return;
-        System.out.println("[DBG][" + tag + "] " + msg);
+        System.out.println("[DBG][" + tag + "] "
+                + (Boolean.TRUE.equals(PRIVATE_INPUT.get()) ? "[private search]" : msg));
     }
 
     public static String truncate(String text) {

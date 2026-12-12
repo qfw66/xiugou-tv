@@ -753,7 +753,7 @@ class _LiveChannelsDialogState extends State<LiveChannelsDialog> {
               : _LiveIconButton(
                   tooltip: '清除搜索',
                   icon: Icons.close_rounded,
-                  size: 28,
+                  size: 32,
                   onPressed: () {
                     _search.clear();
                     setState(() => _keyword = '');

@@ -14,6 +14,7 @@ import 'models/play_skip_preferences.dart';
 import 'models/search_preferences.dart';
 import 'models/self_check_preferences.dart';
 import 'models/startup_preferences.dart';
+import 'models/config_import_preferences.dart';
 
 /// 设置中心持久化接口
 abstract class SettingsStorage {
@@ -70,7 +71,7 @@ abstract class SettingsStorage {
 }
 
 /// 基于 JSON 文件的设置存储（与其他配置同目录，各自独立文件）
-class FileSettingsStorage implements SettingsStorage, ConfigSourceCatalogStorage {
+class FileSettingsStorage implements SettingsStorage, ConfigSourceCatalogStorage, ConfigImportPreferencesStorage {
   static const String playerSettingsFileName = 'player_settings.json';
   static const String configSourcesFileName = 'config_sources.json';
   static const String startupPreferencesFileName = 'startup_preferences.json';
@@ -81,6 +82,7 @@ class FileSettingsStorage implements SettingsStorage, ConfigSourceCatalogStorage
   static const String appearancePreferencesFileName = 'appearance_preferences.json';
   static const String networkPreferencesFileName = 'network_preferences.json';
   static const String desktopControlsPreferencesFileName = 'desktop_controls_preferences.json';
+  static const configImportPreferencesFileName = 'config_import_preferences.json';
 
   final Future<Directory> Function() _directory;
   static int _temporarySequence = 0;
@@ -96,6 +98,17 @@ class FileSettingsStorage implements SettingsStorage, ConfigSourceCatalogStorage
     final content = await file.readAsString();
     if (content.trim().isEmpty) return null;
     return jsonDecode(content);
+  }
+
+  @override
+  Future<ConfigImportPreferences?> readConfigImportPreferences() async {
+    final value = await _readJson(configImportPreferencesFileName);
+    return value == null ? null : ConfigImportPreferences.fromJson(value);
+  }
+
+  @override
+  Future<void> saveConfigImportPreferences(ConfigImportPreferences value) async {
+    await _atomicWrite(await _file(configImportPreferencesFileName), jsonEncode(value.toJson()));
   }
 
   @override

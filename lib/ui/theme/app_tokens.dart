@@ -54,9 +54,8 @@ abstract final class AppType {
   static const double h2 = heading;
   static const double h1 = 26;
   static const double display = 40;
-  static const String family = 'Segoe UI Variable Display';
+  static const String family = 'Segoe UI';
   static const List<String> fallback = [
-    'Segoe UI',
     'Microsoft YaHei UI',
     'Microsoft YaHei',
     'sans-serif',

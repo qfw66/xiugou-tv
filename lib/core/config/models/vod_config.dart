@@ -3,10 +3,15 @@ import 'dart:convert';
 import '../../net/site_icon_url.dart';
 import '../../player/models/player_state.dart';
 import '../config_decoder.dart';
+import 'source_context.dart';
 
 /// 站点定义模型
 class Site {
   final String key;
+  /// Original key remains available to scripts; key is the application's identity.
+  final String? sourceKey;
+  String get originalKey => sourceKey ?? key;
+  final SourceContext? sourceContext;
   final String name;
   final int type;
   final String api;
@@ -27,6 +32,8 @@ class Site {
 
   const Site({
     required this.key,
+    this.sourceKey,
+    this.sourceContext,
     required this.name,
     this.type = 0,
     required this.api,
@@ -93,6 +100,7 @@ class Site {
 
     return Site(
       key: json['key']?.toString() ?? '',
+      sourceKey: json['key']?.toString() ?? '',
       name: json['name']?.toString() ?? '',
       type: _asInt(json['type']),
       api: json['api']?.toString() ?? '',
@@ -120,9 +128,15 @@ class Site {
     String? jar,
     String? icon,
     String? logo,
+    String? sourceKey,
+    SourceContext? sourceContext,
+    String? playUrl,
+    Map<String, String>? header,
   }) =>
       Site(
         key: key ?? this.key,
+        sourceKey: sourceKey ?? this.sourceKey,
+        sourceContext: sourceContext ?? this.sourceContext,
         name: name ?? this.name,
         type: type ?? this.type,
         api: api ?? this.api,
@@ -131,9 +145,9 @@ class Site {
         filterable: filterable,
         ext: ext ?? this.ext,
         jar: jar ?? this.jar,
-        playUrl: playUrl,
+        playUrl: playUrl ?? this.playUrl,
         categories: categories,
-        header: header,
+        header: header ?? this.header,
         icon: icon ?? this.icon,
         logo: logo ?? this.logo,
       );
@@ -487,6 +501,7 @@ class VodConfig {
   final List<Site> sites;
   Iterable<Site> get searchableSites => sites.where((site) => site.supportsSearch);
   final List<Parse> parses;
+  List<Parse> parsesFor(Site? site) => site?.sourceContext?.parses ?? parses;
   final List<Live> lives;
   final List<FlagRule> rules;
   final List<String> flags;

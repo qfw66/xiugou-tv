@@ -45,6 +45,16 @@ String? _shareProvider(String host) => _providers[host] ??
 
 bool isNetdiskShareHost(String host) => _shareProvider(host.toLowerCase()) != null;
 
+/// Classify the entire address. Never unwrap a parser URL, JSON or an embedded link.
+NetdiskShareLink? publicNetdiskShareAddress(String address) {
+  final value = address.trim();
+  if (value.isEmpty || value.contains(RegExp(r'''[\s<>"'|\\]'''))) return null;
+  final uri = Uri.tryParse(value);
+  if (uri == null) return null;
+  if (uri.hasScheme) return _publicShare(value);
+  return _publicShare(value.startsWith('//') ? 'https:$value' : 'https://$value');
+}
+
 // Consume the outer URL including reserved characters in its path/query/fragment.
 // A nested URL is not an independent share, even if it has a known share host.
 final _linkPattern = RegExp(

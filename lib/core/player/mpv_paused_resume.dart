@@ -108,6 +108,7 @@ extension _MpvPausedResume on MpvPlayerEngine {
     _cancelErrorConfirm();
     // Ignore events from the old open as soon as it no longer owns the clock.
     _openEpoch++;
+    _clearCacheEvidence();
     _openingMedia = false;
     _awaitingOpenPosition = false;
     recovery.failed = true;

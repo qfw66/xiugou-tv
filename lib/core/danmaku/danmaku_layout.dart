@@ -70,7 +70,7 @@ class DanmakuLayoutConfig {
 class DanmakuLayout {
   DanmakuLayout(this.track, this.config, {required this.measure, this.onRetire});
 
-  final DanmakuTrack track;
+  DanmakuTrack track;
   DanmakuLayoutConfig config;
   final double Function(DanmakuItem item) measure;
 
@@ -96,6 +96,43 @@ class DanmakuLayout {
   void reset(DanmakuLayoutConfig next, double time) {
     config = next;
     seek(time);
+  }
+
+  /// Refilter upcoming comments and reconcile visible ones on their original lanes.
+  void replaceFilteredTrack(DanmakuTrack next) {
+    // The cursor can still point at the time passed to seek() before first paint.
+    final nextTime = _cursor < track.length ? track.items[_cursor].time : double.infinity;
+    final consumedThrough = nextTime > _lastTime;
+    track = next;
+    _cursor = next.lowerBound(_lastTime);
+    if (consumedThrough) {
+      while (_cursor < next.length && next.items[_cursor].time <= _lastTime) { _cursor++; }
+    }
+    final visible = {for (final d in _active) d.item.mergeOrigin ?? d.item: d};
+    final kept = <PlacedDanmaku>[];
+    _scrollTail.fillRange(0, _scrollTail.length, null);
+    _topUntil.fillRange(0, _topUntil.length, -1);
+    _bottomUntil.fillRange(0, _bottomUntil.length, -1);
+    _bucketCount = 0;
+    for (var i = next.lowerBound(_lastTime - math.max(config.fixedDuration, config.scrollDuration)); i < _cursor; i++) {
+      final item = next.items[i];
+      final old = visible.remove(item.mergeOrigin ?? item);
+      if (old == null) continue;
+      var placed = old;
+      if (item.text != old.item.text) {
+        onRetire?.call(old.item);
+        placed = PlacedDanmaku(item, old.lane, measure(item));
+      }
+      kept.add(placed);
+      if (_scrolls(item)) {
+        _scrollTail[placed.lane] = placed;
+      } else {
+        (item.mode == DanmakuMode.top ? _topUntil : _bottomUntil)[placed.lane] = item.time + config.fixedDuration;
+      }
+      if (item.time.floor() == _bucketSecond) _bucketCount++;
+    }
+    for (final old in visible.values) { onRetire?.call(old.item); }
+    _active..clear()..addAll(kept);
   }
 
   /// 跳转：清屏，游标移到 [time] 处（不回补已过去的弹幕）。

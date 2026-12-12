@@ -113,6 +113,27 @@ class SettingsGroup extends StatelessWidget {
   );
 }
 
+/// Defers expensive form controls while their document section is off screen.
+class SettingsControlScope extends InheritedWidget {
+  const SettingsControlScope({
+    super.key,
+    required this.enabled,
+    required super.child,
+  });
+
+  final bool enabled;
+
+  static bool enabledOf(BuildContext context) =>
+      context
+          .dependOnInheritedWidgetOfExactType<SettingsControlScope>()
+          ?.enabled ??
+      true;
+
+  @override
+  bool updateShouldNotify(SettingsControlScope oldWidget) =>
+      enabled != oldWidget.enabled;
+}
+
 /// The control moves below the description when there isn't room for both.
 class SettingsRow extends StatelessWidget {
   const SettingsRow({
@@ -165,6 +186,7 @@ class SettingsRow extends StatelessWidget {
       ],
     );
     final control = trailing;
+    final controlsEnabled = SettingsControlScope.enabledOf(context);
     return SettingsSearchTarget(
       title: title,
       description: searchDescription ?? description,
@@ -196,7 +218,9 @@ class SettingsRow extends StatelessWidget {
                       preferredWidth + AppSpacing.lg + 155 * scale;
                   final field = ConstrainedBox(
                     constraints: BoxConstraints(maxWidth: preferredWidth),
-                    child: control is SettingsSelect
+                    child: !controlsEnabled
+                        ? SizedBox(width: preferredWidth, height: 36)
+                        : control is SettingsSelect
                         ? control
                         : FocusOutline(color: p.focus, child: control),
                   );

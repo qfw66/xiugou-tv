@@ -9,9 +9,11 @@
 #include "desktop_integration.h"
 #include "native_playback_channel.h"
 #include "process_job.h"
+#include "java_firewall.h"
 #include "webdav_secrets_channel.h"
 
 #include "win32_window.h"
+#include "window_corner_policy.h"
 #include "window_fullscreen.h"
 
 class SiteDetailWebViewChannel;
@@ -42,6 +44,7 @@ class FlutterWindow : public Win32Window {
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
   bool custom_frame_client_ = false;
+  WindowCornerPolicy corner_policy_;
 
   std::unique_ptr<DesktopIntegration> desktop_integration_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
@@ -49,6 +52,7 @@ class FlutterWindow : public Win32Window {
 
   std::unique_ptr<native_playback::PlaybackChannel> native_playback_;
   std::unique_ptr<SiteDetailWebViewChannel> site_detail_webview_;
+  std::unique_ptr<JavaFirewallChannel> java_firewall_;
 
   // Keeps the process-job channel alive for the lifetime of the engine.
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>

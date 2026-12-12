@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../../core/player/hls_ad_analysis.dart';
 import '../../../core/segments/segment_models.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
@@ -99,9 +100,49 @@ List<SegmentMark> segmentMarksFor(SegmentsState state, int durationMs) {
   return marks;
 }
 
+/// Clipped times and coordinates on the original media timeline. Only the
+/// session's trusted intervals reach this mapper; hints never become marks.
+typedef AdTimelineRange = ({double start, double end, Duration from, Duration to});
+
+String? adTimelineLabel(List<AdTimelineRange> ranges, double? fraction) {
+  if (fraction == null) return null;
+  for (final range in ranges) {
+    if (range.start <= fraction && fraction < range.end) {
+      if (range.from == range.to) return '广告跳过点 ${formatSegmentTime(range.from.inMilliseconds)}';
+      return '广告 ${formatSegmentTime(range.from.inMilliseconds)}–${formatSegmentTime(range.to.inMilliseconds)}';
+    }
+  }
+  return null;
+}
+
+List<AdTimelineRange> adTimelineRanges(List<HlsAdInterval> intervals, Duration duration,
+    {HlsAdSplice? splice}) {
+  final us = duration.inMicroseconds;
+  if (us <= 0 || intervals.isEmpty) return const [];
+  final ranges = <AdTimelineRange>[];
+  if (splice != null) {
+    // A removed insert has no playable width. Keep a small cue on both tracks.
+    for (final cut in splice.cuts) {
+      final at = cut.at.inMicroseconds / us;
+      ranges.add((start: (at - .0015).clamp(0.0, 1.0),
+          end: (at + .0015).clamp(0.0, 1.0), from: cut.at, to: cut.at));
+    }
+    return ranges;
+  }
+  for (final interval in intervals) {
+    final from = interval.start.inMicroseconds.clamp(0, us);
+    final to = interval.end.inMicroseconds.clamp(0, us);
+    if (from >= to) continue;
+    ranges.add((start: from / us, end: to / us,
+      from: Duration(microseconds: from), to: Duration(microseconds: to)));
+  }
+  return ranges;
+}
+
 /// 进度条轨道：默认圆角轨道之上叠画片段色块（滑点仍画在最上层）。
 class SegmentTrackShape extends RoundedRectSliderTrackShape {
-  const SegmentTrackShape(this.marks);
+  const SegmentTrackShape(this.marks, {this.adRanges = const []});
+  final List<AdTimelineRange> adRanges;
   final List<SegmentMark> marks;
 
   @override
@@ -157,15 +198,26 @@ class SegmentTrackShape extends RoundedRectSliderTrackShape {
       canvas.restore();
     }
     layer(thumbCenter.dx, color(sliderTheme.disabledActiveTrackColor, sliderTheme.activeTrackColor));
-    for (final m in marks) {
-      final left = at(rtl ? m.end : m.start);
-      if (m.start == m.end) {
-        final tick = Rect.fromCenter(center: Offset(left, rect.center.dy),
-          width: 2, height: rect.height + 6);
-        canvas.drawRRect(RRect.fromRectAndRadius(tick, Radius.circular(tick.width / 2)),
-          Paint()..color = m.color);
-        continue;
+    // Ads remain visible on both the played and buffered sides. If a shared
+    // segment overlaps, keep its upper half and reserve the lower half for ads.
+    void paintAds({required bool lowerHalf}) {
+      if (adRanges.isEmpty) return;
+      canvas.save();
+      canvas.clipRRect(RRect.fromRectAndRadius(rect, radius));
+      final paint = Paint()..color = SegmentColors.ad;
+      for (final ad in adRanges) {
+        canvas.drawRect(Rect.fromLTRB(
+          at(rtl ? ad.end : ad.start), lowerHalf ? rect.center.dy : rect.top,
+          at(rtl ? ad.start : ad.end), rect.bottom,
+        ), paint);
       }
+      canvas.restore();
+    }
+    paintAds(lowerHalf: false);
+    if (marks.isEmpty) return;
+    for (final m in marks) {
+      if (m.start == m.end) continue;
+      final left = at(rtl ? m.end : m.start);
       final right = at(rtl ? m.start : m.end);
       canvas.drawRRect(
         RRect.fromLTRBR(left, rect.top, right < left + 2 ? left + 2 : right, rect.bottom,
@@ -173,13 +225,22 @@ class SegmentTrackShape extends RoundedRectSliderTrackShape {
         Paint()..color = m.color,
       );
     }
+    paintAds(lowerHalf: true);
+    for (final m in marks) {
+      if (m.start != m.end) continue;
+      final tick = Rect.fromCenter(center: Offset(at(m.start), rect.center.dy),
+        width: 2, height: rect.height + 6);
+      canvas.drawRRect(RRect.fromRectAndRadius(tick, Radius.circular(tick.width / 2)),
+        Paint()..color = m.color);
+    }
   }
 
   @override
-  bool operator ==(Object other) => other is SegmentTrackShape && listEquals(other.marks, marks);
+  bool operator ==(Object other) => other is SegmentTrackShape &&
+      listEquals(other.marks, marks) && listEquals(other.adRanges, adRanges);
 
   @override
-  int get hashCode => Object.hashAll(marks);
+  int get hashCode => Object.hash(Object.hashAll(marks), Object.hashAll(adRanges));
 }
 
 String formatSegmentTime(int ms) {

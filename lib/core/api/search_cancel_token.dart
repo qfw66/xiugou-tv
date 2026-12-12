@@ -10,6 +10,8 @@
 ///   调 `Call.cancel()`，把 jar 内部正在阻塞的那次网络请求一起中止，
 ///   以免 worker 继续占着线程池槽位（见 `CallRegistry`）。
 class SearchCancelToken {
+  SearchCancelToken({this.allowJavaFirewallRecovery = false});
+  final bool allowJavaFirewallRecovery;
   bool _cancelled = false;
   final List<void Function()> _listeners = <void Function()>[];
 

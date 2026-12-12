@@ -337,7 +337,7 @@ class CategoryFilterBar extends StatelessWidget {
                                   size: 16,
                                 ),
                                 style: IconButton.styleFrom(
-                                  minimumSize: const Size.square(28),
+                                  minimumSize: const Size.square(32),
                                   tapTargetSize:
                                       MaterialTapTargetSize.shrinkWrap,
                                   padding: EdgeInsets.zero,

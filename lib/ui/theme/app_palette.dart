@@ -1,12 +1,15 @@
 import 'package:flutter/material.dart';
 
 import '../../core/settings/models/appearance_preferences.dart';
+import '../../core/settings/models/custom_theme_style.dart';
 
 /// A 幕布的语义色；旧字段仅作为角色别名，避免迁移期间出现两套选中语义。
 @immutable
 class AppPalette extends ThemeExtension<AppPalette> {
   const AppPalette({
     this.classicBrightness,
+    this.brightness = Brightness.dark,
+    this.semanticOverrides = const {},
     required this.bg,
     required this.s1,
     required this.s2,
@@ -40,51 +43,59 @@ class AppPalette extends ThemeExtension<AppPalette> {
   final Color sourceInputSelection;
   final Brightness? classicBrightness;
   bool get classic => classicBrightness != null;
-  bool get _light =>
-      classic ? classicBrightness == Brightness.light : bg == light.bg;
+  final Brightness brightness;
+  final Map<String, Color> semanticOverrides;
+  bool get hasOverrides => semanticOverrides.isNotEmpty;
+  bool get _light => brightness == Brightness.light;
 
   Color get focus => selectionInk;
   Color get selectionOutline =>
-      _light ? const Color(0xFF759EE6) : const Color(0xFF627BA8);
+      semanticOverrides['selectionOutline'] ?? (_light ? const Color(0xFF759EE6) : const Color(0xFF627BA8));
   Color get background => bg;
   Color get panel => s1;
   Color get card => s2;
   Color get raised => s3;
-  Color get border => classic
+  Color get border => semanticOverrides['border'] ?? (classic
       ? (_light ? const Color(0xFFE2E2EA) : const Color(0xFF262634))
-      : line;
+      : line);
   Color get borderSubtle => line;
   Color get borderStrong => lineStrong;
   Color get divider => line;
   Color get textTitle =>
-      classic ? (_light ? const Color(0xFF14141A) : Colors.white) : t1;
+      semanticOverrides['textTitle'] ?? (classic ? (_light ? const Color(0xFF14141A) : Colors.white) : t1);
   Color get textMain => t1;
   Color get textBody => t2;
-  Color get textSub => classic
+  Color get textSub => semanticOverrides['textSub'] ?? (classic
       ? (_light ? const Color(0xFF5B5B6C) : const Color(0xFFA2A2B0))
-      : t3;
+      : t3);
   Color get textDim => t3;
   Color get accentInk => ink;
-  Color get selectionInk => classic
+  Color get selectionInk => semanticOverrides['selectionInk'] ?? (classic
       ? (_light ? const Color(0xFF1D4ED8) : const Color(0xFF83C4FF))
-      : ink;
+      : ink);
   Color get accentWash => wash;
-  Color get selectionFill => classic
+  Color get selectionFill => semanticOverrides['selectionFill'] ?? (classic
       ? (_light ? const Color(0xFFC5D9F8) : const Color(0xFF163A60))
-      : wash;
-  Color get onSelectionInk => classic && _light ? Colors.white : bg;
-  Color get hover => classic
+      : wash);
+  Color get onSelectionInk => semanticOverrides['onSelectionInk'] ?? (classic && _light ? Colors.white : bg);
+  Color get hover => semanticOverrides['hover'] ?? (classic
       ? (_light ? const Color(0xFFEDEDF3) : const Color(0xFF2A2A38))
-      : s3;
-  Color get pressed => classic
+      : s3);
+  Color get pressed => semanticOverrides['pressed'] ?? (classic
       ? (_light ? const Color(0xFFE3E3EC) : const Color(0xFF323242))
-      : wash;
-  Color get playerChrome => classic
+      : wash);
+  Color get playerChrome => semanticOverrides['playerChrome'] ?? (classic
       ? (_light ? const Color(0xE6FFFFFF) : const Color(0xCC000000))
-      : AppOverlay.panel;
-  Color get playerText => classic
+      : AppOverlay.panel);
+  Color get playerText => semanticOverrides['playerText'] ?? (classic
       ? (_light ? const Color(0xFF1B1B22) : Colors.white)
-      : AppOverlay.foreground;
+      : AppOverlay.foreground);
+  Color get glassBorder => semanticOverrides['glassBorder'] ?? (classic
+      ? (_light ? const Color(0x12000000) : const Color(0x1FFFFFFF)) : lineStrong);
+  Color get sidebarBackground => semanticOverrides['sidebarBackground'] ??
+      (classic && !_light ? const Color(0xFF131318) : s1);
+  Color get glassPill => semanticOverrides['glassPill'] ??
+      (classic ? const Color(0x99000000) : AppOverlay.chip);
 
   static const windowCloseHover = Color(0xFFE81123);
 
@@ -117,6 +128,7 @@ class AppPalette extends ThemeExtension<AppPalette> {
   );
 
   static const light = AppPalette(
+    brightness: Brightness.light,
     bg: Color(0xFFF4F5F7),
     s1: Color(0xFFFFFFFF),
     s2: Color(0xFFECEEF2),
@@ -147,6 +159,7 @@ class AppPalette extends ThemeExtension<AppPalette> {
   /// v1.2.0 d57c239 的真实色值，映射到当前语义角色。
   static const classicDark = AppPalette(
     classicBrightness: Brightness.dark,
+    brightness: Brightness.dark,
     bg: Color(0xFF101014),
     s1: Color(0xFF15151E),
     s2: Color(0xFF1B1B25),
@@ -176,6 +189,7 @@ class AppPalette extends ThemeExtension<AppPalette> {
 
   static const classicLight = AppPalette(
     classicBrightness: Brightness.light,
+    brightness: Brightness.light,
     bg: Color(0xFFF5F5F8),
     s1: Colors.white,
     s2: Colors.white,
@@ -213,8 +227,63 @@ class AppPalette extends ThemeExtension<AppPalette> {
     (AppearanceProfile.popular, Brightness.light) => light,
   };
 
+  /// Full effective roles, including the classic aliases consumed by widgets.
+  Map<String, int> toSemanticColors() => {
+    'bg': bg.toARGB32(), 's1': s1.toARGB32(), 's2': s2.toARGB32(),
+    's3': s3.toARGB32(), 'pop': pop.toARGB32(), 'raise': raise.toARGB32(),
+    'line': line.toARGB32(), 'lineStrong': lineStrong.toARGB32(), 'ctl': ctl.toARGB32(),
+    't1': t1.toARGB32(), 't2': t2.toARGB32(), 't3': t3.toARGB32(),
+    'accent': accent.toARGB32(), 'accentHover': accentHover.toARGB32(),
+    'onAccent': onAccent.toARGB32(), 'ink': ink.toARGB32(), 'wash': wash.toARGB32(),
+    'danger': danger.toARGB32(), 'dangerFill': dangerFill.toARGB32(),
+    'onDanger': onDanger.toARGB32(), 'success': success.toARGB32(),
+    'warning': warning.toARGB32(), 'live': live.toARGB32(), 'scrim': scrim.toARGB32(),
+    'sourceInputSelection': sourceInputSelection.toARGB32(),
+    'selectionOutline': selectionOutline.toARGB32(), 'border': border.toARGB32(),
+    'textTitle': textTitle.toARGB32(), 'textSub': textSub.toARGB32(),
+    'selectionInk': selectionInk.toARGB32(), 'selectionFill': selectionFill.toARGB32(),
+    'onSelectionInk': onSelectionInk.toARGB32(), 'hover': hover.toARGB32(),
+    'pressed': pressed.toARGB32(), 'playerChrome': playerChrome.toARGB32(),
+    'playerText': playerText.toARGB32(), 'glassBorder': glassBorder.toARGB32(),
+    'sidebarBackground': sidebarBackground.toARGB32(), 'glassPill': glassPill.toARGB32(),
+  };
+
+  static AppPalette fromStyle(CustomThemeStyle style, AppearanceProfile profile, Brightness brightness) {
+    final colors = brightness == Brightness.light ? style.light : style.dark;
+    Color color(String name) => Color(colors[name]!);
+    return AppPalette(
+      brightness: brightness,
+      classicBrightness: profile == AppearanceProfile.classic ? brightness : null,
+      semanticOverrides: Map.unmodifiable(colors.map((key, value) => MapEntry(key, Color(value)))),
+      bg: color('bg'), s1: color('s1'), s2: color('s2'), s3: color('s3'),
+      pop: color('pop'), raise: color('raise'), line: color('line'),
+      lineStrong: color('lineStrong'), ctl: color('ctl'), t1: color('t1'),
+      t2: color('t2'), t3: color('t3'), accent: color('accent'),
+      accentHover: color('accentHover'), onAccent: color('onAccent'),
+      ink: color('ink'), wash: color('wash'), danger: color('danger'),
+      dangerFill: color('dangerFill'), onDanger: color('onDanger'),
+      success: color('success'), warning: color('warning'), live: color('live'),
+      scrim: color('scrim'), sourceInputSelection: color('sourceInputSelection'),
+    );
+  }
+
   static AppPalette of(BuildContext context) =>
       Theme.of(context).extension<AppPalette>() ?? dark;
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    if (other is! AppPalette || brightness != other.brightness ||
+        classicBrightness != other.classicBrightness) {
+      return false;
+    }
+    final colors = toSemanticColors(), otherColors = other.toSemanticColors();
+    return colors.entries.every((entry) => otherColors[entry.key] == entry.value);
+  }
+
+  @override
+  int get hashCode => Object.hash(brightness, classicBrightness,
+      Object.hashAll(toSemanticColors().values));
 
   @override
   AppPalette copyWith() => this;
@@ -225,6 +294,11 @@ class AppPalette extends ThemeExtension<AppPalette> {
     Color mix(Color a, Color b) => Color.lerp(a, b, t)!;
     return AppPalette(
       classicBrightness: t < .5 ? classicBrightness : other.classicBrightness,
+      brightness: t < .5 ? brightness : other.brightness,
+      semanticOverrides: {
+        for (final key in {...semanticOverrides.keys, ...other.semanticOverrides.keys})
+          key: mix(Color(toSemanticColors()[key]!), Color(other.toSemanticColors()[key]!)),
+      },
       bg: mix(bg, other.bg),
       s1: mix(s1, other.s1),
       s2: mix(s2, other.s2),
@@ -274,11 +348,7 @@ abstract final class AppOverlay {
 
 extension AppPaletteContext on BuildContext {
   AppPalette get palette => AppPalette.of(this);
-  Color get glassBorder => palette.classic
-      ? (palette._light ? const Color(0x12000000) : const Color(0x1FFFFFFF))
-      : palette.lineStrong;
-  Color get sidebarBackground =>
-      palette.classic && !palette._light ? const Color(0xFF131318) : palette.s1;
-  Color get glassPill =>
-      palette.classic ? const Color(0x99000000) : AppOverlay.chip;
+  Color get glassBorder => palette.glassBorder;
+  Color get sidebarBackground => palette.sidebarBackground;
+  Color get glassPill => palette.glassPill;
 }

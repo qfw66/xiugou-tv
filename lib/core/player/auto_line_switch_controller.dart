@@ -3,6 +3,7 @@ import 'dart:async';
 import '../api/models/vod_models.dart';
 import 'line_switch_planner.dart';
 import 'models/player_state.dart';
+import 'playback_cache.dart';
 import 'playback_error_text.dart';
 import 'player_engine.dart';
 
@@ -45,6 +46,9 @@ class AutoLineSwitchController {
 
   StreamSubscription<PlaybackStatus>? _statusSubscription;
   StreamSubscription<Duration>? _positionSubscription;
+  StreamSubscription<VodCacheSample?>? _cacheSubscription;
+  final _stalls = _RepeatedCacheStalls();
+  bool _earlyWindowClosed = false;
   Timer? _timer;
 
   /// 排队换线时的播放位置：「错误后位置前进」要从这里算，不能从起播位置算。
@@ -88,7 +92,7 @@ class AutoLineSwitchController {
     required List<PlayFrom> sources,
     required int currentSourceIndex,
     required String currentSourceName,
-    required String episodeName,
+    required int episodeIndex,
     required String currentEpisodeUrl,
     required Set<String> tried,
     required int epoch,
@@ -97,6 +101,8 @@ class AutoLineSwitchController {
     if (_disposed) return;
     _session++;
     _exhaustedReported = false;
+    _stopCacheWatch();
+    _earlyWindowClosed = false;
     _cancelTimer();
     _attemptPending = false;
     final canReportExhausted = sources.length > 1 || _hasExhaustionHook;
@@ -108,14 +114,18 @@ class AutoLineSwitchController {
       sources: List.unmodifiable(sources),
       currentSourceIndex: currentSourceIndex,
       currentSourceName: currentSourceName,
-      episodeName: episodeName,
+      episodeIndex: episodeIndex,
       currentEpisodeUrl: currentEpisodeUrl,
-      tried: Set.unmodifiable(tried),
+      tried: Set.unmodifiable({...tried, lineSwitchKey(currentSourceIndex, currentSourceName)}),
       epoch: epoch,
       startPosition: startPosition,
     );
     _lastSeenPosition = null;
     _ensureSubscribed();
+    final cache = engine;
+    if (cache is PlaybackCacheRanges && _candidates(_armed!, buffering: true, max: 1).isNotEmpty) {
+      _cacheSubscription = (cache as PlaybackCacheRanges).vodCacheSamples.listen(_onCacheSample);
+    }
     if (engine.status == PlaybackStatus.error &&
         engine.position < startPosition + earlyWindow) {
       _scheduleAttempt(_later(startPosition, engine.position));
@@ -158,6 +168,7 @@ class AutoLineSwitchController {
   void disarm() {
     _session++;
     _exhaustedReported = false;
+    _stopCacheWatch();
     _cancelTimer();
     _attemptPending = false;
     _armed = null;
@@ -168,11 +179,31 @@ class AutoLineSwitchController {
     _positionSubscription ??= engine.positionStream.listen(_onPosition);
   }
 
+  void _stopCacheWatch() {
+    _cacheSubscription?.cancel();
+    _cacheSubscription = null;
+    _stalls.reset();
+  }
+
+  void _onCacheSample(VodCacheSample? sample) {
+    final armed = _armed;
+    if (armed == null || _disposed || _inFlight || sample == null ||
+        sample.fileSize < 16 * 1024 * 1024 * 1024 ||
+        engine.currentSpec?.isLive != false ||
+        (engine.status != PlaybackStatus.playing && engine.status != PlaybackStatus.buffering) ||
+        isEnabled?.call() == false || !canSwitch(armed.epoch)) {
+      _stalls.reset();
+      return;
+    }
+    if (_stalls.observe(sample)) unawaited(_attempt(buffering: true));
+  }
+
   void _onStatus(PlaybackStatus status) {
     final armed = _armed;
     if (armed == null || _inFlight || _disposed) return;
+    if (status != PlaybackStatus.playing && status != PlaybackStatus.buffering) _stalls.reset();
     if (status == PlaybackStatus.error) {
-      if (engine.position >= armed.startPosition + earlyWindow) return;
+      if (_earlyWindowClosed || engine.position >= armed.startPosition + earlyWindow) return;
       // 基准不低于起播位置：续播 seek 到位前就报错时，与原口径一致。
       _scheduleAttempt(_later(
           armed.startPosition, _lastSeenPosition ?? armed.startPosition));
@@ -191,7 +222,9 @@ class AutoLineSwitchController {
     if (position >= armed.startPosition + earlyWindow) {
       // 已经看到有效内容：晚期错误不再自动换线。
       _cancelTimer();
-      _armed = null;
+      _earlyWindowClosed = true;
+      _attemptPending = false;
+      if (_cacheSubscription == null) _armed = null;
       return;
     }
     final base = _timerBase;
@@ -203,25 +236,31 @@ class AutoLineSwitchController {
     }
   }
 
-  Future<void> _attempt() async {
-    _timer = null;
-    _timerBase = null;
+  Future<void> _attempt({bool buffering = false}) async {
+    if (!buffering) {
+      _timer = null;
+      _timerBase = null;
+    }
     final armed = _armed;
     if (armed == null || _inFlight || _disposed) return;
     if (!canSwitch(armed.epoch)) {
       // Timer is already elapsed. Keep the intent so a transient switching gate
       // cannot consume the only error event from the engine.
-      _attemptPending = true;
+      if (!buffering) _attemptPending = true;
       return;
     }
 
     final position = engine.position;
-    if (position >= armed.startPosition + earlyWindow) return;
+    if (!buffering && (_earlyWindowClosed || position >= armed.startPosition + earlyWindow)) return;
 
     final session = _session;
-    final useExhaustionHook = _hasExhaustionHook;
-    final candidates = _candidates(armed);
+    final useExhaustionHook = !buffering && _hasExhaustionHook;
+    final candidates = _candidates(armed, buffering: buffering);
     if (candidates.isEmpty) {
+      if (buffering) {
+        _stopCacheWatch();
+        return;
+      }
       if (!useExhaustionHook) {
         if (armed.sources.length > 1) onNotice(_defaultExhaustedNotice(armed));
         return;
@@ -230,16 +269,16 @@ class AutoLineSwitchController {
       return;
     }
 
+    _stalls.reset();
     _inFlight = true;
     onBusyChanged?.call(true);
     try {
       final tried = {...armed.tried};
       for (final candidate in candidates) {
-        if (!canSwitch(armed.epoch)) return;
-        final basis = candidate.matchedBy == LineMatchKind.normalizedName
-            ? '（集名归一化匹配）'
-            : '';
-        onNotice('线路「${armed.currentSourceName}」不可用，'
+        if (!canSwitch(armed.epoch) || (buffering && isEnabled?.call() == false)) return;
+        const basis = '（按选集顺序匹配）';
+        final reason = buffering ? '反复缓冲' : '不可用';
+        onNotice('线路「${armed.currentSourceName}」$reason，'
             '正在尝试「${candidate.source.name}」$basis…');
         final switched = await onCandidate(candidate, position, armed.epoch);
         if (session != _session || !canSwitch(armed.epoch)) return;
@@ -249,6 +288,7 @@ class AutoLineSwitchController {
           _armed = armed.copyWith(
             currentSourceIndex: candidate.sourceIndex,
             currentSourceName: candidate.source.name,
+            episodeIndex: candidate.episodeIndex,
             currentEpisodeUrl: candidate.episode.url,
             tried: {...tried},
           );
@@ -270,14 +310,15 @@ class AutoLineSwitchController {
     }
   }
 
-  List<LineCandidate> _candidates(_ArmedState armed, {int max = 2}) =>
+  List<LineCandidate> _candidates(_ArmedState armed, {int max = 2, bool buffering = false}) =>
       planLineCandidates(
         sources: armed.sources,
         currentSourceIndex: armed.currentSourceIndex,
-        episodeName: armed.episodeName,
+        episodeIndex: armed.episodeIndex,
         currentEpisodeUrl: armed.currentEpisodeUrl,
         tried: armed.tried,
         maxCandidates: max,
+        forBuffering: buffering,
       );
 
   /// 同站线路真正耗尽后的唯一出口：每次会话最多回调一次。
@@ -322,6 +363,7 @@ class AutoLineSwitchController {
     _disposed = true;
     _session++;
     _exhaustedReported = false;
+    _stopCacheWatch();
     _cancelTimer();
     _attemptPending = false;
     _armed = null;
@@ -331,12 +373,44 @@ class AutoLineSwitchController {
     _positionSubscription = null;
   }
 }
+/// Two distinct native cache pauses, each lasting at least two seconds,
+/// within one minute. A missing poll cannot turn app suspension into a stall.
+class _RepeatedCacheStalls {
+  Duration? _lastPoll;
+  Duration? _stallStart;
+  Duration? _lastConfirmed;
+  bool _confirmed = false;
+
+  void reset() {
+    _lastPoll = _stallStart = _lastConfirmed = null;
+    _confirmed = false;
+  }
+
+  bool observe(VodCacheSample sample) {
+    final now = sample.elapsed;
+    final last = _lastPoll;
+    if (last != null && (now < last || now - last > const Duration(seconds: 1))) reset();
+    _lastPoll = now;
+    if (!sample.pausedForCache) {
+      _stallStart = null;
+      _confirmed = false;
+      return false;
+    }
+    _stallStart ??= now;
+    if (_confirmed || now - _stallStart! < const Duration(seconds: 2)) return false;
+    _confirmed = true;
+    final previous = _lastConfirmed;
+    _lastConfirmed = now;
+    return previous != null && now - previous <= const Duration(minutes: 1);
+  }
+}
+
 
 class _ArmedState {
   final List<PlayFrom> sources;
   final int currentSourceIndex;
   final String currentSourceName;
-  final String episodeName;
+  final int episodeIndex;
   final String currentEpisodeUrl;
   final Set<String> tried;
   final int epoch;
@@ -346,7 +420,7 @@ class _ArmedState {
     required this.sources,
     required this.currentSourceIndex,
     required this.currentSourceName,
-    required this.episodeName,
+    required this.episodeIndex,
     required this.currentEpisodeUrl,
     required this.tried,
     required this.epoch,
@@ -356,6 +430,7 @@ class _ArmedState {
   _ArmedState copyWith({
     int? currentSourceIndex,
     String? currentSourceName,
+    int? episodeIndex,
     String? currentEpisodeUrl,
     Set<String>? tried,
     int? epoch,
@@ -364,7 +439,7 @@ class _ArmedState {
       sources: sources,
       currentSourceIndex: currentSourceIndex ?? this.currentSourceIndex,
       currentSourceName: currentSourceName ?? this.currentSourceName,
-      episodeName: episodeName,
+      episodeIndex: episodeIndex ?? this.episodeIndex,
       currentEpisodeUrl: currentEpisodeUrl ?? this.currentEpisodeUrl,
       tried: tried ?? this.tried,
       epoch: epoch ?? this.epoch,

@@ -38,6 +38,12 @@ class AboutPanel extends StatefulWidget {
   static const String sourceCodeUrl = 'https://github.com/qfw66/xiugou-tv';
   static const String issuesUrl = 'https://github.com/qfw66/xiugou-tv/issues';
   static const String telegramUrl = 'https://t.me/+Z-8NGECyhdkzMDVl';
+  static const String qqGroupNumber = '906197618';
+  static const String qqGroupUrl =
+      'http://qm.qq.com/cgi-bin/qm/qr?_wv=1027'
+      '&k=VSWhghwvdB4F5lcQIxg3upTLWUxiKM44'
+      '&authKey=1uRA6fyah9OH9e9Qd%2BL18uHlDO9m6Kcm0IVHAWPoR9yqXywtRgjC83EItHLe4IkG'
+      '&noverify=0&group_code=906197618';
 
   @override
   State<AboutPanel> createState() => _AboutPanelState();
@@ -114,6 +120,21 @@ class _AboutPanelState extends State<AboutPanel> {
       return true;
     } catch (_) {
       return false;
+    }
+  }
+
+  Future<void> _copyQQGroupNumber() async {
+    try {
+      await Clipboard.setData(
+        const ClipboardData(text: AboutPanel.qqGroupNumber),
+      );
+      if (mounted) {
+        showAppMessage('QQ群号已复制：${AboutPanel.qqGroupNumber}');
+      }
+    } catch (_) {
+      if (mounted) {
+        showAppMessage('群号复制失败，请重试', type: AppMessageType.error);
+      }
     }
   }
 
@@ -386,6 +407,22 @@ class _AboutPanelState extends State<AboutPanel> {
               onTap: () => unawaited(_open(AboutPanel.telegramUrl)),
               tooltip: AboutPanel.telegramUrl,
             ),
+            AboutLine(
+              key: const ValueKey('about-qq-group'),
+              label: 'QQ 反馈群',
+              description: '左键打开群聊，右键复制群号',
+              leadingIcon: Icons.groups_outlined,
+              onTap: () => unawaited(_open(AboutPanel.qqGroupUrl)),
+              onSecondaryTap: () => unawaited(_copyQQGroupNumber()),
+              trailing: Text(
+                AboutPanel.qqGroupNumber,
+                style: TextStyle(
+                  fontSize: AppType.body,
+                  color: palette.textSub,
+                ),
+              ),
+              tooltip: '打开 QQ 反馈群；右键复制群号 ${AboutPanel.qqGroupNumber}',
+            ),
             SettingsRow(
               title: '错误日志',
               description: '仅记录本次运行，关闭软件后清空。',
@@ -425,11 +462,6 @@ class _AboutPanelState extends State<AboutPanel> {
                 ),
               ),
             ),
-            if (kDebugMode)
-              AboutLine(
-                label: '幕布组件总览',
-                onTap: () => unawaited(showCurtainGallery(context)),
-              ),
           ],
         ),
         if (widget.onResetAll != null)

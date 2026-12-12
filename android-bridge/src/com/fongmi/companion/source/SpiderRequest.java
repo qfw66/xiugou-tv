@@ -9,7 +9,10 @@ package com.fongmi.companion.source;
  * @param ext      已应用默认值后的 ext（可为 null）
  * @param jar      站点或全局 spider jar 地址（可为 null）
  */
-public record SpiderRequest(String siteKey, String api, String cleanApi, String ext, String jar) {
+public record SpiderRequest(String siteKey, String api, String cleanApi, String ext, String jar, String originalKey) {
+    public SpiderRequest(String siteKey, String api, String cleanApi, String ext, String jar) {
+        this(siteKey, api, cleanApi, ext, jar, siteKey);
+    }
 
     /** 是否声明了 jar。 */
     public boolean hasJar() {

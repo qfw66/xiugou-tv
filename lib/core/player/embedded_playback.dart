@@ -22,8 +22,7 @@ abstract interface class _NativeMediaRelay {
 
 typedef _NativeInput = ({String? source, String? reason, _RelaySource? relay});
 
-const _mfHlsRequestUnsupported =
-    'Media Foundation 暂不支持此 HLS 请求方式，请使用 MDK 或 mpv';
+const _mfHlsRequestUnsupported = 'Media Foundation 暂不支持此 HLS 请求方式，请使用 mpv';
 
 bool _mfDirectHls(MediaPlaySpec spec, Uri origin) =>
     origin.isScheme('https') &&
@@ -35,8 +34,7 @@ bool _mfDirectHls(MediaPlaySpec spec, Uri origin) =>
     HttpClientFactory.resolver == null;
 
 enum NativePlaybackBackend {
-  mf('Media Foundation'),
-  mdk('MDK');
+  mf('Media Foundation');
 
   const NativePlaybackBackend(this.label);
   final String label;
@@ -155,6 +153,7 @@ class EmbeddedPlaybackChannel {
     if (localRoute == _LocalMediaRoute.fixed &&
         extension != null &&
         !origin.hasQuery &&
+        (!HttpClientFactory.hasExplicitOutboundProxy || _isLoopback(origin)) &&
         (headers == null || headers.isEmpty)) {
       return (source: source, reason: null, relay: null);
     }

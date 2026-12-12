@@ -92,7 +92,7 @@ class _SelectionGroup<T> extends StatelessWidget {
                   textStyle: WidgetStatePropertyAll(
                     Theme.of(context).textTheme.labelLarge,
                   ),
-                  minimumSize: WidgetStatePropertyAll(Size(24, tabs ? 40 : 28)),
+                  minimumSize: WidgetStatePropertyAll(Size(32, tabs ? 40 : 32)),
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   padding: const WidgetStatePropertyAll(
                     EdgeInsets.symmetric(horizontal: 12),
@@ -192,7 +192,7 @@ class CurtainTab extends StatelessWidget {
           onPressed: onPressed,
           style: ButtonStyle(
             animationDuration: Duration.zero,
-            minimumSize: const WidgetStatePropertyAll(Size(24, 40)),
+            minimumSize: const WidgetStatePropertyAll(Size(32, 40)),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             padding: const WidgetStatePropertyAll(EdgeInsets.zero),
             foregroundColor: WidgetStateProperty.fromMap({

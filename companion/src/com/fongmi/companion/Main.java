@@ -25,6 +25,7 @@ public class Main {
         int port = 0; // 0 = 由系统分配空闲端口
         boolean stdinWatch = false; // --stdin-watch=on 启用，默认关闭（见类注释）
         long parentPid = -1L; // --parent-pid=<n>：父进程 pid 看门狗
+        String proxyMode = "legacy", httpProxy = "", httpsProxy = "";
         for (String arg : args) {
             if (arg.startsWith("--port=")) {
                 try {
@@ -49,8 +50,13 @@ public class Main {
                     System.out.println("[SelfCheck] toggle=on");
                 }
             } else if (arg.startsWith("--fallback-proxy=")) {
-                // §59 直连失败再走系统代理；须在 AndroidBridge.install() / 任何 OkHttp 之前安装。
-                FallbackProxySelector.install(arg.substring("--fallback-proxy=".length()));
+                httpProxy = httpsProxy = arg.substring("--fallback-proxy=".length());
+            } else if (arg.startsWith("--proxy-mode=")) {
+                proxyMode = arg.substring("--proxy-mode=".length());
+            } else if (arg.startsWith("--http-proxy=")) {
+                httpProxy = arg.substring("--http-proxy=".length());
+            } else if (arg.startsWith("--https-proxy=")) {
+                httpsProxy = arg.substring("--https-proxy=".length());
             } else if (arg.startsWith("--stdin-watch=")) {
                 // 与 --self-check 同口径：只有显式 on/true/1 才启用，缺省关闭。
                 String value = arg.substring("--stdin-watch=".length()).trim();
@@ -59,6 +65,8 @@ public class Main {
                         || "1".equals(value);
             }
         }
+
+        FallbackProxySelector.configure(proxyMode, httpProxy, httpsProxy);
 
         // 安装 Android 运行时补丁（AES/CBC/PKCS7Padding 等），幂等。
         AndroidBridge.install();

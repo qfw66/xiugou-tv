@@ -1,6 +1,9 @@
 import '../../danmaku/danmaku_settings.dart';
 import '../../settings/models/external_player_settings.dart';
 import '../../settings/models/player_shortcut_bindings.dart';
+import 'corner_osd_settings.dart';
+
+export 'corner_osd_settings.dart';
 
 /// 可选项：显示名 + mpv 取值
 class PlayerOption {
@@ -8,6 +11,13 @@ class PlayerOption {
   final String label;
 
   const PlayerOption(this.value, this.label);
+}
+
+enum HlsAdMode {
+  off('关闭'), analyze('仅分析'), autoSkip('自动跳过');
+
+  const HlsAdMode(this.label);
+  final String label;
 }
 
 /// 播放器与解码首选项（持久化于 %APPDATA%/XiugouTV/player_settings.json）。
@@ -54,6 +64,10 @@ class PlayerSettings {
   /// 关掉后回到「始终显示标题栏」的传统布局。
   final bool hideWindowTitleBar;
 
+  /// 下一次主动打开影片时使用专用播放进程，不改变当前会话。
+  final bool independentPlaybackWindow;
+  final bool multiplePlaybackWindows;
+
   /// 点播弹幕总开关（§43）。默认 true；播放器内「弹」按钮只影响当前播放，
   /// 这里是每次起播的初始状态。
   final bool danmakuEnabled;
@@ -64,6 +78,11 @@ class PlayerSettings {
   /// 共享片段（§44）：2 人以上确认的片段是否自动跳过 / 静音。默认 true；
   /// 关闭后共享片段只在「片段」抽屉里列出，1 票的提示胶囊照常出现。
   final bool segmentsAutoApply;
+  /// HLS 广告识别模式。默认自动跳过，保留已保存的模式。
+  final HlsAdMode hlsAdMode;
+
+  /// 是否显示时间轴上的广告标记。默认开启，不改变识别与跳过模式。
+  final bool showHlsAdTimeline;
 
   /// §51 底栏隐藏后贴窗口底边的常驻细进度线。默认 true（保持原有观感）；
   /// 关闭后控制条收起时画面底部不再留任何线条。
@@ -74,6 +93,7 @@ class PlayerSettings {
 
   /// 在播放器左上角显示实际视频宽高。默认关闭；尺寸未知时不显示。
   final bool showResolution;
+  final CornerOsdSettings cornerOsd;
 
   /// §14 起播早期出错时自动尝试备用线路。默认 true（与此前常开行为一致）；
   /// 关闭后出错只提示，由用户在线路抽屉里手动换。
@@ -81,6 +101,10 @@ class PlayerSettings {
 
   /// 同站备用线路耗尽时尝试其他站点，默认关闭。
   final bool autoCrossSiteSwitch;
+
+  /// 资源失效或详情不可用时自动按片名跳转搜索，默认开启。
+  /// 关闭后仅提示并保留当前页面，不影响手动搜索或自动换线路。
+  final bool autoSearchOnResourceFailure;
 
   /// 点播自然结束或到达自定义片尾点时，是否接着播放下一集。
   final bool autoPlayNextEpisode;
@@ -135,14 +159,20 @@ class PlayerSettings {
     this.gamma = 0,
     this.cacheSecs = 30,
     this.hideWindowTitleBar = true,
+    this.independentPlaybackWindow = false,
+    this.multiplePlaybackWindows = false,
     this.danmakuEnabled = true,
     this.danmaku = DanmakuSettings.defaults,
     this.segmentsAutoApply = true,
+    this.hlsAdMode = HlsAdMode.autoSkip,
+    this.showHlsAdTimeline = true,
     this.showMiniProgress = true,
     this.showPlaybackTitleLogo = true,
     this.showResolution = false,
+    this.cornerOsd = CornerOsdSettings.defaults,
     this.autoLineSwitch = true,
     this.autoCrossSiteSwitch = false,
+    this.autoSearchOnResourceFailure = true,
     this.autoPlayNextEpisode = true,
     this.preloadNextEpisode = true,
     this.nextEpisodePreloadProgressPercent =
@@ -272,14 +302,20 @@ class PlayerSettings {
       cacheSecs: integer('cacheSecs', 30, minCacheSecs, maxCacheSecs),
       // 缺字段（旧配置文件）按默认 true 处理；只有显式 false 才关闭。
       hideWindowTitleBar: json['hideWindowTitleBar'] != false,
+      independentPlaybackWindow: json['independentPlaybackWindow'] == true,
+      multiplePlaybackWindows: json['multiplePlaybackWindows'] == true,
       danmakuEnabled: json['danmakuEnabled'] != false,
       danmaku: DanmakuSettings.fromJson(json['danmaku']),
       segmentsAutoApply: json['segmentsAutoApply'] != false,
+      hlsAdMode: HlsAdMode.values.asNameMap()[json['hlsAdMode']] ?? HlsAdMode.autoSkip,
+      showHlsAdTimeline: json['showHlsAdTimeline'] != false,
       showMiniProgress: json['showMiniProgress'] != false,
       showPlaybackTitleLogo: json['showPlaybackTitleLogo'] != false,
       showResolution: json['showResolution'] == true,
+      cornerOsd: CornerOsdSettings.fromJson(json['cornerOsd']),
       autoLineSwitch: json['autoLineSwitch'] != false,
       autoCrossSiteSwitch: json['autoCrossSiteSwitch'] == true,
+      autoSearchOnResourceFailure: json['autoSearchOnResourceFailure'] != false,
       autoPlayNextEpisode: json['autoPlayNextEpisode'] != false,
       preloadNextEpisode: json['preloadNextEpisode'] != false,
       nextEpisodePreloadProgressPercent: preloadInteger(
@@ -322,14 +358,20 @@ class PlayerSettings {
         'gamma': gamma,
         'cacheSecs': cacheSecs,
         'hideWindowTitleBar': hideWindowTitleBar,
+        'independentPlaybackWindow': independentPlaybackWindow,
+        'multiplePlaybackWindows': multiplePlaybackWindows,
         'danmakuEnabled': danmakuEnabled,
         'danmaku': danmaku.toJson(),
         'segmentsAutoApply': segmentsAutoApply,
+        'hlsAdMode': hlsAdMode.name,
+        'showHlsAdTimeline': showHlsAdTimeline,
         'showMiniProgress': showMiniProgress,
         'showPlaybackTitleLogo': showPlaybackTitleLogo,
         'showResolution': showResolution,
+        'cornerOsd': cornerOsd.toJson(),
         'autoLineSwitch': autoLineSwitch,
         'autoCrossSiteSwitch': autoCrossSiteSwitch,
+        'autoSearchOnResourceFailure': autoSearchOnResourceFailure,
         'autoPlayNextEpisode': autoPlayNextEpisode,
         'preloadNextEpisode': preloadNextEpisode,
         'nextEpisodePreloadProgressPercent': nextEpisodePreloadProgressPercent,
@@ -383,14 +425,20 @@ class PlayerSettings {
     int? gamma,
     int? cacheSecs,
     bool? hideWindowTitleBar,
+    bool? independentPlaybackWindow,
+    bool? multiplePlaybackWindows,
     bool? danmakuEnabled,
     DanmakuSettings? danmaku,
     bool? segmentsAutoApply,
+    HlsAdMode? hlsAdMode,
+    bool? showHlsAdTimeline,
     bool? showMiniProgress,
     bool? showPlaybackTitleLogo,
     bool? showResolution,
+    CornerOsdSettings? cornerOsd,
     bool? autoLineSwitch,
     bool? autoCrossSiteSwitch,
+    bool? autoSearchOnResourceFailure,
     bool? autoPlayNextEpisode,
     bool? preloadNextEpisode,
     int? nextEpisodePreloadProgressPercent,
@@ -416,14 +464,21 @@ class PlayerSettings {
       gamma: gamma ?? this.gamma,
       cacheSecs: cacheSecs ?? this.cacheSecs,
       hideWindowTitleBar: hideWindowTitleBar ?? this.hideWindowTitleBar,
+      independentPlaybackWindow: independentPlaybackWindow ?? this.independentPlaybackWindow,
+      multiplePlaybackWindows: multiplePlaybackWindows ?? this.multiplePlaybackWindows,
       danmakuEnabled: danmakuEnabled ?? this.danmakuEnabled,
       danmaku: danmaku ?? this.danmaku,
       segmentsAutoApply: segmentsAutoApply ?? this.segmentsAutoApply,
+      hlsAdMode: hlsAdMode ?? this.hlsAdMode,
+      showHlsAdTimeline: showHlsAdTimeline ?? this.showHlsAdTimeline,
       showMiniProgress: showMiniProgress ?? this.showMiniProgress,
       showPlaybackTitleLogo: showPlaybackTitleLogo ?? this.showPlaybackTitleLogo,
       showResolution: showResolution ?? this.showResolution,
+      cornerOsd: cornerOsd ?? this.cornerOsd,
       autoLineSwitch: autoLineSwitch ?? this.autoLineSwitch,
       autoCrossSiteSwitch: autoCrossSiteSwitch ?? this.autoCrossSiteSwitch,
+      autoSearchOnResourceFailure:
+          autoSearchOnResourceFailure ?? this.autoSearchOnResourceFailure,
       autoPlayNextEpisode: autoPlayNextEpisode ?? this.autoPlayNextEpisode,
       preloadNextEpisode: preloadNextEpisode ?? this.preloadNextEpisode,
       nextEpisodePreloadProgressPercent:
@@ -456,14 +511,20 @@ class PlayerSettings {
       other.gamma == gamma &&
       other.cacheSecs == cacheSecs &&
       other.hideWindowTitleBar == hideWindowTitleBar &&
+      other.independentPlaybackWindow == independentPlaybackWindow &&
+      other.multiplePlaybackWindows == multiplePlaybackWindows &&
       other.danmakuEnabled == danmakuEnabled &&
       other.danmaku == danmaku &&
       other.segmentsAutoApply == segmentsAutoApply &&
+      other.hlsAdMode == hlsAdMode &&
+      other.showHlsAdTimeline == showHlsAdTimeline &&
       other.showMiniProgress == showMiniProgress &&
       other.showPlaybackTitleLogo == showPlaybackTitleLogo &&
       other.showResolution == showResolution &&
+      other.cornerOsd == cornerOsd &&
       other.autoLineSwitch == autoLineSwitch &&
       other.autoCrossSiteSwitch == autoCrossSiteSwitch &&
+      other.autoSearchOnResourceFailure == autoSearchOnResourceFailure &&
       other.autoPlayNextEpisode == autoPlayNextEpisode &&
       other.preloadNextEpisode == preloadNextEpisode &&
       other.nextEpisodePreloadProgressPercent == nextEpisodePreloadProgressPercent &&
@@ -479,7 +540,10 @@ class PlayerSettings {
   int get hashCode => Object.hashAll([hwdec, defaultVolume, defaultRate, audioChannels, audioDelayMs,
       toneMapping, scale, brightness, contrast, saturation, gamma, cacheSecs, hideWindowTitleBar,
       danmakuEnabled, danmaku, segmentsAutoApply, showMiniProgress, showPlaybackTitleLogo,
-      showResolution, autoLineSwitch, autoCrossSiteSwitch, autoPlayNextEpisode, preloadNextEpisode,
+      hlsAdMode, showHlsAdTimeline, showResolution, cornerOsd, autoLineSwitch, autoCrossSiteSwitch,
+      autoSearchOnResourceFailure,
+      autoPlayNextEpisode, preloadNextEpisode,
       nextEpisodePreloadProgressPercent, nextEpisodePreloadBufferMiB, holdRate, shortcuts,
-      externalPlayer, autoHideCursor, browserHeaders, autoDetectLiveDirectMode]);
+      externalPlayer, autoHideCursor, browserHeaders, autoDetectLiveDirectMode,
+      independentPlaybackWindow, multiplePlaybackWindows]);
 }

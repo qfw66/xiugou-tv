@@ -104,8 +104,6 @@ class _NativePlaybackChoicesState extends State<NativePlaybackChoices> {
                                   ? '正在检查…'
                                   : available.data!.contains(backend)
                                   ? _reason(backend)
-                                  : backend == NativePlaybackBackend.mdk
-                                  ? 'MDK 运行库不可用'
                                   : 'Windows 媒体组件不可用';
                               return ListTile(
                                 key: ValueKey(

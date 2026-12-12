@@ -658,8 +658,8 @@ class _PrototypeChannelRowState extends State<_PrototypeChannelRow> {
             style: IconButton.styleFrom(
               foregroundColor: color ?? p.t2,
               hoverColor: p.s3,
-              fixedSize: const Size.square(28),
-              minimumSize: const Size.square(28),
+              fixedSize: const Size.square(32),
+              minimumSize: const Size.square(32),
               padding: EdgeInsets.zero,
               visualDensity: VisualDensity.standard,
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,

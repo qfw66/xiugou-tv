@@ -22,32 +22,72 @@ class HttpClientFactory {
   HttpClientFactory._();
 
   static DohResolver? _resolver;
-  static OutboundProxyRouting _proxyRouting =
-      const OutboundProxyRouting(NetworkPreferences());
+  // Hosts without a settings repository can still supply their own transport.
+  static OutboundProxyRouting? _proxyRouting;
 
-  static bool get hasExplicitOutboundProxy => _proxyRouting.isExplicit;
+  static bool get hasExplicitOutboundProxy =>
+      _proxyRouting?.isExplicit ?? false;
+  static int _outboundProxyRevision = 0;
+  static int get outboundProxyRevision => _outboundProxyRevision;
 
   /// [systemProxy] overrides the raw Windows manual server reader in tests.
   static void configureOutboundProxy(
     NetworkPreferences preferences, {
     String? Function()? systemProxy,
   }) {
-    _proxyRouting = systemProxy == null
+    final previous = _proxyRouting;
+    final next = systemProxy == null
         ? OutboundProxyRouting(preferences)
         : OutboundProxyRouting(preferences, systemProxy: systemProxy);
+    if (previous == null ||
+        previous.preferences.proxyMode != preferences.proxyMode ||
+        previous.preferences.proxyMode == OutboundProxyMode.manual &&
+            previous.preferences.manualProxyEndpoint !=
+                preferences.manualProxyEndpoint ||
+        previous.systemProxyServer != next.systemProxyServer) {
+      _outboundProxyRevision++;
+    }
+    _proxyRouting = next;
   }
 
-  static String _findProxy(Uri uri, [String? Function()? legacyProxy]) =>
-      _proxyRouting.forRequest(uri, legacyRoute: () => legacyProxy == null
-          ? HttpClient.findProxyFromEnvironment(uri)
-          : pacFor(legacyProxy()));
+  static Map<String, String> companionProxyPolicy({String? legacyProxy}) {
+    final routing = _proxyRouting;
+    if (routing != null) {
+      return routing.companionPolicy(legacyProxy: legacyProxy);
+    }
+    final address =
+        NetworkPreferences.parseCustomProxyAddress(legacyProxy ?? '')?.authority ??
+            '';
+    return {'mode': 'legacy', 'http': address, 'https': address};
+  }
+
+  /// Null preserves the implicit native default; an empty value clears it.
+  static String? mediaProxyFor(Uri uri, {String? Function()? legacyProxy}) {
+    if (uri.host.isEmpty || OutboundProxyRouting.isLoopback(uri)) return '';
+    final routing = _proxyRouting;
+    if (routing == null || !routing.isExplicit) return legacyProxy?.call();
+    final route = routing.forRequest(uri, legacyRoute: () => 'DIRECT');
+    return route == 'DIRECT' ? '' : route.substring('PROXY '.length);
+  }
+
+  static String _findProxy(Uri uri, [String? Function()? legacyProxy]) {
+    String legacyRoute() => legacyProxy == null
+        ? HttpClient.findProxyFromEnvironment(uri)
+        : pacFor(legacyProxy());
+    final routing = _proxyRouting;
+    return routing == null
+        ? legacyRoute()
+        : routing.forRequest(uri, legacyRoute: legacyRoute);
+  }
 
   /// The verification WebView opens the same site through the same HTTP route.
   static String siteWebViewProxyFor(Uri uri) {
     final route = _findProxy(uri).split(';').first.trim();
     if (route == 'DIRECT') return route;
     if (route.startsWith('PROXY ')) {
-      final endpoint = NetworkPreferences.parseCustomProxyAddress(route.substring(6));
+      final endpoint = NetworkPreferences.parseCustomProxyAddress(
+        route.substring(6),
+      );
       if (endpoint != null) return endpoint.authority;
     }
     throw StateError('内置网页不支持当前代理地址');
@@ -89,13 +129,18 @@ class HttpClientFactory {
     String? userAgent,
     String? Function()? proxy,
     bool directOnly = false,
+    bool bypassLoopback = false,
     SecurityContext? context,
   }) {
     final client = HttpClient(context: context);
     if (connectionTimeout != null) client.connectionTimeout = connectionTimeout;
     if (idleTimeout != null) client.idleTimeout = idleTimeout;
     if (userAgent != null) client.userAgent = userAgent;
-    client.findProxy = directOnly ? (_) => 'DIRECT' : (uri) => _findProxy(uri, proxy);
+    client.findProxy = directOnly
+        ? (_) => 'DIRECT'
+        : (uri) => bypassLoopback && OutboundProxyRouting.isLoopback(uri)
+              ? 'DIRECT'
+              : _findProxy(uri, proxy);
     client.connectionFactory = (uri, proxyHost, proxyPort) =>
         _connect(uri, proxyHost, proxyPort, context);
     return client;
@@ -113,14 +158,19 @@ class HttpClientFactory {
   static Dio createDio(BaseOptions options, {String? Function()? proxy}) =>
       _createDio(options, proxy: proxy);
 
-  static Dio _createDio(BaseOptions options, {
+  static Dio _createDio(
+    BaseOptions options, {
     String? Function()? proxy,
     bool directOnly = false,
   }) {
     final dio = Dio(options);
-    dio.httpClientAdapter = IOHttpClientAdapter(createHttpClient: () =>
-        createHttpClient(idleTimeout: dioDefaultIdleTimeout,
-            proxy: proxy, directOnly: directOnly));
+    dio.httpClientAdapter = IOHttpClientAdapter(
+      createHttpClient: () => createHttpClient(
+        idleTimeout: dioDefaultIdleTimeout,
+        proxy: proxy,
+        directOnly: directOnly,
+      ),
+    );
     return dio;
   }
 
@@ -129,7 +179,11 @@ class HttpClientFactory {
       _createDio(options, directOnly: true);
 
   static Future<ConnectionTask<Socket>> _connect(
-      Uri uri, String? proxyHost, int? proxyPort, SecurityContext? context) async {
+    Uri uri,
+    String? proxyHost,
+    int? proxyPort,
+    SecurityContext? context,
+  ) async {
     // 经代理：与 HttpClient 内建行为一致——明文连到代理，https 由 HttpClient 自行建隧道
     if (proxyHost != null) return Socket.startConnect(proxyHost, proxyPort!);
 

@@ -50,7 +50,7 @@ class CurtainButton extends StatelessWidget {
       CurtainButtonVariant.text => Colors.transparent,
     };
     final height = switch (size) {
-      CurtainButtonSize.small => 28.0,
+      CurtainButtonSize.small => 32.0,
       CurtainButtonSize.regular => 36.0,
       CurtainButtonSize.large => 44.0,
     };

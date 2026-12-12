@@ -13,6 +13,7 @@ class HistoryRecord {
   /// 选集原始地址（未经解析器处理）；续播时优先据此重新解析，避免直链过期
   final String episodeUrl;
   final String? siteKey;
+  final String? configIdentity;
   final String? siteName;
   final int timestamp;
   final int positionMs;
@@ -28,6 +29,7 @@ class HistoryRecord {
     required this.playUrl,
     this.episodeUrl = '',
     this.siteKey,
+    this.configIdentity,
     this.siteName,
     required this.timestamp,
     this.positionMs = 0,
@@ -69,6 +71,7 @@ class HistoryRecord {
     String? playUrl,
     String? episodeUrl,
     String? siteKey,
+    String? configIdentity,
     String? siteName,
     int? timestamp,
     int? positionMs,
@@ -84,6 +87,7 @@ class HistoryRecord {
       playUrl: playUrl ?? this.playUrl,
       episodeUrl: episodeUrl ?? this.episodeUrl,
       siteKey: siteKey ?? this.siteKey,
+      configIdentity: configIdentity ?? this.configIdentity,
       siteName: siteName ?? this.siteName,
       timestamp: timestamp ?? this.timestamp,
       positionMs: positionMs ?? this.positionMs,
@@ -102,6 +106,7 @@ class HistoryRecord {
       playUrl: json['playUrl']?.toString() ?? '',
       episodeUrl: json['episodeUrl']?.toString() ?? '',
       siteKey: json['siteKey']?.toString(),
+      configIdentity: json['configIdentity']?.toString(),
       siteName: json['siteName']?.toString(),
       timestamp: _toInt(json['timestamp']) ?? DateTime.now().millisecondsSinceEpoch,
       positionMs: _toInt(json['positionMs']) ?? 0,
@@ -126,6 +131,7 @@ class HistoryRecord {
     'playUrl': playUrl,
     if (episodeUrl.isNotEmpty) 'episodeUrl': episodeUrl,
     if (siteKey != null) 'siteKey': siteKey,
+    if (configIdentity != null) 'configIdentity': configIdentity,
     if (siteName != null) 'siteName': siteName,
     'timestamp': timestamp,
     'positionMs': positionMs,

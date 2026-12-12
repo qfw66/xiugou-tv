@@ -71,7 +71,7 @@ class Win32Window {
   // Called when Destroy is called.
   virtual void OnDestroy();
 
-  bool IsSystemOutlineHidden() const { return system_outline_hidden_; }
+  bool ShouldExtendClientIntoFrame() const { return extend_client_into_frame_; }
 
  private:
   friend class WindowClassRegistrar;
@@ -92,11 +92,13 @@ class Win32Window {
   // Update the window frame's theme to match the system theme.
   static void UpdateTheme(HWND const window);
 
-  // 只隐藏描边；保留窗口样式、系统阴影和高对比度提示。返回状态是否变化。
+  // Update optional DWM decoration and the high-contrast client-area policy.
   bool UpdateFrameBorder(HWND window);
 
+  void SyncChildContent();
+
   bool quit_on_close_ = false;
-  bool system_outline_hidden_ = false;
+  bool extend_client_into_frame_ = false;
 
   // window handle for top level window.
   HWND window_handle_ = nullptr;

@@ -10,7 +10,7 @@ String mpvVodManifestStreamOptions(String? url) {
   if (uri == null ||
       uri.host.isEmpty ||
       !(uri.isScheme('http') || uri.isScheme('https')) ||
-      !uri.path.toLowerCase().endsWith('.m3u8')) {
+      !RegExp(r'\.m3u8?$', caseSensitive: false).hasMatch(uri.path)) {
     return '';
   }
   return 'seekable=0';
@@ -42,28 +42,70 @@ bool shouldRetryDirectAfterSystemProxyTlsFailure({
 /// - `network-timeout`：直播 15s 无数据即报错，交给断流重连；点播保持 60s（④ 诊断约定）。
 /// - `stream-lavf-o`：让 ffmpeg http 层对直播流断开自动重连（HLS 分片重试由 media_kit
 ///   的 `seg_max_retry=5` 负责）。仅点播 HTTP(S) m3u8 清单关闭自动 Range，其他点播恢复默认。
-/// - `demuxer-max-bytes`：预读上限。全局是 16 MB（⑥ 内存批）；`cache-secs`（默认 30s）的预读
-///   会先撞上这个字节上限 —— 4K 网盘片约 2 MB/s，16 MB 只够预读 8 秒，CDN 一抖就「播到哪
-///   加载到哪」（§57 用户反馈）。点播放到 64 MiB 让 30 秒预读真正生效；直播是实时流，保持 16 MB。
+/// - `demuxer-max-bytes`：点播先用 64 MiB；取得可靠总长和时长后，按
+///   [vodCacheByteBudget] 提供缓存秒数所需的有界预算。直播保持 16 MiB。
 Map<String, String> sessionStreamProperties({
   required bool isLive,
   String? url,
+  int cacheSecs = 30,
 }) => isLive
     ? const {
         'cache-on-disk': 'no',
         'cache-pause-wait': '3',
         'network-timeout': '15',
+        'curl-enabled': 'yes',
         'stream-lavf-o':
             'reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5',
         'demuxer-max-bytes': '16777216', // 16 MiB
       }
     : {
         'cache-on-disk': 'yes',
-        'cache-pause-wait': '1',
+        'cache-pause-wait': '${cacheSecs.clamp(1, 3)}',
         'network-timeout': '60',
         'stream-lavf-o': mpvVodManifestStreamOptions(url),
+        // mpv's curl stream ignores stream-lavf-o and probes with a Range.
+        'curl-enabled': mpvVodManifestStreamOptions(url).isEmpty ? 'yes' : 'no',
         'demuxer-max-bytes': '67108864', // 64 MiB
       };
+
+/// A byte cap must not silently reduce a high-bitrate title's time target.
+/// Unknown metadata keeps the startup budget. Disk-backed demuxer caching still
+/// needs a bound; metadata cannot request more than 512 MiB per active player.
+int vodCacheByteBudget({
+  required int cacheSecs,
+  int? fileSize,
+  Duration duration = Duration.zero,
+}) {
+  const unit = 16 * 1024 * 1024;
+  const baselinePerSec = 1.5 * 1024 * 1024; // 1.5 MB/s 下限
+  const ceiling = 32 * unit;
+  if (fileSize == null || fileSize <= 0 || duration.inMilliseconds < 1000) {
+    // 无尺寸信息时，按 cacheSecs * 1.5 MB/s 计算，但不低于 7.5 MB (5秒)
+    final bytes = baselinePerSec * cacheSecs;
+    return ((bytes / unit).ceil() * unit).clamp((baselinePerSec * 5).toInt(), ceiling);
+  }
+  final seconds = cacheSecs.clamp(5, 300);
+  final bytes = fileSize / duration.inMilliseconds * 1000 * seconds * 1.25;
+  if (!bytes.isFinite || bytes >= ceiling) return ceiling;
+  // 下限保障：若计算值低于下限，按下限取整
+  final minRequired = (baselinePerSec * seconds).toInt();
+  return ((bytes / unit).ceil() * unit).clamp(minRequired, ceiling);
+}
+
+/// Reserve current-episode media before spending bandwidth on the next one.
+/// The caller must supply a real contiguous cached interval at the playhead.
+bool hasPreloadBufferReserve({
+  required Duration position,
+  required Duration duration,
+  required Duration cachedUntil,
+  required int cacheSecs,
+}) {
+  final remaining = duration - position;
+  if (position < Duration.zero || remaining <= Duration.zero) return false;
+  final desired = Duration(seconds: cacheSecs.clamp(5, 10));
+  final reserve = remaining < desired ? remaining : desired;
+  return cachedUntil - position >= reserve;
+}
 
 /// ffmpeg 允许的协议（media_kit 默认值 + `httpproxy`）。
 ///

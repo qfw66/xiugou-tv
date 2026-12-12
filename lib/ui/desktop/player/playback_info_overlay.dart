@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart' show NativePlayer;
 
-import '../../../core/player/decode_diagnostics.dart';
+import '../../../core/player/decode_diagnostics_reader.dart';
 import '../../../core/player/embedded_playback.dart';
 import '../../../core/player/models/player_state.dart';
 import '../../../core/player/mpv_player_engine.dart';
@@ -44,7 +44,7 @@ class PlaybackInfoOverlay extends StatefulWidget {
 class _PlaybackInfoOverlayState extends State<PlaybackInfoOverlay> {
   late final List<StreamSubscription<Object?>> _subscriptions;
   late _PlaybackInfoSnapshot _snapshot;
-  DecodeDiagnostics? _diagnostics;
+  late final DecodeDiagnosticsReader _decodeReader;
   double? _videoBitrate;
   Duration? _buffer;
   int _sample = 0;
@@ -54,6 +54,8 @@ class _PlaybackInfoOverlayState extends State<PlaybackInfoOverlay> {
     super.initState();
     final engine = widget.engine;
     _snapshot = _readSnapshot();
+    _decodeReader = DecodeDiagnosticsReader(engine, enabled: _snapshot.readDecode)
+      ..addListener(_onDecodeChanged);
     _subscriptions = [
       engine.statusStream.listen(
         (status) => _refresh(resample: status == PlaybackStatus.buffering),
@@ -106,10 +108,12 @@ class _PlaybackInfoOverlayState extends State<PlaybackInfoOverlay> {
     final native = widget.embeddedPlayback?.value;
     final ready =
         spec != null &&
-        (status == PlaybackStatus.playing || status == PlaybackStatus.paused);
+        (status == PlaybackStatus.playing || status == PlaybackStatus.paused ||
+            status == PlaybackStatus.buffering);
     final hasVideo = ready && (native != null || !engine.isVideoDisabled);
     final dimensions = hasVideo ? engine.dimensions : const VideoDimensions();
-    final rate = ready && native == null ? engine.rate : null;
+    final rate = ready && native == null && status != PlaybackStatus.buffering
+        ? engine.rate : null;
     return (
       spec: spec,
       native: native,
@@ -120,9 +124,13 @@ class _PlaybackInfoOverlayState extends State<PlaybackInfoOverlay> {
     );
   }
 
+  void _onDecodeChanged() {
+    if (mounted) setState(() {});
+  }
+
   void _refresh({bool resample = false}) {
     final next = _readSnapshot();
-    // 同一 MediaPlaySpec 重开也会经过 buffering，不能复用之前的属性。
+    _decodeReader.enabled = next.readDecode;
     final changed =
         resample ||
         !identical(next.spec, _snapshot.spec) ||
@@ -132,7 +140,6 @@ class _PlaybackInfoOverlayState extends State<PlaybackInfoOverlay> {
     if (!changed && next == _snapshot) return;
     setState(() {
       _snapshot = next;
-      if (changed) _diagnostics = null;
       if (changed) {
         _videoBitrate = null;
         _buffer = widget.inline ? _readBuffer() : null;
@@ -145,14 +152,8 @@ class _PlaybackInfoOverlayState extends State<PlaybackInfoOverlay> {
     final sample = ++_sample;
     if (!_snapshot.readDecode) return;
     final spec = _snapshot.spec;
-    final engine = widget.engine;
-    DecodeDiagnostics? result;
     double? bitrate;
-    try {
-      result = await engine.readDecodeDiagnostics();
-    } catch (_) {
-      // Decode properties may not be available yet.
-    }
+    final engine = widget.engine;
     if (widget.inline && mounted && sample == _sample) {
       try {
         final platform = engine.nativePlayer.platform;
@@ -173,7 +174,6 @@ class _PlaybackInfoOverlayState extends State<PlaybackInfoOverlay> {
       return;
     }
     setState(() {
-      _diagnostics = result;
       _videoBitrate = bitrate;
     });
   }
@@ -181,6 +181,8 @@ class _PlaybackInfoOverlayState extends State<PlaybackInfoOverlay> {
   @override
   void dispose() {
     widget.embeddedPlayback?.removeListener(_onNativeSessionChanged);
+    _decodeReader.removeListener(_onDecodeChanged);
+    _decodeReader.dispose();
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }
@@ -258,7 +260,7 @@ class _PlaybackInfoOverlayState extends State<PlaybackInfoOverlay> {
 
   @override
   Widget build(BuildContext context) {
-    final diagnostics = _diagnostics;
+    final diagnostics = _decodeReader.value;
     final size = diagnostics == null
         ? _snapshot.size
         : _size(diagnostics.width, diagnostics.height) ?? _snapshot.size;
@@ -271,6 +273,8 @@ class _PlaybackInfoOverlayState extends State<PlaybackInfoOverlay> {
         : decoder == 'no'
         ? '软解'
         : '硬解 · $decoder';
+    final refreshing = _decodeReader.refreshing && diagnostics != null
+        ? ' · 刷新中' : '';
     final speed = rate == null
         ? null
         : '${rate == rate.roundToDouble() ? rate.toInt() : rate}×';
@@ -284,9 +288,11 @@ class _PlaybackInfoOverlayState extends State<PlaybackInfoOverlay> {
         ('分辨率', size == null ? '—' : '${size.$1} × ${size.$2}'),
         if (codec.isNotEmpty) ('编码', codec),
         if (fallback)
-          ('解码', '硬解不可用 · ${diagnostics!.summary}')
+          ('解码', '硬解不可用 · ${diagnostics!.summary}$refreshing')
         else if (decode != null)
-          ('解码', decode),
+          ('解码', '$decode$refreshing')
+        else if (_decodeReader.active)
+          ('解码', _snapshot.status == PlaybackStatus.buffering ? '缓冲中…' : '初始化中…'),
         (
           '码率',
           bitrate != null && bitrate.isFinite && bitrate > 0
@@ -322,7 +328,7 @@ class _PlaybackInfoOverlayState extends State<PlaybackInfoOverlay> {
                   ),
                 if (codec.isNotEmpty) ('编码', codec),
                 if (compact && speed != null) ('倍速', speed),
-                if (decode != null) ('解码', decode),
+                if (decode != null) ('解码', '$decode$refreshing'),
                 if (!compact && speed != null) ('倍速', speed),
                 if (size == null &&
                     codec.isEmpty &&
@@ -374,5 +380,66 @@ class _PlaybackInfoOverlayState extends State<PlaybackInfoOverlay> {
         ),
       ),
     );
+  }
+}
+
+/// A compact header uses the same session and fallback policy as the overlay.
+class PlaybackDecodeLabel extends StatefulWidget {
+  const PlaybackDecodeLabel({super.key, required this.engine, required this.builder});
+
+  final MpvPlayerEngine? engine;
+  final Widget Function(String? label) builder;
+
+  @override
+  State<PlaybackDecodeLabel> createState() => _PlaybackDecodeLabelState();
+}
+
+class _PlaybackDecodeLabelState extends State<PlaybackDecodeLabel> {
+  DecodeDiagnosticsReader? _reader;
+
+  @override
+  void initState() {
+    super.initState();
+    _attach();
+  }
+
+  void _attach() {
+    final engine = widget.engine;
+    if (engine != null) {
+      _reader = DecodeDiagnosticsReader(engine)..addListener(_changed);
+    }
+  }
+
+  void _changed() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void didUpdateWidget(PlaybackDecodeLabel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (identical(oldWidget.engine, widget.engine)) return;
+    _reader?.dispose();
+    _reader = null;
+    _attach();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final reader = _reader;
+    final value = reader?.value;
+    String? label;
+    if (value != null) {
+      label = value.isHardware ? '硬解 · ${value.current}' : '软解';
+      if (reader!.refreshing) label = '$label · 刷新中';
+    } else if (reader?.active == true) {
+      label = widget.engine!.status == PlaybackStatus.buffering ? '缓冲中…' : '初始化中…';
+    }
+    return widget.builder(label);
+  }
+
+  @override
+  void dispose() {
+    _reader?.dispose();
+    super.dispose();
   }
 }

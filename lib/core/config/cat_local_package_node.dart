@@ -1,10 +1,10 @@
 part of 'cat_local_package.dart';
 
-/// Identifies the fixed CatNode service bundle, never an executable entry.
+/// The two JS payloads must match the same local version accepted by Companion.
 class _LocalCatNodePackage {
   static const _pins = {
-    'index.js': '35189d54815d11385baf4e6711a2eaed',
-    'index.config.js': 'b252c0f59f9d232904723fc5d4a1b528',
+    'index.js': '3124add9a6644eef15d13e7ecd73e53c0e1dde21ab71fb60b1b8050dd030deb8',
+    'index.config.js': 'd8c89bfbf0940e6f0cb0384ab43a0848fddb15a88ac3e25ee62bf6747ba969e1',
   };
   static const _names = {
     'index.js',
@@ -14,43 +14,54 @@ class _LocalCatNodePackage {
   };
   static const _invalidZip = CatLocalPackageException('本地 CatNode 包的 ZIP 记录无效');
 
-  static void rejectIfPresent(Uint8List archive, List<_ZipEntry> entries) {
-    // Aliases mark malformed candidates, but can never be accepted as the fixed names.
+  static Future<Map<String, Uint8List>?> read(
+    Uint8List archive, List<_ZipEntry> entries,
+  ) async {
     final names = entries.map((entry) {
       final path = entry.name.replaceAll('\\', '/');
       return p.posix.basename(path).toLowerCase();
     }).toSet();
-    if (names.intersection(_names).length < 3) return;
-    if (entries.length != _names.length ||
-        !entries.map((entry) => entry.name).toSet().containsAll(_names) ||
-        entries.any((entry) => entry.isDirectory || entry.isSymlink)) {
-      throw const CatLocalPackageException('本地 CatNode 包必须只包含指定的根目录四个文件');
+    final members = entries.where((e) => !e.isDirectory).toList();
+    final scriptsOnly = members.length == 2 && names.containsAll(_pins.keys);
+    if (!scriptsOnly && names.intersection(_names).length < 3) return null;
+    final expected = scriptsOnly ? _pins.keys.toSet() : _names;
+    final parent = p.posix.dirname(members.first.name);
+    final prefix = parent == '.' ? '' : '$parent/';
+    if (members.length != expected.length ||
+        !members.map((e) => e.name).toSet().containsAll(expected.map((n) => '$prefix$n')) ||
+        entries.any((e) => e.isDirectory && e.name != prefix) ||
+        entries.length > members.length + 1) {
+      throw const CatLocalPackageException('本地 CatNode 包的脚本和校验文件必须位于同一目录');
     }
+    // Large bundles must not block the Flutter thread while inflating and hashing.
+    return Isolate.run(() => _verifiedContents(archive, entries, scriptsOnly));
+  }
 
+  static Map<String, Uint8List> _verifiedContents(
+    Uint8List archive, List<_ZipEntry> entries, bool scriptsOnly,
+  ) {
     final contents = _readMembers(archive, entries);
-    var pinned = true;
-    for (final MapEntry(key: name, value: expected) in _pins.entries) {
+    for (final MapEntry(key: name, value: pin) in _pins.entries) {
+      final script = contents[name]!;
+      if (sha256.convert(script).toString() != pin) {
+        throw const CatLocalPackageException('本地 CatNode 脚本与支持的版本不匹配，未导入');
+      }
+      final actual = md5.convert(script).toString();
       final String declared;
       try {
-        declared = ascii.decode(contents['$name.md5']!).trim().toLowerCase();
+        declared = scriptsOnly ? actual : ascii.decode(contents['$name.md5']!).trim().toLowerCase();
       } on FormatException {
         throw CatLocalPackageException('本地 CatNode 包的 $name MD5 文件无效');
       }
       if (!RegExp(r'^[0-9a-f]{32}$').hasMatch(declared)) {
         throw CatLocalPackageException('本地 CatNode 包的 $name MD5 文件无效');
       }
-      final actual = md5.convert(contents[name]!).toString();
       if (actual != declared) {
         throw CatLocalPackageException('本地 CatNode 包的 $name MD5 校验失败');
       }
-      pinned = pinned && actual == expected;
+      contents['$name.md5'] = Uint8List.fromList(ascii.encode('$actual\n'));
     }
-    if (!pinned) {
-      throw const CatLocalPackageException('本地 CatNode 包的两个 MD5 不匹配已知版本，未导入');
-    }
-    throw const CatLocalPackageException(
-      '已识别本地 CatNode 服务包，两个 MD5 校验通过。当前版本未授权运行本地 CatNode 包，未导入。',
-    );
+    return contents;
   }
 
   /// Read only the four bounded payloads; never let ZIP paths reach an extractor.
@@ -76,11 +87,11 @@ class _LocalCatNodePackage {
       if (entry.centralOffset != central ||
           central + 46 > end ||
           u16(central + 34) != 0 ||
-          (u32(central + 38) & 0x10) != 0) {
+          (!entry.isDirectory && (u32(central + 38) & 0x10) != 0)) {
         throw _invalidZip;
       }
       final mode = u32(central + 38) >>> 28;
-      if (archive[central + 5] == 3 && mode != 0 && mode != 8) {
+      if (archive[central + 5] == 3 && mode != 0 && mode != (entry.isDirectory ? 4 : 8)) {
         throw _invalidZip;
       }
       offsets[entry.name] = u32(central + 42);
@@ -111,11 +122,11 @@ class _LocalCatNodePackage {
           (flags & ~0x080e) != 0 ||
           (method != 0 && method != 8) ||
           u16(local + 8) != method ||
-          length == 0 ||
-          length > (sidecar ? 96 : 16 * 1024 * 1024)) {
+          (entry.isDirectory ? length != 0 : length == 0) ||
+          length > (sidecar ? 96 : 24 * 1024 * 1024)) {
         throw _invalidZip;
       }
-      final label = entry.name.codeUnits;
+      final label = utf8.encode(entry.name);
       final start = local + 30 + u16(local + 26) + u16(local + 28);
       final finish = start + compressed;
       if (u16(local + 26) != label.length || finish > next) throw _invalidZip;
@@ -140,9 +151,11 @@ class _LocalCatNodePackage {
           throw _invalidZip;
         }
       }
+      if (entry.isDirectory) continue;
+      final name = p.posix.basename(entry.name);
       if (method == 0) {
         if (compressed != length) throw _invalidZip;
-        contents[entry.name] = Uint8List.sublistView(archive, start, finish);
+        contents[name] = Uint8List.sublistView(archive, start, finish);
       } else {
         final sink = _BoundedZipPayload(length);
         try {
@@ -152,7 +165,7 @@ class _LocalCatNodePackage {
         } on FormatException {
           throw _invalidZip;
         }
-        contents[entry.name] = sink.bytes.takeBytes();
+        contents[name] = sink.bytes.takeBytes();
       }
     }
     return contents;

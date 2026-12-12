@@ -10,96 +10,161 @@ import java.net.URI;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.Map;
+import java.util.WeakHashMap;
+import okhttp3.ConnectionPool;
+import okhttp3.OkHttpClient;
 
-/**
- * 「先直连、直连失败再走系统代理」的默认 ProxySelector（§59，验收单 E7）。
- *
- * 背景：部分站源接口在国内直连被重置（实测文才┃秒播 的 www.hkybqufgh.com：直连 TLS 握手即断，
- * 经用户的 Clash 代理 200），而 companion（Java）默认完全不走系统代理，站源首页因此为空。
- * 反过来，让 companion 整体走系统代理（-Djava.net.useSystemProxies=true）又会让 uc / 迅雷 / 百度 /
- * 嗷呜等国内服务全部 SSL 失败（2026-11-01 实测），所以不能「全走代理」。
- *
- * 做法：对外网 http(s) 返回 [DIRECT, 代理] 两条路由。OkHttp（载荷的网络栈）与 HttpURLConnection
- * 都会按顺序尝试，前一条建连失败（连接被拒 / 重置 / 超时 / 握手中断）才用下一条，
- * 所以直连能通的请求行为完全不变。回环、局域网地址只给 DIRECT（本机代理端口、局域网服务不绕路）。
- *
- * 只有启动参数 {@code --fallback-proxy=host:port} 给了代理时才安装；宿主（Flutter）只在
- * Windows 系统代理开启时传这个参数，否则 companion 行为与以前一致。
- */
+/** Application routing policy; the selector identity stays stable for cached clients. */
 public final class FallbackProxySelector extends ProxySelector {
-
-    private final Proxy proxy;
-    private final List<Proxy> directThenProxy;
+    private static final FallbackProxySelector SHARED = new FallbackProxySelector(null);
+    private volatile Policy policy;
+    private record RoutedClient(Policy policy, OkHttpClient client) {}
+    private static final Map<OkHttpClient, RoutedClient> CLIENTS = new WeakHashMap<>();
 
     FallbackProxySelector(Proxy proxy) {
-        this.proxy = proxy;
-        this.directThenProxy = Collections.unmodifiableList(Arrays.asList(Proxy.NO_PROXY, proxy));
+        policy = new Policy("legacy", proxy, proxy, 0);
     }
 
-    /**
-     * 解析 {@code host:port}（可带 {@code http://} 前缀），合法时安装为 JVM 默认 ProxySelector。
-     * 必须在任何 OkHttpClient.Builder 创建之前调用：Builder 在构造时就读取默认值。
-     *
-     * @return 是否已安装
-     */
     public static boolean install(String spec) {
         Proxy proxy = parse(spec);
         if (proxy == null) return false;
-        ProxySelector.setDefault(new FallbackProxySelector(proxy));
-        System.out.println("[NetFallback] 直连失败时改走系统代理 " + proxy.address());
+        configure("legacy", spec, spec);
         return true;
     }
 
+    public static synchronized long configure(String mode, String http, String https) {
+        if (!List.of("legacy", "direct", "system", "manual").contains(mode))
+            throw new IllegalArgumentException("Unknown outbound proxy mode");
+        Proxy httpProxy = endpoint(http), httpsProxy = endpoint(https);
+        if (mode.equals("manual") && (httpProxy == null || httpsProxy == null))
+            throw new IllegalArgumentException("Manual proxy requires an HTTP endpoint");
+        if (mode.equals("direct")) { httpProxy = null; httpsProxy = null; }
+        Policy previous = SHARED.policy;
+        if (!previous.mode.equals(mode) || !Objects.equals(previous.http, httpProxy)
+                || !Objects.equals(previous.https, httpsProxy)) {
+            SHARED.policy = new Policy(mode, httpProxy, httpsProxy, previous.generation + 1);
+        }
+        ProxySelector.setDefault(SHARED);
+        return SHARED.policy.generation;
+    }
+
+    private static Proxy endpoint(String value) {
+        if (value == null || value.isBlank()) return null;
+        Proxy proxy = parse(value);
+        if (proxy == null) throw new IllegalArgumentException("Invalid HTTP proxy endpoint");
+        return proxy;
+    }
+
+    public static long generation() { return SHARED.policy.generation; }
+    public static boolean explicit() { return !SHARED.policy.mode.equals("legacy"); }
+    public static ProxySelector snapshot() { return SHARED.policy; }
+
+    /** Snapshot the policy before OkHttp acquires or reuses a connection. */
+    public static synchronized OkHttpClient clientForRequest(OkHttpClient original) {
+        Policy current = SHARED.policy;
+        ProxySelector originalSelector = original.proxySelector();
+        if (ProxySelector.getDefault() != SHARED
+                || current.mode.equals("legacy") && originalSelector != SHARED
+                    && !(originalSelector instanceof Policy)) return original;
+        if (originalSelector == current && original.proxy() == null) return original;
+        RoutedClient cached = CLIENTS.get(original);
+        if (cached != null && cached.policy == current) return cached.client;
+        OkHttpClient client = original.newBuilder().proxy(null).proxySelector(current)
+                .connectionPool(new ConnectionPool()).build();
+        CLIENTS.put(original, new RoutedClient(current, client));
+        if (cached != null) cached.client.connectionPool().evictAll();
+        return client;
+    }
+
+    public static Map<String, String> childProxyPolicy() {
+        Policy current = SHARED.policy;
+        return Map.of("mode", current.mode, "http", current.http == null ? "" : proxyUrl(current.http),
+                "https", current.https == null ? "" : proxyUrl(current.https));
+    }
+
+    /** Explicit child-process policy does not inherit a second environmental route. */
+    public static long applyChildEnvironment(Map<String, String> environment) {
+        Policy current = SHARED.policy;
+        environment.remove("XIUGOU_OUTBOUND_PROXY_MODE");
+        if (!current.mode.equals("legacy")) {
+            environment.put("XIUGOU_OUTBOUND_PROXY_MODE", current.mode);
+            environment.keySet().removeIf(key -> List.of("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")
+                    .contains(key.toUpperCase(Locale.ROOT)));
+            if (current.http != null) environment.put("http_proxy", proxyUrl(current.http));
+            if (current.https != null) environment.put("https_proxy", proxyUrl(current.https));
+            environment.put("no_proxy", "localhost,127.0.0.1,::1");
+        }
+        return current.generation;
+    }
+
+    private static String proxyUrl(Proxy proxy) {
+        InetSocketAddress address = (InetSocketAddress) proxy.address();
+        String host = address.getHostString();
+        if (host.contains(":")) host = "[" + host + "]";
+        return "http://" + host + ":" + address.getPort();
+    }
+
     static Proxy parse(String spec) {
-        if (spec == null) return null;
-        String value = spec.trim().replaceFirst("(?i)^[a-z]+://", "");
-        if (value.endsWith("/")) value = value.substring(0, value.length() - 1);
-        int colon = value.lastIndexOf(':');
-        if (colon <= 0 || colon == value.length() - 1) return null;
-        String host = value.substring(0, colon);
-        int port;
+        if (spec == null || spec.isBlank()) return null;
         try {
-            port = Integer.parseInt(value.substring(colon + 1));
-        } catch (NumberFormatException e) {
-            return null;
-        }
-        if (port <= 0 || port > 65535 || host.isEmpty()) return null;
-        return new Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved(host, port));
+            URI uri = URI.create(spec.contains("://") ? spec.trim() : "http://" + spec.trim());
+            if (!"http".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null
+                    || uri.getRawUserInfo() != null || uri.getRawQuery() != null || uri.getRawFragment() != null
+                    || !(uri.getPath().isEmpty() || uri.getPath().equals("/"))
+                    || uri.getPort() < 1 || uri.getPort() > 65535) return null;
+            String host = uri.getHost();
+            if (host.startsWith("[")) host = host.substring(1, host.length() - 1);
+            return new Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved(host, uri.getPort()));
+        } catch (IllegalArgumentException error) { return null; }
     }
 
-    @Override
-    public List<Proxy> select(URI uri) {
-        if (uri == null) throw new IllegalArgumentException("uri == null");
-        String scheme = uri.getScheme();
-        String host = uri.getHost();
-        if (scheme == null || host == null) return Collections.singletonList(Proxy.NO_PROXY);
-        String s = scheme.toLowerCase();
-        if (!s.equals("http") && !s.equals("https")) return Collections.singletonList(Proxy.NO_PROXY);
-        if (isLocal(host)) return Collections.singletonList(Proxy.NO_PROXY);
-        return directThenProxy;
-    }
+    @Override public List<Proxy> select(URI uri) { return policy.select(uri); }
+    @Override public void connectFailed(URI uri, SocketAddress address, IOException error) {}
 
-    /** 回环 / 局域网 / 链路本地地址与无点主机名不走代理（与 Windows 代理的「本地地址不使用代理」一致）。 */
-    static boolean isLocal(String host) {
-        String h = host.toLowerCase();
+    static boolean isLoopback(String host) {
+        if (host == null) return false;
+        String h = host.toLowerCase(Locale.ROOT);
         if (h.startsWith("[") && h.endsWith("]")) h = h.substring(1, h.length() - 1);
-        if (h.equals("localhost") || h.endsWith(".localhost") || h.equals("::1")) return true;
-        if (h.indexOf('.') < 0 && h.indexOf(':') < 0) return true;
-        if (!h.matches("[0-9.]+")) return false; // 域名：交给路由顺序处理，不在这里解析 DNS
-        try {
-            InetAddress addr = InetAddress.getByName(h); // 纯数字 IP 不触发 DNS
-            return addr.isLoopbackAddress() || addr.isSiteLocalAddress()
-                    || addr.isLinkLocalAddress() || addr.isAnyLocalAddress();
-        } catch (IOException e) {
-            return false;
-        }
+        if (h.equals("localhost") || h.equals("localhost.") || h.endsWith(".localhost")) return true;
+        if (!h.matches("[0-9.]+") && h.indexOf(':') < 0) return false;
+        try { return InetAddress.getByName(h).isLoopbackAddress(); }
+        catch (IOException error) { return false; }
     }
 
-    @Override
-    public void connectFailed(URI uri, SocketAddress sa, IOException ioe) {
-        // 代理本身也连不上：不做额外处理，调用方会按普通网络错误收尾。
-        if (sa != null && proxy.address().toString().equals(sa.toString())) {
-            com.github.catvod.utils.DebugLog.line("NetFallback", "系统代理也不可用: " + uri.getHost() + " " + ioe);
+    /** Legacy Windows bypass policy; explicit modes bypass only loopback. */
+    static boolean isLocal(String host) {
+        if (host == null) return false;
+        if (isLoopback(host)) return true;
+        String h = host.toLowerCase(Locale.ROOT);
+        if (h.indexOf('.') < 0 && h.indexOf(':') < 0) return true;
+        if (!h.matches("[0-9.]+")) return false;
+        try {
+            InetAddress address = InetAddress.getByName(h);
+            return address.isSiteLocalAddress() || address.isLinkLocalAddress() || address.isAnyLocalAddress();
+        } catch (IOException error) { return false; }
+    }
+
+    private static final class Policy extends ProxySelector {
+        final String mode;
+        final Proxy http, https;
+        final long generation;
+        Policy(String mode, Proxy http, Proxy https, long generation) {
+            this.mode = mode; this.http = http; this.https = https; this.generation = generation;
         }
+        @Override public List<Proxy> select(URI uri) {
+            if (uri == null) throw new IllegalArgumentException("uri == null");
+            String scheme = String.valueOf(uri.getScheme()).toLowerCase(Locale.ROOT);
+            if ((!scheme.equals("http") && !scheme.equals("https")) || uri.getHost() == null
+                    || isLoopback(uri.getHost()) || mode.equals("direct")
+                    || mode.equals("legacy") && isLocal(uri.getHost())) return List.of(Proxy.NO_PROXY);
+            Proxy proxy = scheme.equals("https") ? https : http;
+            if (proxy == null) return List.of(Proxy.NO_PROXY);
+            return mode.equals("legacy")
+                    ? Collections.unmodifiableList(Arrays.asList(Proxy.NO_PROXY, proxy)) : List.of(proxy);
+        }
+        @Override public void connectFailed(URI uri, SocketAddress address, IOException error) {}
     }
 }

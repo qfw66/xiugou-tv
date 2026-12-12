@@ -67,12 +67,18 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
     unawaited(_saveWithStatus(settingsRepository.updatePlayerSettings(next)));
   }
 
+  void _updateCornerOsd(CornerOsdSettings Function(CornerOsdSettings) change) {
+    final settings = settingsRepository.playerSettings;
+    _update(settings.copyWith(cornerOsd: change(settings.cornerOsd)));
+  }
+
   /// 弹幕「恢复默认」的目标值：外观 / 屏蔽 / 速度回默认，自定义接口与字体文件路径保留
   /// （两者都是用户提供的资源，清掉会直接弄丢可用配置）。
   static DanmakuSettings _danmakuDefaultsFor(DanmakuSettings current) =>
       DanmakuSettings.defaults.copyWith(
         customApiUrl: current.customApiUrl,
         fontFamilyPath: current.fontFamilyPath,
+        blocklist: current.blocklist,
       );
 
   /// 切换「片头片尾跳过」总开关（先落盘，失败走统一状态提示）。
@@ -226,8 +232,61 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
               ],
             ),
             SettingsGroup(
+              title: '屏显',
+              children: [
+                SettingsRow(
+                  title: '四角屏显',
+                  description: '在播放画面的四角常驻显示所选信息，关闭后保留布局',
+                  searchLabels: const ['OSD', '网速', '时间', '帧率'],
+                  trailing: Switch.adaptive(
+                    key: const ValueKey('setting-corner-osd'),
+                    value: s.cornerOsd.enabled,
+                    onChanged: (value) =>
+                        _updateCornerOsd((osd) => osd.withEnabled(value)),
+                  ),
+                ),
+                if (s.cornerOsd.enabled)
+                  for (final field in OsdField.values)
+                    SettingsRow(
+                      title: field.label,
+                      searchLabels: const ['四角屏显'],
+                      trailing: _OptionDropdown(
+                        key: ValueKey('setting-corner-osd-${field.name}'),
+                        options: [
+                          for (final corner in OsdCorner.values)
+                            PlayerOption(corner.name, corner.label),
+                        ],
+                        value: s.cornerOsd.cornerOf(field).name,
+                        onChanged: (value) => _updateCornerOsd((osd) =>
+                            osd.withCorner(field, OsdCorner.values.byName(value))),
+                      ),
+                    ),
+              ],
+            ),
+            SettingsGroup(
               title: '播放页',
               children: [
+                SettingsRow(
+                  title: '独立播放窗口',
+                  description: '在单独窗口播放，主窗口可继续浏览；从下一次主动打开播放生效',
+                  trailing: Switch.adaptive(
+                    key: const ValueKey('setting-independent-playback-window'),
+                    value: s.independentPlaybackWindow,
+                    onChanged: (value) =>
+                        _update(s.copyWith(independentPlaybackWindow: value)),
+                  ),
+                ),
+                SettingsRow(
+                  title: '允许多个独立播放窗口',
+                  description: '不同影片可同时播放，再次打开同一影片会回到已有窗口',
+                  trailing: Switch.adaptive(
+                    key: const ValueKey('setting-multiple-playback-windows'),
+                    value: s.multiplePlaybackWindows,
+                    onChanged: s.independentPlaybackWindow
+                        ? (value) => _update(s.copyWith(multiplePlaybackWindows: value))
+                        : null,
+                  ),
+                ),
                 SettingsRow(
                   title: '播放时隐藏标题栏',
                   description:
@@ -382,6 +441,23 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                         : null,
                   ),
                 ),
+                MergeSemantics(
+                  child: SettingsRow(
+                    title: '资源失效自动搜索',
+                    description:
+                        '站源返回空详情或资源已失效时，自动按片名跳转搜索；'
+                        '关闭后保留当前页面，仍可手动搜索，不影响自动换线路',
+                    trailing: Switch.adaptive(
+                      key: const ValueKey(
+                        'setting-auto-search-on-resource-failure',
+                      ),
+                      value: s.autoSearchOnResourceFailure,
+                      onChanged: (value) => _update(
+                        s.copyWith(autoSearchOnResourceFailure: value),
+                      ),
+                    ),
+                  ),
+                ),
                 SettingsRow(
                   title: '自动换线路',
                   description:
@@ -492,6 +568,11 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                           _update(s.copyWith(danmakuEnabled: value)),
                     ),
                   ),
+                  SettingsRow(
+                    title: '个人屏蔽词', description: '在本机隐藏包含指定文字的点播和直播弹幕',
+                    trailing: TextButton(onPressed: () => showDanmakuBlocklist(context, settingsRepository),
+                      child: const Text('管理屏蔽词')),
+                  ),
                   _DanmakuSettingsRows(
                     value: s.danmaku,
                     onChanged: (d) => _update(s.copyWith(danmaku: d)),
@@ -512,6 +593,35 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                   onChanged: (value) => _update(
                     settingsRepository.playerSettings.copyWith(
                       externalPlayer: value,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            SettingsGroup(
+              title: 'HLS 广告',
+              children: [
+                SettingsRow(
+                  title: '广告区间分析',
+                  description: '从点播清单识别有明确边界的广告。在播放面板的「跳过」页可手动分析、跳过或撤销。',
+                  trailing: SettingsSelect<HlsAdMode>(
+                    controlKey: const ValueKey('setting-hls-ad-mode'),
+                    label: '广告区间分析',
+                    value: s.hlsAdMode,
+                    options: {for (final mode in HlsAdMode.values) mode: mode.label},
+                    onChanged: (mode) => _update(settingsRepository.playerSettings.copyWith(hlsAdMode: mode)),
+                  ),
+                ),
+                SettingsRow(
+                  title: '显示广告识别时间轴',
+                  description: '控制时间轴上的广告标记显示，广告识别与跳过仍遵循所选模式。',
+                  trailing: Switch.adaptive(
+                    key: const ValueKey('setting-hls-ad-timeline'),
+                    value: s.showHlsAdTimeline,
+                    onChanged: (value) => _update(
+                      settingsRepository.playerSettings.copyWith(
+                        showHlsAdTimeline: value,
+                      ),
                     ),
                   ),
                 ),

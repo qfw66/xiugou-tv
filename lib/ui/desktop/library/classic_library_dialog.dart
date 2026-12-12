@@ -331,6 +331,7 @@ class _ClassicLibraryDialogState extends State<_ClassicLibraryDialog> {
     return _libraryRow(
       key: ObjectKey(entry),
       title: entry.vodName,
+      titleLeading: PlayingMarker(configIdentity: entry.configIdentity, siteKey: entry.siteKey, vodId: entry.vodId),
       subtitle: subtitle,
       name: '续播：${entry.vodName}',
       artwork: SizedBox(
@@ -483,6 +484,7 @@ class _ClassicLibraryDialogState extends State<_ClassicLibraryDialog> {
     required VoidCallback? onRemove,
     required AppPalette p,
     double? progress,
+    Widget? titleLeading,
   }) {
     const radius = BorderRadius.all(
       Radius.circular(ClassicTokens.mediumRadius),
@@ -515,15 +517,22 @@ class _ClassicLibraryDialogState extends State<_ClassicLibraryDialog> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
-                              title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: p.textTitle,
-                                fontSize: ClassicTokens.title,
-                                fontWeight: FontWeight.w600,
-                              ),
+                            Row(
+                              children: [
+                                if (titleLeading case final leading?) leading,
+                                Expanded(
+                                  child: Text(
+                                    title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: p.textTitle,
+                                      fontSize: ClassicTokens.title,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                             if (subtitle.isNotEmpty)
                               Text(

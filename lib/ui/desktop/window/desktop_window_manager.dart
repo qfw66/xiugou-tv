@@ -36,7 +36,6 @@ class DesktopWindowManager with WindowListener {
   /// 退出播放页时由播放器 `dispose` 复位。
   final ValueNotifier<bool> isImmersiveNotifier = ValueNotifier<bool>(false);
 
-
   /// PiP 小窗尺寸（16:9）。
   static const Size pipWindowSize = Size(400, 225);
   static const Size _normalMinimumSize = Size(960, 540);
@@ -63,17 +62,18 @@ class DesktopWindowManager with WindowListener {
   /// 不用 window_manager 0.3.9 的 setFullScreen：它进全屏前先 SC_MAXIMIZE、
   /// 退出时先 Restore，窗口会经过 2~3 个中间尺寸，表现为闪屏与画面跳动。
   /// 全屏状态以 [isFullScreenNotifier] 为准（插件的 isFullScreen 不再反映真实状态）。
-  static const MethodChannel fullScreenChannel =
-      MethodChannel('xiugou/window_fullscreen');
+  static const MethodChannel fullScreenChannel = MethodChannel(
+    'xiugou/window_fullscreen',
+  );
 
-  DesktopWindowManager(
-      {required ConfigRepository configRepository,
-      this.beforeClose,
-      this.chooseClose,
-      this.dismissCloseChoice,
-      this.showCloseError,
-      this.beforeCloseTimeout = const Duration(seconds: 5)})
-      : _configRepository = configRepository;
+  DesktopWindowManager({
+    required ConfigRepository configRepository,
+    this.beforeClose,
+    this.chooseClose,
+    this.dismissCloseChoice,
+    this.showCloseError,
+    this.beforeCloseTimeout = const Duration(seconds: 5),
+  }) : _configRepository = configRepository;
 
   void attachDesktopControls(DesktopControlsController controls) {
     _desktopControls = controls;
@@ -150,13 +150,16 @@ class DesktopWindowManager with WindowListener {
     final startup = controls == null
         ? initializeWindow(() => _closing == null)
         : controls.scheduleInitialShow(initializeWindow);
-    unawaited(startup.catchError((Object error, StackTrace stack) {
-      debugPrint('[xiugou-tv] initial window setup failed: $error\n$stack');
-    }));
+    unawaited(
+      startup.catchError((Object error, StackTrace stack) {
+        debugPrint('[xiugou-tv] initial window setup failed: $error\n$stack');
+      }),
+    );
 
     // 监听配置仓库外部变动
-    _configSubscription =
-        _configRepository.windowConfigStream.listen(_onConfigChanged);
+    _configSubscription = _configRepository.windowConfigStream.listen(
+      _onConfigChanged,
+    );
   }
 
   /// 各显示器工作区（逻辑像素）。取不到时返回空列表，由守卫退化为只剔除占位坐标。
@@ -178,7 +181,8 @@ class DesktopWindowManager with WindowListener {
   /// 主题切换时更新原生窗口底色；失败不影响界面（最多是缩放时露旧色）。
   void applyBackgroundColor(Color color) {
     unawaited(
-        windowManager.setBackgroundColor(color).catchError((Object _) {}));
+      windowManager.setBackgroundColor(color).catchError((Object _) {}),
+    );
   }
 
   /// 主题切换时更新任务栏 / 窗口图标；文件缺失时静默保留旧图标。
@@ -202,7 +206,8 @@ class DesktopWindowManager with WindowListener {
   }
 
   Future<void> toggleFullScreen() {
-    if (_fullScreenBusy || _pipBusy || isPipNotifier.value) return Future.value();
+    if (_fullScreenBusy || _pipBusy || isPipNotifier.value)
+      return Future.value();
     return _changeFullScreen(!isFullScreenNotifier.value);
   }
 
@@ -236,16 +241,20 @@ class DesktopWindowManager with WindowListener {
       _macFullScreenEvent = completion;
       try {
         await windowManager.setFullScreen(value);
-        await completion.future.timeout(const Duration(seconds: 3),
-            onTimeout: () {});
+        await completion.future.timeout(
+          const Duration(seconds: 3),
+          onTimeout: () {},
+        );
         isFullScreenNotifier.value = await windowManager.isFullScreen();
       } finally {
         _macFullScreenEvent = null;
       }
       return;
     }
-    final applied = await fullScreenChannel
-        .invokeMethod<bool>('setFullScreen', {'isFullScreen': value});
+    final applied = await fullScreenChannel.invokeMethod<bool>(
+      'setFullScreen',
+      {'isFullScreen': value},
+    );
     if (applied != null) isFullScreenNotifier.value = applied;
   }
 
@@ -289,8 +298,10 @@ class DesktopWindowManager with WindowListener {
       await windowManager.setSize(pipWindowSize);
       await windowManager.setPosition(await _pipBottomRight());
       if (Platform.isMacOS) {
-        await windowManager.setTitleBarStyle(TitleBarStyle.hidden,
-            windowButtonVisibility: false);
+        await windowManager.setTitleBarStyle(
+          TitleBarStyle.hidden,
+          windowButtonVisibility: false,
+        );
       }
       isPipNotifier.value = true;
     } finally {
@@ -416,9 +427,14 @@ class DesktopWindowManager with WindowListener {
       } catch (_) {
         // 隐藏失败（罕见）不阻断关闭链：窗口保持可见，行为退化为旧路径。
       }
-      await beforeClose?.call().timeout(beforeCloseTimeout, onTimeout: () {
-        debugPrint('[xiugou-tv] 退出钩子超过 ${beforeCloseTimeout.inSeconds}s 未完成，继续关闭窗口');
-      });
+      await beforeClose?.call().timeout(
+        beforeCloseTimeout,
+        onTimeout: () {
+          debugPrint(
+            '[xiugou-tv] 退出钩子超过 ${beforeCloseTimeout.inSeconds}s 未完成，继续关闭窗口',
+          );
+        },
+      );
       await _flushPersistWindowGeometry();
       await windowManager.destroy();
     } catch (error, stack) {
@@ -486,9 +502,13 @@ class DesktopWindowManager with WindowListener {
             showError: showCloseError ?? (message) => debugPrint(message),
           )
         : close();
-    unawaited(operation.catchError((Object error, StackTrace stack) {
-      debugPrint('[xiugou-tv] close failed; window kept open: $error\n$stack');
-    }));
+    unawaited(
+      operation.catchError((Object error, StackTrace stack) {
+        debugPrint(
+          '[xiugou-tv] close failed; window kept open: $error\n$stack',
+        );
+      }),
+    );
   }
 
   /// 防抖保存窗口几何参数至持久化配置，避免高频拖拽导致频繁磁盘 I/O
@@ -512,10 +532,10 @@ class DesktopWindowManager with WindowListener {
       // PiP 期间窗口处于小窗几何：落盘必须用进入前的快照，避免把
       // 400×225 写进配置导致下次启动开成小窗；小窗中关闭应用同理。
       final pip = isPipNotifier.value;
-      final isMax =
-          pip ? _pipRestoreMaximized : await windowManager.isMaximized();
-      final isFull =
-          pip ? _pipRestoreFullScreen : isFullScreenNotifier.value;
+      final isMax = pip
+          ? _pipRestoreMaximized
+          : await windowManager.isMaximized();
+      final isFull = pip ? _pipRestoreFullScreen : isFullScreenNotifier.value;
       final size = pip
           ? (_pipRestoreSize ?? const Size(1280, 720))
           : await windowManager.getSize();
@@ -527,15 +547,19 @@ class DesktopWindowManager with WindowListener {
       // §47：最小化（任务栏右键关闭）时 Windows 报告的是占位几何 (-32000,-32000) / 158×26，
       // 此时 isMaximized 也读不准——几何与最大化状态都保留旧值，只同步置顶。
       final minimized = !pip && await windowManager.isMinimized();
-      final skipGeometry = minimized ||
+      final skipGeometry =
+          minimized ||
           (!pip &&
               !(isMax || isFull) &&
               !WindowGeometryGuard.isPersistableGeometry(
-                  minimized: false, size: size));
+                minimized: false,
+                size: size,
+              ));
       if (skipGeometry) {
         if (current.alwaysOnTop != isAlwaysOnTopNotifier.value) {
           await _configRepository.updateWindowConfig(
-              current.copyWith(alwaysOnTop: isAlwaysOnTopNotifier.value));
+            current.copyWith(alwaysOnTop: isAlwaysOnTopNotifier.value),
+          );
         }
         return;
       }

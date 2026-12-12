@@ -206,14 +206,15 @@ class _RelaySource {
   final _LocalMediaRoute route;
 
   HttpClient createClient() {
-    final loopback = _isLoopback(origin);
-    final systemProxy = loopback || HttpClientFactory.hasExplicitOutboundProxy
+    final legacyProxy = HttpClientFactory.hasExplicitOutboundProxy
         ? null
         : DanmakuApi.systemProxy();
     return HttpClientFactory.createHttpClient(
         connectionTimeout: _readTimeout,
-        directOnly: loopback,
-        proxy: systemProxy == null ? null : () => systemProxy,
+        // Keep environment fallback when no Windows proxy is configured.
+        // External manifest resources still select their own target route.
+        proxy: legacyProxy == null ? null : () => legacyProxy,
+        bypassLoopback: true,
       )
       ..autoUncompress = false
       ..userAgent = null;

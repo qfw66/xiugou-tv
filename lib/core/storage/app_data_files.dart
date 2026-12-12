@@ -21,11 +21,13 @@ enum AppDataCategory {
   preference,
   live,
   player,
-  /// 外观（SET-08）：偏好文件进备份没有意义——壁纸图片本体不在白名单里，
-  /// 恢复后只会得到悬空引用；因此与窗口状态一样排除在备份之外。
+
+  /// 外观文件参与迁移；备份服务只导出内嵌主题，不携带本机壁纸引用。
   appearance,
+
   /// 仅当前系统用户可解密，不随普通数据备份导出。
   credentials,
+
   /// 随资料迁移，但不参与默认目录选择，也不随备份导出。
   guideState,
 }
@@ -43,10 +45,28 @@ class AppDataFile {
 /// 应用数据目录中的持久化文件；新增文件须在此登记。
 const List<AppDataFile> appDataFiles = [
   AppDataFile('appearance_preferences.json', AppDataCategory.appearance),
-  AppDataFile('cached_vod_config.json', AppDataCategory.configSnapshot, sensitive: true),
+  AppDataFile(
+    'cached_vod_config.json',
+    AppDataCategory.configSnapshot,
+    sensitive: true,
+  ),
+  AppDataFile('config_import_preferences.json', AppDataCategory.preference),
   // 配置源目录 v1：entries + 独立 categories（含空分类）；兼容旧版数组。
-  AppDataFile('config_sources.json', AppDataCategory.configSource, sensitive: true),
-  AppDataFile('current_config.json', AppDataCategory.configSnapshot, sensitive: true),
+  AppDataFile(
+    'config_sources.json',
+    AppDataCategory.configSource,
+    sensitive: true,
+  ),
+  AppDataFile(
+    'current_config.json',
+    AppDataCategory.configSnapshot,
+    sensitive: true,
+  ),
+  AppDataFile(
+    'current_config_before_aggregate.json',
+    AppDataCategory.configSnapshot,
+    sensitive: true,
+  ),
   AppDataFile('desktop_controls_preferences.json', AppDataCategory.preference),
   AppDataFile('desktop_window.json', AppDataCategory.window, sensitive: true),
   AppDataFile('favorites.json', AppDataCategory.favorite),
@@ -62,31 +82,54 @@ const List<AppDataFile> appDataFiles = [
   // 上次直播频道：频道键里含播放地址，按敏感处理。
   AppDataFile('live_last.json', AppDataCategory.live, sensitive: true),
   // 独立直播源（当前项 + 历史 + 独立分类目录）：含订阅地址，按敏感处理。
-  AppDataFile('live_source_history.json', AppDataCategory.live,
-      sensitive: true),
+  AppDataFile(
+    'live_source_history.json',
+    AppDataCategory.live,
+    sensitive: true,
+  ),
   AppDataFile('live_sources.json', AppDataCategory.live, sensitive: true),
   // §14 安全 DNS 选择：属于偏好，随备份走
   AppDataFile('network_preferences.json', AppDataCategory.preference),
+  AppDataFile('track_selection_preferences.json', AppDataCategory.preference),
   AppDataFile('play_skip_preferences.json', AppDataCategory.preference),
   AppDataFile('player_settings.json', AppDataCategory.player),
+  AppDataFile('search_history.json', AppDataCategory.history, sensitive: true),
   AppDataFile('search_preferences.json', AppDataCategory.preference),
   AppDataFile('self_check_preferences.json', AppDataCategory.preference),
   AppDataFile('startup_preferences.json', AppDataCategory.preference),
-  AppDataFile('webdav_connections.bin', AppDataCategory.credentials, sensitive: true),
+  AppDataFile(
+    'mdblist_api_key.bin',
+    AppDataCategory.credentials,
+    sensitive: true,
+  ),
+  AppDataFile('mdblist_api_key.lock', AppDataCategory.credentials),
+  AppDataFile(
+    'mdblist_oauth_tokens.bin',
+    AppDataCategory.credentials,
+    sensitive: true,
+  ),
+  AppDataFile('mdblist_oauth_tokens.lock', AppDataCategory.credentials),
+  AppDataFile(
+    'webdav_connections.bin',
+    AppDataCategory.credentials,
+    sensitive: true,
+  ),
   AppDataFile('webdav_connections.lock', AppDataCategory.credentials),
 ];
 
 /// 文件名集合，供临时文件基名白名单使用。
-final Set<String> appDataFileNames =
-    Set<String>.unmodifiable(appDataFiles.map((file) => file.name));
+final Set<String> appDataFileNames = Set<String>.unmodifiable(
+  appDataFiles.map((file) => file.name),
+);
 
-/// 备份白名单：排除窗口状态、外观偏好、本机凭据和本目录的引导决定。
+/// 备份白名单：排除窗口状态、本机凭据和本目录的引导决定。
 List<AppDataFile> get backupAppDataFiles => appDataFiles
-    .where((file) =>
-        file.category != AppDataCategory.window &&
-        file.category != AppDataCategory.appearance &&
-        file.category != AppDataCategory.credentials &&
-        file.category != AppDataCategory.guideState)
+    .where(
+      (file) =>
+          file.category != AppDataCategory.window &&
+          file.category != AppDataCategory.credentials &&
+          file.category != AppDataCategory.guideState,
+    )
     .toList(growable: false);
 
 /// 备份白名单文件名集合。

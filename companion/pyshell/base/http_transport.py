@@ -13,6 +13,7 @@ import urllib.parse
 import urllib.request
 
 from .cancel_scope import current_scope
+from .outbound_proxy import endpoint_for, snapshot
 
 
 MAX_READ_BYTES = 1024 * 1024
@@ -184,6 +185,7 @@ class RuntimeReader:
 class HttpExchange:
     def __init__(self, timeout, call_timeout, release, cookies=None):
         self._cookies = cookies
+        self._proxy_policy = snapshot()
         self._timeout = timeout
         self._deadline = time.monotonic() + call_timeout if call_timeout else None
         self._release = release
@@ -227,11 +229,23 @@ class HttpExchange:
             raise values[0]
         return values[0]
 
-    def _connect(self, parsed):
+    def _tunnel(self, host, port):
+        authority = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+        self._send(f"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n".encode("ascii"))
+        response = http.client.HTTPResponse(_ResponseSocket(self), method="HEAD")
+        try:
+            response.begin()
+            if not 200 <= response.status < 300:
+                raise OSError("HTTP proxy refused CONNECT")
+        finally:
+            response.close()
+
+    def _connect(self, parsed, proxy):
         host = parsed.hostname.encode("idna").decode("ascii")
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        dial_host, dial_port = (proxy.hostname, proxy.port) if proxy is not None else (host, port)
         last_error = OSError("HTTP connection unavailable")
-        for family, kind, protocol, _, address in self._addresses(host, port):
+        for family, kind, protocol, _, address in self._addresses(dial_host, dial_port):
             stream = socket.socket(family, kind, protocol)
             with self._state_lock:
                 if self._closed:
@@ -243,6 +257,8 @@ class HttpExchange:
                 stream.connect(address)
                 self._remaining()
                 if parsed.scheme == "https":
+                    if proxy is not None:
+                        self._tunnel(host, port)
                     context = ssl.create_default_context()
                     self._remaining()
                     with self._state_lock:
@@ -322,7 +338,8 @@ class HttpExchange:
                 or parsed.username is not None or parsed.password is not None
                 or any(ord(c) < 32 or ord(c) == 127 for c in url)):
             raise ValueError("invalid HTTP redirect URL")
-        self._connect(parsed)
+        proxy = endpoint_for(parsed, self._proxy_policy)
+        self._connect(parsed, proxy)
         if self._cookies is not None:
             headers = dict(self._cookies.request(url, headers).header_items())
         request_headers = {"-".join(part.capitalize() for part in name.split("-")): value
@@ -338,6 +355,11 @@ class HttpExchange:
             request_headers.pop("Content-Length", None)
         target = urllib.parse.urlunsplit(("", "", parsed.path or "/", parsed.query, ""))
         target = urllib.parse.quote(target, safe="/?!$&'()*+,;=:%@-._~")
+        forward = proxy is not None and parsed.scheme == "http"
+        if forward:
+            target = "http://" + default_host + target
+        else:
+            request_headers.pop("Proxy-Authorization", None)
         head = method + " " + target + " HTTP/1.1\r\n"
         head += "".join(name + ": " + value + "\r\n"
                         for name, value in request_headers.items()) + "\r\n"

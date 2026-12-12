@@ -23,13 +23,17 @@ import 'models/player_state.dart';
 
 /// 单跳抓取预算（总预算由 [HlsPlaylistProbe] 统一截断）。
 class HlsFetchBudget {
-  const HlsFetchBudget({required this.maxBytes, required this.timeout});
+  const HlsFetchBudget({required this.maxBytes, required this.timeout,
+    this.directOnly = false});
 
   /// 单跳最多读取的字节数（超出部分丢弃，不做 Range 请求）。
   final int maxBytes;
 
   /// 单跳超时（已被总预算截断，不会超过剩余预算）。
   final Duration timeout;
+
+  /// Mirrors a media session's direct retry; explicit proxy policies still win.
+  final bool directOnly;
 }
 
 /// 抓取结果（纯数据；重定向后的 [uri] 是解析相对变体地址的基址）。
@@ -38,11 +42,13 @@ class HlsFetchResponse {
     required this.content,
     required this.uri,
     this.statusCode = 200,
+    this.truncated = false,
   });
 
   final String content;
   final Uri uri;
   final int statusCode;
+  final bool truncated;
 }
 
 /// 可注入的抓取实现（测试用 fake，生产用 [fetchHlsPlaylist]）。
@@ -469,7 +475,7 @@ class HlsPlaylistProbe {
         maxBytes: maxBytes,
         timeout: remaining < connectionTimeout ? remaining : connectionTimeout,
       );
-      return _fetch(target, requestHeaders, hopBudget).timeout(remaining);
+      return _fetch(target, hlsManifestHeaders(uri, target, requestHeaders), hopBudget).timeout(remaining);
     }
 
     try {
@@ -566,6 +572,17 @@ class HlsPlaylistProbe {
   void clearCache() => _cache.clear();
 }
 
+Map<String, String> hlsManifestHeaders(
+  Uri origin, Uri target, Map<String, String> headers,
+) {
+  const publicHeaders = {'user-agent', 'referer', 'accept', 'accept-language'};
+  return Map.fromEntries(headers.entries.where((entry) {
+    final key = entry.key.toLowerCase();
+    if (const {'range', 'if-range', 'host', 'content-length'}.contains(key)) return false;
+    return origin.origin == target.origin || publicHeaders.contains(key);
+  }));
+}
+
 /// 生产抓取：只读清单首部，走 [HttpClientFactory]（DoH + 系统代理）与浏览器头。
 ///
 /// 与 `MpvPlayerEngine` 的代理来源一致（[DanmakuApi.systemProxy]），保证
@@ -579,44 +596,48 @@ Future<HlsFetchResponse> fetchHlsPlaylist(
     connectionTimeout: budget.timeout,
     idleTimeout: HttpClientFactory.dioDefaultIdleTimeout,
     proxy: DanmakuApi.systemProxy,
+    directOnly: budget.directOnly && !HttpClientFactory.hasExplicitOutboundProxy,
   );
+  final deadline = Timer(budget.timeout, () => client.close(force: true));
   try {
-    final request = await client.getUrl(uri).timeout(budget.timeout);
-    request.followRedirects = true;
-    request.maxRedirects = 5;
-    headers.forEach(request.headers.set);
-    final response = await request.close().timeout(budget.timeout);
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      // 读完并丢弃响应体，避免连接滞留。
-      try {
-        await response.drain<void>();
-      } catch (_) {
-        // 丢弃响应体失败不影响探测结论。
+    var target = uri;
+    for (var redirects = 0; redirects <= 5; redirects++) {
+      final request = await client.getUrl(target).timeout(budget.timeout);
+      request.followRedirects = false;
+      hlsManifestHeaders(uri, target, headers).forEach(request.headers.set);
+      final response = await request.close().timeout(budget.timeout);
+      if (response.isRedirect) {
+        final next = response.headers.value('location');
+        await response.listen(null).cancel();
+        if (next == null) throw const FormatException('清单重定向缺少地址');
+        target = target.resolve(next);
+        if (!{'https', 'http'}.contains(target.scheme) || target.userInfo.isNotEmpty) {
+          throw const FormatException('清单重定向地址无效');
+        }
+        continue;
       }
-      throw HlsProbeHttpException(response.statusCode);
-    }
-    final bytes = BytesBuilder(copy: false);
-    await for (final chunk in response.timeout(budget.timeout)) {
-      final remain = budget.maxBytes - bytes.length;
-      if (remain <= 0) break;
-      if (chunk.length <= remain) {
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw HlsProbeHttpException(response.statusCode);
+      }
+      final bytes = BytesBuilder(copy: false);
+      var truncated = false;
+      await for (final chunk in response.timeout(budget.timeout)) {
+        final remaining = budget.maxBytes - bytes.length;
+        if (chunk.length > remaining) {
+          bytes.add(chunk.sublist(0, remaining));
+          truncated = true;
+          break;
+        }
         bytes.add(chunk);
-      } else {
-        bytes.add(chunk.sublist(0, remain));
       }
-      if (bytes.length >= budget.maxBytes) break;
+      return HlsFetchResponse(
+        content: utf8.decode(bytes.takeBytes(), allowMalformed: true).replaceFirst('\uFEFF', ''),
+        uri: target, statusCode: response.statusCode, truncated: truncated,
+      );
     }
-    var resolved = uri;
-    for (final redirect in response.redirects) {
-      // RedirectInfo.location 是 Uri（与 live_text_loader 同样的逐跳解析）。
-      resolved = resolved.resolveUri(redirect.location);
-    }
-    final text = utf8
-        .decode(bytes.takeBytes(), allowMalformed: true)
-        .replaceFirst('\uFEFF', '');
-    return HlsFetchResponse(
-        content: text, uri: resolved, statusCode: response.statusCode);
+    throw const FormatException('清单重定向过多');
   } finally {
+    deadline.cancel();
     client.close(force: true);
   }
 }

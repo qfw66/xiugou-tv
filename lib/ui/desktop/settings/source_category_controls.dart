@@ -243,8 +243,8 @@ class _CategoryRailRow extends StatelessWidget {
         color: selected || candidates.isNotEmpty ? p.wash : Colors.transparent,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppRadii.xs),
-          side: candidates.isNotEmpty
-              ? BorderSide(color: p.ink)
+          side: candidates.isNotEmpty || selected
+              ? BorderSide(color: p.ink, width: 2)
               : BorderSide.none,
         ),
         child: Row(
@@ -285,6 +285,14 @@ class _CategoryRailRow extends StatelessWidget {
                                 ),
                               ),
                               const SizedBox(width: 6),
+                              if (selected) ...[
+                                Icon(
+                                  Icons.check_rounded,
+                                  size: 15,
+                                  color: p.ink,
+                                ),
+                                const SizedBox(width: 4),
+                              ],
                               Text(
                                 '$count',
                                 style: TextStyle(
@@ -937,8 +945,8 @@ class _SourceCategoryRowState extends State<SourceCategoryRow> {
             : SystemMouseCursors.grab,
         child: SizedBox(
           key: ValueKey('source-drag:${widget.location}'),
-          width: 24,
-          height: 28,
+          width: 32,
+          height: 32,
           child: Tooltip(
             message: '拖动 ${ids.length} 项到分类',
             child: Icon(Icons.drag_indicator_rounded, size: 16, color: p.t3),
@@ -951,7 +959,7 @@ class _SourceCategoryRowState extends State<SourceCategoryRow> {
       children: [
         grip,
         SizedBox.square(
-          dimension: 28,
+          dimension: 32,
           child: FocusOutline(
             radius: AppRadii.xs,
             child: Checkbox(

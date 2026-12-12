@@ -40,6 +40,8 @@ public class SpiderServer {
     private java.util.concurrent.ExecutorService httpExecutor;
     private int boundPort;
     private final ScriptDanmakuRegistry danmaku = new ScriptDanmakuRegistry();
+    private final QuarkPreviewProxy quarkPreviews = new QuarkPreviewProxy();
+    private long proxyRevision;
 
     public SpiderServer(int port) {
         this.requestedPort = port;
@@ -66,6 +68,7 @@ public class SpiderServer {
         }));
 
         server.createContext("/health", guarded(new HealthHandler()));
+        server.createContext("/config/proxy", guarded(this::configureProxy));
         server.createContext("/spider/load", guarded(new LoadHandler()));
         server.createContext("/spider/call", guarded(new CallHandler()));
         server.createContext("/spider/cancel", guarded(new CancelHandler()));
@@ -86,11 +89,57 @@ public class SpiderServer {
         com.fongmi.companion.ui.UiBridge.install();
         // 网盘直链分块并发代理（替代载荷 8096 加速代理），见 docs/NETDISK_PLAYBACK_PLAN.md
         server.createContext(NetdiskChunkProxy.PREFIX, new NetdiskChunkProxy());
+        server.createContext(QuarkPreviewProxy.PREFIX, quarkPreviews);
 
         server.start();
         this.boundPort = server.getAddress().getPort();
         NetdiskChunkProxy.setLocalPort(this.boundPort);
+        quarkPreviews.setLocalPort(this.boundPort);
         return this.boundPort;
+    }
+
+    private void configureProxy(HttpExchange exchange) throws IOException {
+        if (!"/config/proxy".equals(exchange.getRequestURI().getPath())
+                || !"POST".equals(exchange.getRequestMethod())) {
+            sendJsonResponse(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+            return;
+        }
+        String contentType = exchange.getRequestHeaders().getFirst("Content-Type");
+        if (!(("127.0.0.1:" + boundPort).equals(exchange.getRequestHeaders().getFirst("Host")))
+                || exchange.getRequestHeaders().getFirst("Origin") != null
+                || contentType == null || !contentType.split(";", 2)[0].equalsIgnoreCase("application/json")) {
+            sendJsonResponse(exchange, 403, "{\"error\":\"Proxy policy requires local JSON RPC\"}");
+            return;
+        }
+        Map<String, Object> input = JsonCodec.parseObject(readBody(exchange));
+        if (!(input.get("revision") instanceof Number revision) || revision.longValue() <= 0
+                || !(input.get("mode") instanceof String mode)
+                || !(input.get("http") instanceof String http)
+                || !(input.get("https") instanceof String https)) {
+            sendJsonResponse(exchange, 400, "{\"error\":\"Invalid proxy policy\"}");
+            return;
+        }
+        long generation;
+        try {
+            synchronized (this) {
+                if (revision.longValue() <= proxyRevision) {
+                    generation = -1;
+                } else {
+                    generation = FallbackProxySelector.configure(mode, http, https);
+                    proxyRevision = revision.longValue();
+                }
+            }
+        } catch (IllegalArgumentException error) {
+            sendJsonResponse(exchange, 400, "{\"error\":\"Invalid proxy policy\"}");
+            return;
+        }
+        if (generation < 0) {
+            sendJsonResponse(exchange, 409, "{\"error\":\"Stale proxy policy revision\"}");
+            return;
+        }
+        sendJsonResponse(exchange, 200, JsonCodec.stringify(Map.of(
+                "mode", mode, "http", http, "https", https, "generation", generation,
+                "revision", revision.longValue())));
     }
 
     /** 请求体超过 {@link #MAX_BODY_BYTES}：统一包装层据此回 413。 */
@@ -133,6 +182,7 @@ public class SpiderServer {
 
     public void stop() {
         danmaku.close();
+        quarkPreviews.reset();
         cancelAllWorkers();
         if (server != null) {
             loader.clear();
@@ -225,6 +275,7 @@ public class SpiderServer {
             readBody(exchange);
             int released = danmaku.reset(() -> {
                 cancelAllWorkers();
+                quarkPreviews.reset();
                 return loader.clear();
             });
             com.fongmi.companion.ui.UiBridge.get().reset();
@@ -318,8 +369,8 @@ public class SpiderServer {
             long timeoutMs = resolveTimeoutMs(map);
             final String loadTag = "load@" + siteKey;
             String loadedKey = runWithWatchdog(exchange, loadTag, rpcTagOf(loadTag, map.get("rpcId")), timeoutMs, () -> {
-                Spider spider = requireUsableSpider(loader.getSpider(siteKey, api, ext, jar));
-                return spider.siteKey != null ? spider.siteKey : siteKey;
+                requireUsableSpider(loader.getSpider(siteKey, map.getOrDefault("originalKey", siteKey), api, ext, jar));
+                return siteKey;
             });
             if (loadedKey == null) {
                 return;
@@ -474,7 +525,7 @@ public class SpiderServer {
         FutureTask<String> future = new FutureTask<>(() -> {
             String previous = CallRegistry.bind(rpcTag);
             ParseStage.begin(rpcTag);
-            try {
+            try (DebugLog.InputScope ignored = DebugLog.inputScope(tag.startsWith("searchContent@"))) {
                 return task.call();
             } catch (Throwable error) {
                 throw new SpiderWorkerFailure(error, ParseStage.current());
@@ -523,8 +574,12 @@ public class SpiderServer {
                         "error", "站点需要网页验证，请完成验证后重试", "browserChallenge", challenge.descriptor())));
                 return null;
             }
-            cause.printStackTrace();
-            DebugLog.line("RPC", "error " + tag + ": " + cause);
+            if (tag.startsWith("searchContent@")) {
+                System.err.println("[SpiderServer] search failed: " + cause.getClass().getSimpleName());
+            } else {
+                cause.printStackTrace();
+                DebugLog.line("RPC", "error " + tag + ": " + cause);
+            }
             // 响应分三层：error=面向用户的人话；stage=内部阶段；detail=技术细节（只在日志/探针用）
             FishNativeService.Failure fish = FishNativeService.SessionUnavailable.find(cause);
             String stage = fish != null ? ParseStage.FISH_SESSION : failure != null ? failure.stage : ParseStage.CALL;
@@ -644,7 +699,7 @@ public class SpiderServer {
                     parseInt(map.get("maxCategories"), 3),
                     parseInt(map.get("perSiteTimeout"), 30));
         }
-        Spider spider = requireUsableSpider(loader.getSpider(siteKey, api, ext, jar));
+        Spider spider = requireUsableSpider(loader.getSpider(siteKey, map.getOrDefault("originalKey", siteKey), api, ext, jar));
         ParseStage.clearFailure();
         String result;
         switch (method) {
@@ -687,7 +742,13 @@ public class SpiderServer {
             case "playerContent": {
                 String flag = map.getOrDefault("flag", "");
                 String id = map.getOrDefault("id", "");
-                result = spider.playerContent(flag, id, new ArrayList<>());
+                List<String> flags = new ArrayList<>();
+                Object configuredFlags = JsonCodec.parse(map.getOrDefault("flags", "[]"));
+                if (configuredFlags instanceof List<?>) {
+                    for (Object value : (List<?>) configuredFlags) if (value instanceof String) flags.add((String) value);
+                }
+                result = QuarkPreviewAdapter.tryPlay(api, flag, id, GuardProxyServer.payloadLoader(spider), quarkPreviews);
+                if (result == null) result = spider.playerContent(flag, id, flags);
                 break;
             }
             case "action": {

@@ -27,6 +27,7 @@ class DanmakuSettingsPanel extends StatefulWidget {
     this.scrollingOnly = false,
     this.inline = false,
     this.header,
+    this.onEditWords,
   });
 
   final DanmakuSettings initial;
@@ -41,6 +42,7 @@ class DanmakuSettingsPanel extends StatefulWidget {
   final bool scrollingOnly;
   final bool inline;
   final Widget? header;
+  final VoidCallback? onEditWords;
 
   @override
   State<DanmakuSettingsPanel> createState() => _DanmakuSettingsPanelState();
@@ -73,6 +75,7 @@ class _DanmakuSettingsPanelState extends State<DanmakuSettingsPanel> {
     // 接口地址属于「连接」而不是「外观」，恢复默认不把它清掉。
     final defaults = DanmakuSettings.defaults.copyWith(
       customApiUrl: d.customApiUrl,
+      blocklist: d.blocklist,
     );
     final footer = Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -123,6 +126,8 @@ class _DanmakuSettingsPanelState extends State<DanmakuSettingsPanel> {
         ],
         // 2026-10-27 验收反馈：与下方滑块统一成「左标签 / 中控件 / 右数值」一行一项。
         // 屏蔽是开关量，不适合滑块，同样一行一项，控件用开关。
+        if (widget.onEditWords != null)
+          ListTile(title: const Text('个人屏蔽词'), trailing: const Icon(Icons.chevron_right), onTap: widget.onEditWords),
         _section('屏蔽类型'),
         _toggleRow(
           'block-scroll',

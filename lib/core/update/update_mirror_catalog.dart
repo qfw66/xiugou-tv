@@ -61,6 +61,7 @@ class MirrorCatalogDocument {
           !prefixes.add('${Uri.parse(prefix).host}${Uri.parse(prefix).path}')) {
         throw const FormatException('镜像条目无效');
       }
+      if (isRetiredMirrorPrefix(prefix)) continue;
       mirrors.add(
           UpdateMirror(id: id, label: label, prefix: prefix, proxiesApi: api));
     }

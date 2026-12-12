@@ -113,14 +113,14 @@ class _HomeRailState extends State<_HomeRail> {
                           _HomeIcon(
                             tooltip: '向左滚动',
                             icon: Icons.chevron_left_rounded,
-                            size: 28,
+                            size: 32,
                             onTap: offset > .5 ? () => _page(-step) : null,
                           ),
                           const SizedBox(width: AppSpacing.xs),
                           _HomeIcon(
                             tooltip: '向右滚动',
                             icon: Icons.chevron_right_rounded,
-                            size: 28,
+                            size: 32,
                             onTap: offset < maxScroll - .5
                                 ? () => _page(step)
                                 : null,
@@ -205,10 +205,12 @@ class _HomeCard extends StatefulWidget {
     required this.onTap,
     this.score,
     this.progress,
+    this.titleLeading,
   });
   final String title, subtitle, action;
   final IconData icon;
   final Widget artwork;
+  final Widget? titleLeading;
   final String? score;
   final double? progress;
   final VoidCallback onTap;
@@ -240,7 +242,7 @@ class _HomeMore extends StatelessWidget {
           fontWeight: FontWeight.w500,
         ),
         padding: const EdgeInsets.only(left: 10, right: 6),
-        minimumSize: const Size(28, 28),
+        minimumSize: const Size(32, 32),
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       ),
       child: const Row(
@@ -403,18 +405,25 @@ class _HomeCardState extends State<_HomeCard> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      widget.title,
-                      strutStyle: _homeCardStrut(AppType.label, 1.4),
-                      textHeightBehavior: _homeImagePad,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: p.t1,
-                        fontWeight: FontWeight.w500,
-                        fontSize: AppType.label,
-                        height: 1.4,
-                      ),
+                    Row(
+                      children: [
+                        if (widget.titleLeading case final leading?) leading,
+                        Expanded(
+                          child: Text(
+                            widget.title,
+                            strutStyle: _homeCardStrut(AppType.label, 1.4),
+                            textHeightBehavior: _homeImagePad,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: p.t1,
+                              fontWeight: FontWeight.w500,
+                              fontSize: AppType.label,
+                              height: 1.4,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                     if (widget.subtitle.isNotEmpty)
                       Text(

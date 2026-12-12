@@ -38,6 +38,7 @@ class _SettingsDocumentState extends State<_SettingsDocument> {
   int _request = 0;
   bool _opening = false;
   bool _syncScheduled = false;
+  final _activatedControls = <SettingsSection>{};
   (SettingsSection, double)? _alignedAnchor;
 
   @override
@@ -157,15 +158,21 @@ class _SettingsDocumentState extends State<_SettingsDocument> {
     final request = ++_request;
     _opening = true;
     _alignedAnchor = null;
-    final duration = fromHost
+    // A category selection must land before another page can suspend our ticker.
+    final duration = fromHost || entry == null
         ? Duration.zero
         : AppMotion.durationOf(context, AppMotion.rowScroll);
     _setActive(section, report: !fromHost);
-    final editor = FocusManager.instance.primaryFocus?.context
-        ?.findAncestorWidgetOfExactType<EditableText>();
-    if (editor != null && entry == null) {
-      // Finish any pending caret reveal before scrolling away from the field.
-      _headings[section]?.requestFocus();
+    if (_activatedControls.add(section)) {
+      setState(() {});
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || request != _request) return;
+    }
+    // The previous page's focus context can already be deactivated. Transfer
+    // focus within this document before a pending caret reveal can undo the jump.
+    final heading = _headings[section]!;
+    if (entry == null && !heading.hasFocus) {
+      heading.requestFocus();
       await WidgetsBinding.instance.endOfFrame;
       if (!mounted || request != _request) return;
     }
@@ -303,8 +310,9 @@ class _SettingsDocumentState extends State<_SettingsDocument> {
     final wide =
         section == SettingsSection.configSources ||
         section == SettingsSection.liveSources;
-    return _SettingsSectionScope(
-      key: ValueKey(section),
+    // Scroll offsets change on every frame. Keep the themed subtree stable
+    // until a section is activated or the document itself changes.
+    final content = _SettingsSectionScope(
       anchor: _anchors[section]!,
       header: _headers[section]!,
       node: _headings[section]!,
@@ -318,12 +326,33 @@ class _SettingsDocumentState extends State<_SettingsDocument> {
       pinHeader: pinHeader,
       child: wide ? panel : SettingsFormTheme(child: panel),
     );
+    final enabled = SettingsControlScope(enabled: true, child: content);
+    final deferred = SettingsControlScope(enabled: false, child: content);
+    return SliverLayoutBuilder(
+      key: ValueKey(section),
+      builder: (context, constraints) {
+        if (_activatedControls.contains(section)) return enabled;
+        final render = _anchors[section]?.currentContext?.findRenderObject();
+        final extent = render is RenderSliver
+            ? render.geometry?.scrollExtent
+            : null;
+        final cacheStart = constraints.scrollOffset + constraints.cacheOrigin;
+        if (widget.visible &&
+            (widget.active.value == section ||
+                constraints.remainingCacheExtent > 0 &&
+                    (cacheStart <= 0 ||
+                        extent != null && cacheStart < extent))) {
+          _activatedControls.add(section);
+          return enabled;
+        }
+        return deferred;
+      },
+    );
   }
 }
 
 class _SettingsSectionScope extends InheritedWidget {
   const _SettingsSectionScope({
-    super.key,
     required this.anchor,
     required this.header,
     required this.node,

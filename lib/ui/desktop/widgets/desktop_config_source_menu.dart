@@ -16,8 +16,10 @@ import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
 import '../player/live_source_picker.dart' show LiveSourceNav, LiveSourceOption;
 import 'desktop_config_loading.dart';
+import 'artwork_title_bar_style.dart';
 import 'focus_ring.dart';
 import 'site_source_icon.dart';
+import 'home_search_bar_host.dart' show TitleBarControlScope;
 
 part 'desktop_source_capsule.dart';
 
@@ -130,7 +132,10 @@ class _DesktopConfigSourceMenuState extends State<DesktopConfigSourceMenu> {
   }
 
   void _open(BuildContext trigger) {
-    if (widget.busy || _route != null) return;
+    if (widget.busy ||
+        !TitleBarControlScope.enabledOf(context) ||
+        _route != null)
+      return;
     final navigator = Navigator.of(context, rootNavigator: true);
     final box = trigger.findRenderObject()! as RenderBox;
     final overlay = navigator.overlay!.context.findRenderObject()! as RenderBox;
@@ -431,8 +436,11 @@ class _SourceMenuPanelState extends State<_SourceMenuPanel> {
 
   Future<void> _switchLive(LiveSourceOption option) async {
     final nav = _host.liveSourceNav;
-    if (nav == null || _switchingLive || option.current ||
-        ModalRoute.of(context)?.isCurrent != true) return;
+    if (nav == null ||
+        _switchingLive ||
+        option.current ||
+        ModalRoute.of(context)?.isCurrent != true)
+      return;
     setState(() => _switchingLive = true);
     try {
       await nav.onSelect(option);
@@ -444,21 +452,31 @@ class _SourceMenuPanelState extends State<_SourceMenuPanel> {
   List<_MenuRow> _liveRows() {
     final nav = _host.liveSourceNav;
     return [
-      _MenuRow('返回源菜单', icon: Icons.arrow_back_rounded,
-          onTap: _showHub),
+      _MenuRow('返回源菜单', icon: Icons.arrow_back_rounded, onTap: _showHub),
       if (_switchingLive) const _MenuRow('正在切换直播源…'),
       if (nav != null) ...[
         for (final option in nav.options)
-          _MenuRow(option.name, detail: option.subtitle, current: option.current,
-              icon: Icons.live_tv_outlined,
-              onTap: _switchingLive || option.current
-                  ? null : () => unawaited(_switchLive(option))),
+          _MenuRow(
+            option.name,
+            detail: option.subtitle,
+            current: option.current,
+            icon: Icons.live_tv_outlined,
+            onTap: _switchingLive || option.current
+                ? null
+                : () => unawaited(_switchLive(option)),
+          ),
         if (nav.onManage case final manage?)
-          _MenuRow('管理直播源', icon: Icons.settings_outlined, divider: true,
-              onTap: _switchingLive ? null : () {
-                _close();
-                manage();
-              }),
+          _MenuRow(
+            '管理直播源',
+            icon: Icons.settings_outlined,
+            divider: true,
+            onTap: _switchingLive
+                ? null
+                : () {
+                    _close();
+                    manage();
+                  },
+          ),
       ],
     ];
   }
@@ -680,7 +698,11 @@ class _SourceMenuPanelState extends State<_SourceMenuPanel> {
           icon: Icons.live_tv_outlined,
           submenu: true,
           branch: _liveOpen,
-          onTap: locked ? null : _liveOpen ? _showHub : _showLive,
+          onTap: locked
+              ? null
+              : _liveOpen
+              ? _showHub
+              : _showLive,
         )
       else if (_host.onSelectLive case final select?)
         _MenuRow(
@@ -800,7 +822,9 @@ class _SourceMenuPanelState extends State<_SourceMenuPanel> {
           _depotLabel(entry, i),
           current: i == level.selectedIndex,
           branch: !active && operation.picks[depth] == i,
-          sourceType: entry.content != null ? false : widget.sourceTypes[entry.url],
+          sourceType: entry.content != null
+              ? false
+              : widget.sourceTypes[entry.url],
           showSourceType: true,
           image: entry.icon,
           onTap: active
@@ -850,8 +874,11 @@ class _SourceMenuPanelState extends State<_SourceMenuPanel> {
         : loading
         ? pending.depth - 1
         : operation?.depth ?? -1;
-    final heading = _liveOpen ? '切换直播源'
-        : failed != null ? '主配置切换' : _heading(depth);
+    final heading = _liveOpen
+        ? '切换直播源'
+        : failed != null
+        ? '主配置切换'
+        : _heading(depth);
     final visibleRows = loading
         ? depth < 0
               ? _rootRows()

@@ -80,6 +80,11 @@ class _ClassicHomeView extends StatelessWidget {
                     final record = resumes[index];
                     return _ClassicPosterCard(
                       title: record.vodName,
+                      titleLeading: PlayingMarker(
+                        configIdentity: record.configIdentity,
+                        siteKey: record.siteKey,
+                        vodId: record.vodId,
+                      ),
                       subtitle: record.episodeName,
                       onTap: () => home.onResume!(record),
                       progress:
@@ -831,10 +836,12 @@ class _ClassicPosterCard extends StatelessWidget {
     required this.onTap,
     this.score,
     this.progress,
+    this.titleLeading,
   });
   final String title, subtitle;
   final String? score;
   final Widget artwork;
+  final Widget? titleLeading;
   final VoidCallback onTap;
   final double? progress;
 
@@ -892,15 +899,22 @@ class _ClassicPosterCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: ClassicTokens.body,
-                        fontWeight: FontWeight.bold,
-                        color: palette.textTitle,
-                      ),
+                    Row(
+                      children: [
+                        if (titleLeading case final leading?) leading,
+                        Expanded(
+                          child: Text(
+                            title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: ClassicTokens.body,
+                              fontWeight: FontWeight.bold,
+                              color: palette.textTitle,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                     if (subtitle.isNotEmpty) ...[
                       const SizedBox(height: 2),

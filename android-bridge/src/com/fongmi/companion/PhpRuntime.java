@@ -34,6 +34,7 @@ final class PhpRuntime implements AutoCloseable {
             builder.redirectError(ProcessBuilder.Redirect.DISCARD);
             builder.environment().remove("PHPRC");
             builder.environment().put("PHP_INI_SCAN_DIR", "");
+            FallbackProxySelector.applyChildEnvironment(builder.environment());
             synchronized (this) {
                 if (closed || Thread.currentThread().isInterrupted()) throw new IOException("PHP 源已释放");
                 try { child = builder.start(); }

@@ -9,9 +9,12 @@ import 'core/companion/companion_process_manager.dart';
 import 'core/config/config_repository.dart';
 import 'core/config/models/builtin_sites.dart';
 import 'core/diagnostics/error_log.dart';
+import 'core/history/search_history_repository.dart';
 import 'core/net/http_client_factory.dart';
+import 'core/net/windows_manual_proxy.dart';
 import 'core/danmaku/danmaku_api.dart';
 import 'core/player/mpv_player_engine.dart';
+import 'core/player/track_selection_preference_store.dart';
 import 'core/settings/models/appearance_preferences.dart';
 import 'core/settings/models/network_preferences.dart';
 import 'core/settings/settings_repository.dart';
@@ -25,7 +28,11 @@ import 'ui/desktop/window/desktop_window_manager.dart';
 import 'ui/theme/app_icon_assets.dart';
 import 'ui/theme/app_palette.dart';
 
-Future<void> main() async {
+Future<void> main(List<String> arguments) async {
+  if (arguments.firstOrNull == '--xiugou-playback') {
+    await runDetachedPlaybackProcess(arguments);
+    return;
+  }
   runZonedGuarded(() async {
     WidgetsFlutterBinding.ensureInitialized();
     // ⑥ 内存批：海报 / 台标等网络图解码缓存默认上限 100MB，收紧到 48MB；
@@ -59,6 +66,7 @@ Future<void> main() async {
       previousOnError?.call(details);
     };
 
+    final searchHistoryRepository = SearchHistoryRepository();
     final configRepository = ConfigRepository(fallbackHomeSite: builtinDoubanSite);
     await configRepository.initialize(refreshSubscription: false);
 
@@ -78,21 +86,43 @@ Future<void> main() async {
     configRepository.setHistoryIncognito(settingsRepository.historyPreferences.incognito);
     settingsRepository.historyPreferencesStream.listen(
         (preferences) => configRepository.setHistoryIncognito(preferences.incognito));
-    void applyNetworkPreferences(NetworkPreferences preferences) {
+    final companionManager = CompanionProcessManager()
+      ..fallbackProxy = DanmakuApi.systemProxy;
+    NetworkPreferences? appliedNetworkPreferences;
+    var networkApplyRevision = 0;
+    Future<void> applyNetworkPreferences(NetworkPreferences preferences) async {
+      final revision = ++networkApplyRevision;
+      final previous = appliedNetworkPreferences;
+      final needsSystemSnapshot =
+          (previous == null || previous.proxyMode != preferences.proxyMode) &&
+          (preferences.proxyMode == OutboundProxyMode.legacy ||
+              preferences.proxyMode == OutboundProxyMode.system);
+      if (needsSystemSnapshot) await WindowsManualProxy.refreshServer();
+      if (revision != networkApplyRevision ||
+          settingsRepository.networkPreferences != preferences) {
+        return;
+      }
       HttpClientFactory.configureOutboundProxy(preferences);
       HttpClientFactory.configureDoh(preferences.endpoint);
+      appliedNetworkPreferences = preferences;
+      if (companionManager.isRunning) {
+        unawaited(companionManager.synchronizeOutboundProxy());
+      }
     }
 
     HttpClientFactory.installGlobalOverrides();
-    applyNetworkPreferences(settingsRepository.networkPreferences);
-    settingsRepository.networkPreferencesStream.listen(applyNetworkPreferences);
+    await applyNetworkPreferences(settingsRepository.networkPreferences);
+    settingsRepository.networkPreferencesStream.listen(
+      (preferences) => unawaited(applyNetworkPreferences(preferences)),
+    );
     unawaited(configRepository.refreshSavedSubscription());
 
-    final companionManager = CompanionProcessManager();
-    // §59 站源直连被重置时改走 Windows 系统代理（只在系统代理开启时生效）
-    companionManager.fallbackProxy = DanmakuApi.systemProxy;
+    // 首次请求由 JVM 启动参数选线；正在运行的进程通过 ACK 更新。
     // 播放器先于窗口管理器创建：退出钩子要先停播放（窗口已隐藏，声音不能再继续）
-    final playerEngine = MpvPlayerEngine();
+    final trackPreferences = FileTrackSelectionPreferenceStore();
+    final playerEngine = MpvPlayerEngine(
+      trackPreferenceStore: trackPreferences,
+    );
     // 播放期间持有 companion 租约：网盘直链由本地代理持续传流，没有 RPC 可计时，
     // 旧实现约 30 分钟后把代理进程当空闲停掉，播放中段即断流。
     final playbackLease = CompanionPlaybackLease(
@@ -108,7 +138,11 @@ Future<void> main() async {
       showCloseError: (message) =>
           showAppMessage(message, type: AppMessageType.error),
       beforeClose: () async {
+        await settingsRepository.flushPendingWrites();
         final scope = appScope;
+        if (scope != null) {
+          await scope.read(detachedPlaybackCoordinatorProvider).shutdown();
+        }
         final spec = scope?.read(activePlaySpecProvider);
         Future<void>? writeProgress;
         if (scope != null && spec != null && !spec.isLive) {
@@ -123,6 +157,10 @@ Future<void> main() async {
         }
         await writeProgress?.timeout(const Duration(milliseconds: 500),
             onTimeout: () {});
+        await searchHistoryRepository.flush();
+        await trackPreferences.flush().catchError((Object _) {
+          debugPrint('退出时未能保存轨道偏好');
+        });
         await playbackLease.dispose();
         if (scope != null) {
           await scope.read(liveRepositoryProvider).shutdown();
@@ -187,7 +225,9 @@ Future<void> main() async {
           windowManagerProvider.overrideWithValue(windowManager),
           desktopControlsProvider.overrideWithValue(desktopControls),
           playerEngineProvider.overrideWithValue(playerEngine),
+          trackPreferenceStoreProvider.overrideWithValue(trackPreferences),
           settingsRepositoryProvider.overrideWithValue(settingsRepository),
+          searchHistoryRepositoryProvider.overrideWithValue(searchHistoryRepository),
           startupEntryProvider.overrideWithValue(startupEntry),
         ],
         child: Builder(builder: (context) {

@@ -1,5 +1,6 @@
 package com.fongmi.companion.py;
 
+import com.fongmi.companion.FallbackProxySelector;
 import com.fongmi.companion.JsonCodec;
 
 import java.io.BufferedReader;
@@ -293,6 +294,10 @@ public final class PyRuntime implements AutoCloseable {
             if (closed) throw new IllegalStateException("py 运行时已关闭");
             pending.put(id, response);
             try {
+                // A policy change affects new work, not reads from existing stream handles.
+                if (List.of("load", "call", "danmakuStart").contains(req.get("action"))) {
+                    req.put("outboundProxy", FallbackProxySelector.childProxyPolicy());
+                }
                 stdin.write(JsonCodec.stringify(req));
                 stdin.write("\n");
                 stdin.flush();

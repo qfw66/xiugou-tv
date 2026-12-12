@@ -140,7 +140,7 @@ bool Win32Window::Create(const std::wstring& title,
   double scale_factor = dpi / 96.0;
 
   HWND window = CreateWindow(
-      window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
+      window_class, title.c_str(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
       Scale(origin.x, scale_factor), Scale(origin.y, scale_factor),
       Scale(size.width, scale_factor), Scale(size.height, scale_factor),
       nullptr, nullptr, GetModuleHandle(nullptr), this);
@@ -204,12 +204,7 @@ Win32Window::MessageHandler(HWND hwnd,
       return 0;
     }
     case WM_SIZE: {
-      RECT rect = GetClientArea();
-      if (child_content_ != nullptr) {
-        // Size and position the child window.
-        MoveWindow(child_content_, rect.left, rect.top, rect.right - rect.left,
-                   rect.bottom - rect.top, TRUE);
-      }
+      if (wparam != SIZE_MINIMIZED) SyncChildContent();
       return 0;
     }
 
@@ -260,12 +255,27 @@ Win32Window* Win32Window::GetThisFromHandle(HWND const window) noexcept {
 void Win32Window::SetChildContent(HWND content) {
   child_content_ = content;
   SetParent(content, window_handle_);
-  RECT frame = GetClientArea();
-
-  MoveWindow(content, frame.left, frame.top, frame.right - frame.left,
-             frame.bottom - frame.top, true);
+  SyncChildContent();
 
   SetFocus(child_content_);
+}
+
+void Win32Window::SyncChildContent() {
+  if (!child_content_) return;
+  RECT client{}, child{};
+  if (!GetClientRect(window_handle_, &client) ||
+      !GetWindowRect(child_content_, &child)) return;
+  // Query the actual HWND: plugins can also move the view (e.g. fullscreen).
+  SetLastError(ERROR_SUCCESS);
+  if (!MapWindowPoints(nullptr, window_handle_,
+                       reinterpret_cast<POINT*>(&child), 2) &&
+      GetLastError() != ERROR_SUCCESS) return;
+  if (EqualRect(&client, &child)) return;
+  // Keep invalidation enabled for newly exposed pixels, without requesting an
+  // immediate paint while the host is still dispatching its size message.
+  SetWindowPos(child_content_, nullptr, client.left, client.top,
+               client.right - client.left, client.bottom - client.top,
+               SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_DEFERERASE);
 }
 
 RECT Win32Window::GetClientArea() {
@@ -294,15 +304,15 @@ void Win32Window::OnDestroy() {
 bool Win32Window::UpdateFrameBorder(HWND window) {
   HIGHCONTRASTW contrast{};
   contrast.cbSize = sizeof(contrast);
-  const bool hide_outline =
+  const bool extend_client =
       SystemParametersInfoW(SPI_GETHIGHCONTRAST, contrast.cbSize, &contrast, 0) &&
       !(contrast.dwFlags & HCF_HIGHCONTRASTON);
-  const COLORREF color = hide_outline ? kDwmColorNone : kDwmColorDefault;
-  const HRESULT status =
-      DwmSetWindowAttribute(window, kDwmBorderColor, &color, sizeof(color));
-  const bool hidden = SUCCEEDED(status) && hide_outline;
-  const bool changed = system_outline_hidden_ != hidden;
-  system_outline_hidden_ = hidden;
+  const COLORREF color = extend_client ? kDwmColorNone : kDwmColorDefault;
+  // Border colour is optional on Windows 10. Its availability must not reserve
+  // a nonclient band outside the custom caption's Flutter surface.
+  DwmSetWindowAttribute(window, kDwmBorderColor, &color, sizeof(color));
+  const bool changed = extend_client_into_frame_ != extend_client;
+  extend_client_into_frame_ = extend_client;
   return changed;
 }
 

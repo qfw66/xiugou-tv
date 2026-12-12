@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'dart:math' as math;
 import '../../../core/player/models/player_state.dart';
 import '../../../core/push/push_input_resolver.dart';
 import '../../../core/push/webdav_profile_store.dart';
@@ -11,7 +12,17 @@ import 'app_dialog.dart';
 class WebDavBrowserDialog extends StatefulWidget {
   final WebDavRepository? repository;
   final WebDavProfileStore? profileStore;
-  const WebDavBrowserDialog({super.key, this.repository, this.profileStore});
+  final bool embedded;
+  final ValueChanged<MediaPlaySpec>? onSelected;
+  final VoidCallback? onClose;
+  const WebDavBrowserDialog({
+    super.key,
+    this.repository,
+    this.profileStore,
+    this.embedded = false,
+    this.onSelected,
+    this.onClose,
+  });
 
   @override
   State<WebDavBrowserDialog> createState() => _WebDavBrowserDialogState();
@@ -33,6 +44,7 @@ class _WebDavBrowserDialogState extends State<WebDavBrowserDialog> {
   bool _remember = true;
   bool _profilesReadable = true;
   String? _editingId;
+  WebDavProfile? _pendingRemoval;
   String? _error;
   String? _recordError;
   String? _notice;
@@ -93,6 +105,7 @@ class _WebDavBrowserDialogState extends State<WebDavBrowserDialog> {
     _invalidate('');
     setState(() {
       _editingId = profile?.id;
+      _pendingRemoval = null;
       _remember = _profilesReadable;
     });
   }
@@ -182,19 +195,14 @@ class _WebDavBrowserDialogState extends State<WebDavBrowserDialog> {
   }
 
   Future<void> _remove(WebDavProfile profile) async {
-    final confirmed = await confirmCurtainAction(
-      context: context,
-      title: '删除已保存的连接？',
-      message: '只删除本机连接记录，不会删除服务器上的文件。',
-      confirmLabel: '删除',
-    );
-    if (!mounted || _closing || confirmed != true || _busy) return;
+    if (!mounted || _closing || _busy) return;
     setState(() => _busy = true);
     try {
       final profiles = await _store.remove(profile.id);
       if (!mounted) return;
       setState(() {
         _profiles = profiles;
+        _pendingRemoval = null;
         _recordError = null;
         _notice = '连接记录已删除';
         if (_editingId == profile.id) {
@@ -218,24 +226,56 @@ class _WebDavBrowserDialogState extends State<WebDavBrowserDialog> {
       _load(connection, [..._trail, entry.uri]);
     } else {
       try {
-        Navigator.of(context).pop<MediaPlaySpec>(connection.playSpec(entry));
+        final spec = connection.playSpec(entry);
+        if (widget.embedded) {
+          widget.onSelected?.call(spec);
+        } else {
+          Navigator.of(context).pop<MediaPlaySpec>(spec);
+        }
       } catch (error) {
         setState(() => _error = pushErrorMessage(error));
       }
     }
   }
 
+  void _requestClose() {
+    _didClose();
+    if (widget.embedded) {
+      widget.onClose?.call();
+    } else {
+      Navigator.of(context).pop();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final viewport = MediaQuery.sizeOf(context);
+    final width = math
+        .min(
+          widget.embedded ? 700.0 : 800.0,
+          (viewport.width - 80).clamp(0.0, double.infinity),
+        )
+        .toDouble();
+    final height = math
+        .min(
+          widget.embedded ? 640.0 : 720.0,
+          (viewport.height - 80).clamp(0.0, double.infinity),
+        )
+        .toDouble();
     return PopScope<MediaPlaySpec>(
+      canPop: !widget.embedded,
       onPopInvokedWithResult: (didPop, _) {
-        if (didPop) _didClose();
+        if (didPop) {
+          _didClose();
+        } else if (widget.embedded) {
+          _requestClose();
+        }
       },
       child: CurtainDialogSurface(
         child: SizedBox(
-          width: 800,
-          height: 720,
+          width: width,
+          height: height,
           child: Padding(
             padding: const EdgeInsets.all(20),
             child: Column(
@@ -254,7 +294,7 @@ class _WebDavBrowserDialogState extends State<WebDavBrowserDialog> {
                     ),
                     IconButton(
                       tooltip: '关闭 WebDAV',
-                      onPressed: () => Navigator.of(context).pop(),
+                      onPressed: _requestClose,
                       icon: const Icon(Icons.close_rounded),
                     ),
                   ],
@@ -282,6 +322,32 @@ class _WebDavBrowserDialogState extends State<WebDavBrowserDialog> {
                               const SizedBox(height: 4),
                               for (final profile in _profiles)
                                 _savedRow(profile),
+                            ],
+                            if (_pendingRemoval case final profile?) ...[
+                              const SizedBox(height: 8),
+                              Text(
+                                '删除已保存的连接？只删除本机连接记录，不会删除服务器上的文件。',
+                                style: TextStyle(color: palette.textSub),
+                              ),
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.end,
+                                children: [
+                                  TextButton(
+                                    onPressed: _busy
+                                        ? null
+                                        : () => setState(
+                                            () => _pendingRemoval = null,
+                                          ),
+                                    child: const Text('取消'),
+                                  ),
+                                  FilledButton(
+                                    onPressed: _busy
+                                        ? null
+                                        : () => _remove(profile),
+                                    child: const Text('删除'),
+                                  ),
+                                ],
+                              ),
                             ],
                             const SizedBox(height: 12),
                             Row(
@@ -521,8 +587,13 @@ class _WebDavBrowserDialogState extends State<WebDavBrowserDialog> {
         PopupMenuButton<String>(
           enabled: !_busy,
           tooltip: '管理连接',
-          onSelected: (action) =>
-              action == 'edit' ? _edit(profile) : _remove(profile),
+          onSelected: (action) {
+            if (action == 'edit') {
+              _edit(profile);
+            } else {
+              setState(() => _pendingRemoval = profile);
+            }
+          },
           itemBuilder: (_) => const [
             PopupMenuItem(value: 'edit', child: Text('编辑连接')),
             PopupMenuItem(value: 'delete', child: Text('删除连接')),

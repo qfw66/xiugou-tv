@@ -1,5 +1,6 @@
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:isolate';
 
 import '../settings/models/network_preferences.dart';
 
@@ -13,6 +14,25 @@ final class _CurrentUserProxyConfig extends Struct {
 
 /// The current user's Windows manual proxy, not the WinHTTP default proxy.
 abstract final class WindowsManualProxy {
+  static String? _cachedServer;
+  static Future<String?>? _refreshing;
+
+  static String? cachedServer() => _cachedServer;
+
+  static Future<String?> refreshServer() {
+    final pending = _refreshing;
+    if (pending != null) return pending;
+    return _refreshing = Isolate.run<String?>(readServer)
+        .then((server) {
+          _cachedServer = server;
+          return server;
+        })
+        .catchError((Object _) => _cachedServer)
+        .whenComplete(() {
+          _refreshing = null;
+        });
+  }
+
   static final _getCurrentUserProxyConfig = DynamicLibrary.open('winhttp.dll')
       .lookupFunction<
         Int32 Function(Pointer<_CurrentUserProxyConfig>),

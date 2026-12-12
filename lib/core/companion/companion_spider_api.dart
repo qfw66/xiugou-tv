@@ -14,6 +14,7 @@ import 'companion_process_manager.dart';
 import 'companion_recovery.dart';
 import 'browser_verification_controller.dart';
 import 'site_self_check_report.dart';
+import '../push/push_share_catalog.dart';
 
 /// 通过本地 Java 伴随服务执行 CatVod Spider 的 API 适配层
 class CompanionSpiderApi {
@@ -45,16 +46,28 @@ class CompanionSpiderApi {
               receiveTimeout: const Duration(seconds: 20),
             ));
 
+  // Legacy-only apps have no policy transition to fence. A failed ACK is not
+  // a dead process and must not trigger the generic JVM restart/replay path.
+  Future<void> _requireOutboundProxy() async {
+    if (HttpClientFactory.outboundProxyRevision == 0) return;
+    if (!await processManager.synchronizeOutboundProxy()) {
+      throw const SpiderCallException('代理策略尚未确认，请重试', stage: 'proxy');
+    }
+  }
+
   /// 导入猫源校验入口，返回可持久化的站点描述（不含临时Node端口）。
   Future<String> importCatSource(String url, String md5) async {
     final uri = Uri.tryParse(url);
-    if (uri == null || !(uri.isScheme('http') || uri.isScheme('https'))) {
-      throw const FormatException('猫源仅接受 HTTP(S) 校验入口；本地包未获运行授权');
+    final local = uri != null && uri.isScheme('file') && uri.host.isEmpty &&
+        !uri.hasQuery && !uri.hasFragment && uri.path.endsWith('/index.js.md5');
+    if (uri == null || !(local || uri.isScheme('http') || uri.isScheme('https'))) {
+      throw const FormatException('猫源需要网络校验入口或已导入的本地服务包');
     }
     if (!await processManager.start()) {
       throw StateError('猫源运行服务启动失败：${processManager.lastError}');
     }
     processManager.notifyActivity();
+    await _requireOutboundProxy();
     final response = await _dio.post<dynamic>(
       '${processManager.baseUrl}/cat/import',
       data: {'url': url, 'md5': md5},
@@ -81,6 +94,7 @@ class CompanionSpiderApi {
     processManager.notifyActivity();
 
     try {
+      await _requireOutboundProxy();
       final clientTimeout = receiveTimeout ?? initializationReceiveTimeout;
       final serverBudgetMs = receiveTimeout == null
           ? initializationServerTimeout.inMilliseconds
@@ -91,6 +105,7 @@ class CompanionSpiderApi {
         '${processManager.baseUrl}/spider/load',
         data: {
           'key': site.key,
+          'originalKey': site.originalKey,
           'api': site.api,
           'ext': _extensionJson(site),
           'jar': site.jar ?? '',
@@ -170,6 +185,7 @@ class CompanionSpiderApi {
       for (final site in sites)
         {
           'key': site.key,
+          'originalKey': site.originalKey,
           'api': site.api,
           'ext': _extensionJson(site),
           'jar': site.jar ?? '',
@@ -178,6 +194,7 @@ class CompanionSpiderApi {
     final budgetMs = (perSiteTimeoutSeconds * sites.length + 30) * 1000;
 
     try {
+      await _requireOutboundProxy();
       final res = await _dio.post<dynamic>(
         '${processManager.baseUrl}/spider/call',
         data: {
@@ -247,6 +264,7 @@ class CompanionSpiderApi {
       params: {'id': vodId},
     )).trimLeft();
     if (rawDetail.isEmpty) return null;
+    if (isShareSpider(site) && rawDetail.startsWith('<')) throw PushShareFailure.html;
     Object? decoded = rawDetail;
     // Wogg 有原始 HTML、JSON 字符串和 data 包装三种响应；只拆声明的容器。
     // 不将 HTML 简介片段、任意脚本或响应字段递归当作详情。
@@ -306,6 +324,10 @@ class CompanionSpiderApi {
         return detail;
       }
     }
+    if (isShareSpider(site) && decoded is Map) {
+      final failure = PushShareFailure.fromMessage(playResultHint(decoded) ?? '');
+      if (failure != null) throw failure;
+    }
     return null;
   }
 
@@ -354,6 +376,7 @@ class CompanionSpiderApi {
       request: request,
     );
     request?.check();
+    if (isShareSpider(site) && raw.trimLeft().startsWith('<')) throw PushShareFailure.html;
     if (raw.trim().isEmpty) {
       debugPrint(
           '--> [播放地址为空] ${describeEmptyPlayResult(site.key, flag, id, raw)}');
@@ -560,6 +583,8 @@ class CompanionSpiderApi {
     if (!processManager.isRunning) {
       throw const SpiderCallException('站源服务尚未就绪，请重试', stage: 'service');
     }
+    await _requireOutboundProxy();
+    if (cancelToken?.isCancelled ?? false) return '';
     processManager.notifyActivity();
     final verificationGeneration = browserVerification.generation;
 
@@ -577,6 +602,10 @@ class CompanionSpiderApi {
     try {
       final reqBody = {
         'siteKey': site.key,
+        'originalKey': site.originalKey,
+        'flags': jsonEncode(site.sourceContext?.flags ?? const <String>[]),
+        'rules': jsonEncode(site.sourceContext?.rules.map((r) => r.toJson()).toList() ?? const []),
+        'ads': jsonEncode(site.sourceContext?.ads ?? const <String>[]),
         'api': site.api,
         'ext': _extensionJson(site),
         'jar': site.jar ?? '',

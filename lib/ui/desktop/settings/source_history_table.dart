@@ -234,7 +234,7 @@ class SourceTableColumns extends StatelessWidget {
 
   static bool fits(BuildContext context, double width, {required bool config}) {
     final extra = scale(context) - 1;
-    return width >= (config ? 552 + extra * 255 : 388 + extra * 128);
+    return width >= (config ? 564 + extra * 255 : 400 + extra * 128);
   }
 
   @override
@@ -243,7 +243,7 @@ class SourceTableColumns extends StatelessWidget {
     final factor = scale(context);
     return Row(
       children: [
-        SizedBox(width: 52, child: leading),
+        SizedBox(width: 64, child: leading),
         gap,
         Expanded(child: name),
         gap,
@@ -487,8 +487,8 @@ ButtonStyle sourceIconStyle(BuildContext context, {bool danger = false}) {
   final p = context.palette;
   return ButtonStyle(
     animationDuration: Duration.zero,
-    minimumSize: const WidgetStatePropertyAll(Size.square(28)),
-    fixedSize: const WidgetStatePropertyAll(Size.square(28)),
+    minimumSize: const WidgetStatePropertyAll(Size.square(32)),
+    fixedSize: const WidgetStatePropertyAll(Size.square(32)),
     visualDensity: VisualDensity.standard,
     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
     padding: const WidgetStatePropertyAll(EdgeInsets.zero),
@@ -514,7 +514,7 @@ ButtonStyle sourceTextActionStyle(
   final p = context.palette;
   return ButtonStyle(
     animationDuration: Duration.zero,
-    minimumSize: const WidgetStatePropertyAll(Size(0, 28)),
+    minimumSize: const WidgetStatePropertyAll(Size(0, 32)),
     padding: const WidgetStatePropertyAll(
       EdgeInsets.symmetric(horizontal: 10, vertical: 4),
     ),

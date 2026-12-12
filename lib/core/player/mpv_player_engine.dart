@@ -1,5 +1,6 @@
 import 'dart:async';
-import 'dart:io' show Platform;
+import 'dart:convert';
+import 'dart:io' show FileSystemException, Platform;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:media_kit/media_kit.dart';
@@ -7,12 +8,18 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:path/path.dart' as p;
 import 'decode_diagnostics.dart';
 import 'embedded_playback.dart';
+import 'hls_ad_session.dart';
+import 'hls_ad_analysis.dart';
+import 'hls_playback_file.dart';
+import 'hls_playlist_probe.dart' show isHlsProbeCandidate;
 import 'live_stream_tuning.dart';
 import 'local_subtitle_files.dart';
+import 'mpv_native_observation.dart';
 import 'models/player_settings.dart';
 import 'models/player_state.dart';
 import 'models/track_info.dart';
 import 'playback_diagnostics.dart';
+import 'playback_cache.dart';
 import 'playback_error_gate.dart';
 import 'playback_error_text.dart';
 import 'playback_http_headers.dart';
@@ -23,21 +30,34 @@ import 'player_track_capabilities.dart';
 import 'player_settings_application.dart';
 import 'mpv_settings_target.dart';
 import 'seek_recovery_controller.dart';
+import 'timeline_thumbnail.dart';
 import '../danmaku/danmaku_api.dart';
 import '../net/http_client_factory.dart';
+import 'track_selection_preference.dart';
+import 'track_selection_preference_store.dart';
 
 part 'mpv_embedded_routing.dart';
 part 'mpv_episode_preload.dart';
 part 'mpv_paused_resume.dart';
+part 'mpv_cache_evidence.dart';
+part 'mpv_hls_playback.dart';
+part 'mpv_osd_metrics.dart';
+part 'mpv_timeline_thumbnail.dart';
 
+part 'mpv_track_preferences.dart';
 /// 基于 media_kit (libmpv) 的 Windows 平台硬件加速播放引擎实现
 class MpvPlayerEngine
     implements
         PlayerEngine,
         VideoTrackCapable,
         SubtitleTrackCapable,
-        SeekRecoveryCapable {
-  MpvPlayerEngine() : _systemProxy = DanmakuApi.systemProxy;
+        SeekRecoveryCapable,
+        PlaybackCacheRanges,
+        TimelineThumbnailSourceProvider {
+  MpvPlayerEngine({TrackSelectionPreferenceStore? trackPreferenceStore})
+      : _systemProxy = DanmakuApi.systemProxy,
+        _trackPreferenceStore =
+            trackPreferenceStore ?? MemoryTrackSelectionPreferenceStore();
 
   @visibleForTesting
   static const playerConfiguration = PlayerConfiguration(
@@ -54,10 +74,16 @@ class MpvPlayerEngine
 
   /// Connects the real engine event handling to an injected media_kit adapter.
   @visibleForTesting
-  MpvPlayerEngine.withPlayer(Player player, {
+  MpvPlayerEngine.withPlayer(
+    Player player, {
     String? Function()? systemProxy,
-  }) : _systemProxy = systemProxy ?? DanmakuApi.systemProxy {
+    HlsAdAnalyzer adAnalyzer = const HlsAdAnalyzer(),
+    TrackSelectionPreferenceStore? trackPreferenceStore,
+  }) : _systemProxy = systemProxy ?? DanmakuApi.systemProxy,
+       _trackPreferenceStore =
+           trackPreferenceStore ?? MemoryTrackSelectionPreferenceStore() {
     _player = player;
+    _adAnalyzer = adAnalyzer;
     _nativeCreated = true;
     _initialization = Future<void>.value();
     _bindNativeStreams();
@@ -66,9 +92,19 @@ class MpvPlayerEngine
 
   late Player _player;
   final String? Function() _systemProxy;
+  final TrackSelectionPreferenceStore _trackPreferenceStore;
   late VideoController _videoController;
+  Media? _timelineMedia;
+  HlsPlaybackFile? _hlsFile;
+  HlsAdAnalyzer _adAnalyzer = const HlsAdAnalyzer();
+  bool _hlsRefreshPending = false;
   bool _hasVideoController = false;
   final _videoRevision = ValueNotifier<int>(0);
+  final _timelineThumbnailSource = ValueNotifier<TimelineThumbnailSource?>(null);
+
+  @override
+  ValueListenable<TimelineThumbnailSource?> get timelineThumbnailSource =>
+      _timelineThumbnailSource;
   MpvEpisodePreload? _episodePreload;
   Future<void>? _retiringPlayer;
 
@@ -91,6 +127,13 @@ class MpvPlayerEngine
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;
   Duration _buffer = Duration.zero;
+  List<PlaybackCacheRange> _cacheRanges = const [];
+  int _cacheEpoch = 0;
+  int? _cacheAttemptEpoch;
+  Timer? _cachePoll;
+  MpvNativeObservation? _cacheObservation;
+  final _osdObservers = <_OsdObserver>{};
+  int _cacheBudget = vodCacheByteBudget(cacheSecs: 30);
   double _volume = 100.0;
   double _rate = 1.0;
   VideoDimensions _dimensions = const VideoDimensions();
@@ -102,6 +145,8 @@ class MpvPlayerEngine
   bool _usingSystemProxy = false;
   bool _proxyTlsFailure = false;
   bool _proxyHttpFailure = false;
+  bool _usingOutboundProxy = false;
+  int? _startupHttpStatus;
   List<TrackInfo> _audioTracks = [];
   List<TrackInfo> _subtitleTracks = [];
   int _subtitleRead = 0;
@@ -119,6 +164,11 @@ class MpvPlayerEngine
   List<TrackInfo> _videoTracks = [];
   bool _subtitleRestoreAgain = false;
   String? _subtitleGroupKey;
+  TrackSelectionPreferences? _trackSelectionPreferences;
+  final Set<TrackType> _restoredTrackTypes = <TrackType>{};
+  Future<void>? _restoringTrackPreferences;
+  bool _restoreTrackPreferencesAgain = false;
+  int _trackPreferenceChoiceRevision = 0;
   bool _subtitleAutoFallback = false;
 
   /// ④ 诊断闭环：mpv 最近日志环形缓冲（40 条），供错误面板展示与「复制诊断」。
@@ -128,6 +178,7 @@ class MpvPlayerEngine
   final _positionController = StreamController<Duration>.broadcast();
   final _durationController = StreamController<Duration>.broadcast();
   final _bufferController = StreamController<Duration>.broadcast();
+  final _cacheRangesController = StreamController<List<PlaybackCacheRange>>.broadcast();
   final _volumeController = StreamController<double>.broadcast();
   final _rateController = StreamController<double>.broadcast();
   final _dimensionsController = StreamController<VideoDimensions>.broadcast();
@@ -216,14 +267,48 @@ class MpvPlayerEngine
   bool _isCurrentSession(int epoch) => !_disposed && epoch == _sessionEpoch;
 
   PlayerSettings get playbackSettings => settingsApplication.settings;
+
+  late final hlsAds = HlsAdSession(
+    analyzer: _adAnalyzer,
+    position: () => _position,
+    duration: () => _duration,
+    ready: () => _adPlaybackReady && !_hasPendingSeek &&
+        (_status == PlaybackStatus.playing || _status == PlaybackStatus.paused),
+    canReturn: () => _adPlaybackReady,
+    playing: () => !_pauseIntent && _status == PlaybackStatus.playing,
+    isHls: () async => (await _adMediaProperty('file-format')).split(',').contains('hls'),
+    seekable: () async => await _adMediaProperty('seekable') == 'yes',
+    seek: _seekAdInterval,
+  );
+
+  // Both texture routes play the same opened VOD. While the alternate renderer
+  // owns commands, mpv stays parked on that media and retains its demuxer facts.
+  bool get _adPlaybackReady => !_disposed && !_externalPlaybackPaused &&
+      !_awaitingOpenPosition && (_acceptMediaEvents || _route?.ready == true);
+
+  Future<String> _adMediaProperty(String name) async {
+    if (!_nativeCreated || !_adPlaybackReady) return '';
+    final platform = _player.platform;
+    if (platform is! NativePlayer) return '';
+    final epoch = _sessionEpoch, open = _openEpoch;
+    try {
+      final value = await platform.getProperty(name).timeout(const Duration(seconds: 1));
+      return _isCurrentSession(epoch) && open == _openEpoch ? value : '';
+    } catch (_) {
+      return '';
+    }
+  }
   Player get nativePlayer => _player;
   VideoController get videoController => _videoController;
   ValueListenable<int> get videoRevision => _videoRevision;
 
+  bool get nextEpisodePreloadReady => _episodePreload?.ready == true;
+  bool get nextEpisodePreloadPending => _episodePreload != null;
+
   bool get canPreloadNextEpisode =>
       _hasVideoController && _acceptMediaEvents && !_awaitingOpenPosition &&
       !_hasPendingSeek && _status == PlaybackStatus.playing &&
-      _currentSpec?.isLive == false && _retiringPlayer == null;
+      _currentSpec?.isLive == false && _retiringPlayer == null && _preloadHasReserve;
 
   MpvEpisodePreload? preloadNextEpisode(MediaPlaySpec spec, int bufferMiB) {
     final from = _currentSpec;
@@ -453,6 +538,7 @@ class MpvPlayerEngine
   Future<void> _initialize() async {
     try {
       MediaKit.ensureInitialized();
+      MpvProxyEnvironment.prepare();
       _player = Player(configuration: playerConfiguration);
       _nativeCreated = true;
       _videoController = VideoController(_player);
@@ -476,12 +562,18 @@ class MpvPlayerEngine
     }
   }
 
+  /// Changes for a new media session or a real reopen, never for buffering.
+  (int, int) get decodeSessionIdentity => (_sessionEpoch, _openEpoch);
+
+  Stream<OsdMediaMetrics> watchOsdMetrics(OsdMetricSelection selection) =>
+      _OsdObserver(this, selection).stream;
+
   /// §50 读取实际解码状态（hwdec-current / 编码 / 分辨率）。
   ///
-  /// 只读诊断；引擎未初始化或回读失败时返回 null（界面不显示该行，不猜值）。
+  /// Unavailable properties are unknown, not evidence of software decoding.
   Future<DecodeDiagnostics?> readDecodeDiagnostics() async {
-    if (!_mpvOwnsPlayback) return null;
-    final epoch = _sessionEpoch;
+    if (!_mpvOwnsPlayback || _disposed || isVideoDisabled) return null;
+    final identity = decodeSessionIdentity;
     try {
       final platform = _player.platform;
       if (platform is! NativePlayer) return null;
@@ -492,15 +584,32 @@ class MpvPlayerEngine
         width: int.tryParse(await platform.getProperty('width')) ?? 0,
         height: int.tryParse(await platform.getProperty('height')) ?? 0,
       );
-      return _isCurrentSession(epoch) ? diagnostics : null;
+      return !_disposed &&
+              _mpvOwnsPlayback &&
+              !isVideoDisabled &&
+              identity == decodeSessionIdentity
+          ? diagnostics
+          : null;
     } catch (_) {
       return null;
     }
   }
 
   @override
-  Future<void> applyPlaybackSettings(PlayerSettings settings) =>
-      settingsApplication.update(settings);
+  Future<void> applyPlaybackSettings(PlayerSettings settings) {
+    final previous = playbackSettings;
+    final applied = settingsApplication.update(settings);
+    if (_disposed) return applied;
+    final hadSplice = _hlsFile != null;
+    hlsAds.configure(playbackSettings);
+    final modeChanged = previous.hlsAdMode != playbackSettings.hlsAdMode;
+    if ((modeChanged || hadSplice && previous.browserHeaders != playbackSettings.browserHeaders) &&
+        _currentSpec != null && !_currentSpec!.isLive && isHlsProbeCandidate(_currentSpec!.url)) {
+      _hlsRefreshPending = hadSplice || playbackSettings.hlsAdMode == HlsAdMode.autoSkip;
+      return applied.then((_) => _applyPendingHlsMode());
+    }
+    return applied;
+  }
 
   void _bindNativeStreams() {
     _subscriptions.add(
@@ -572,6 +681,7 @@ class MpvPlayerEngine
         _buffer = buf;
         _pausedResume.observe(position: _position, buffer: buf);
         _bufferController.add(buf);
+        _cancelPreloadWithoutReserve();
       }),
     );
 
@@ -628,7 +738,14 @@ class MpvPlayerEngine
         if (!_acceptMediaEvents) return;
         _audioTracks = markTrackSelection(_audioTracks, track.audio.id);
         _audioTracksController.add(_audioTracks);
-        unawaited(_refreshSubtitleTracks());
+        unawaited(() async {
+          try {
+            await _refreshSubtitleTracks();
+            await _restoreTrackPreferences();
+          } catch (_) {
+            _recentLogs.add('[track-preference] 恢复轨道偏好失败');
+          }
+        }());
       }),
     );
 
@@ -637,6 +754,7 @@ class MpvPlayerEngine
         if (_disposed || !_mpvOwnsPlayback) return;
         _recentLogs.add('[${log.level}] ${log.text}');
         _observeProxyTlsFailure(log.text);
+        _observeStartupHttpFailure(log.text);
       }),
     );
 
@@ -661,6 +779,7 @@ class MpvPlayerEngine
         _recentLogs.add('[error] $err');
         if (_status == PlaybackStatus.error || _reconnectTimer != null) return;
         _observeProxyTlsFailure(err);
+        _observeStartupHttpFailure(err);
         final wait = _errorGate.onError(err,
             position: _position,
             mediaOpened: _duration > Duration.zero || _dimensions.width > 0);
@@ -689,7 +808,6 @@ class MpvPlayerEngine
       isSelected: track.id == _player.state.track.audio.id,
     )).toList();
     _audioTracksController.add(_audioTracks);
-    unawaited(_refreshSubtitleTracks());
     _videoTracks = tracks.video.where((track) => track.id != 'auto' &&
         track.id != 'no').map((track) => TrackInfo(
       id: track.id, type: TrackType.video, title: track.title,
@@ -697,6 +815,11 @@ class MpvPlayerEngine
       isSelected: track.id == _player.state.track.video.id,
     )).toList();
     _videoTracksController.add(_videoTracks);
+    unawaited(_refreshSubtitleTracks()
+        .then((_) => _restoreTrackPreferences())
+        .catchError((Object _) {
+      _recentLogs.add('[track-preference] 恢复轨道偏好失败');
+    }));
   }
 
   Duration get _vodTail => _duration - Duration(
@@ -752,6 +875,10 @@ class MpvPlayerEngine
     _liveReconnect.onPosition(position);
     _errorGate.onPosition(position);
     _positionController.add(position);
+    if (!_pauseIntent) hlsAds.onPosition();
+    if (_hlsRefreshPending) _resumeHlsModeChange();
+    _startCacheEvidence();
+    _cancelPreloadWithoutReserve();
     if (_status == PlaybackStatus.error && _errorGate.recovered(position)) {
       _recentLogs.add('[recover] 错误后播放继续推进，已解除错误态');
       _currentError = null;
@@ -785,9 +912,12 @@ class MpvPlayerEngine
       if (_pauseIntent) _pausedResume.paused();
     }
     _awaitingOpenPosition = false;
+    if (_hlsRefreshPending) _resumeHlsModeChange();
+    _refreshTimelineThumbnail();
     if (!_nativeBuffering && _status != PlaybackStatus.error) {
       _updateStatus(_pauseIntent ? PlaybackStatus.paused : PlaybackStatus.playing);
     }
+    _startCacheEvidence();
   }
 
   /// 确认致命错误：直播先走断流重连，其余锁存为错误态（错误面板 / 自动换线据此工作）。
@@ -812,10 +942,15 @@ class MpvPlayerEngine
       return;
     }
     if (_scheduleLiveReconnect()) return;
-    if (_proxyTlsFailure && _canRetryDirectAfterProxyTlsFailure(spec)) {
+    final retryHttp = _canRetryDirectAfterProxyHttpFailure(spec, err)
+        ? _startupHttpStatus : null;
+    if (retryHttp != null ||
+        _proxyTlsFailure && _canRetryDirectAfterProxyTlsFailure(spec)) {
       _directProxyRetrySpec = spec;
       final epoch = _sessionEpoch;
-      _recentLogs.add('[proxy-fallback] 系统代理 TLS 连接失败，同一地址直连重试一次');
+      _recentLogs.add(retryHttp == null
+          ? '[proxy-fallback] 系统代理 TLS 连接失败，同一地址直连重试一次'
+          : '[proxy-fallback] 沿用原策略的代理起播返回 HTTP $retryHttp，同一地址直连重试一次');
       unawaited(_open(spec, sessionEpoch: epoch).catchError((Object error) {
         if (!_isCurrentSession(epoch)) return;
         _currentError = '$error';
@@ -845,9 +980,32 @@ class MpvPlayerEngine
       }));
       return;
     }
+    final httpStatus = _startupHttpStatus;
+    final openFailure = err.toLowerCase();
+    if (_unopenedVod && httpStatus != null &&
+        (openFailure.contains('failed to open') ||
+            openFailure.contains('could not open')) &&
+        (!err.contains('://') || err.contains(spec.url))) {
+      err = 'HTTP $httpStatus${_usingOutboundProxy ? '（代理线路）' : ''}: $err';
+    }
     _currentError = err;
     _errorController.add(err);
     _updateStatus(PlaybackStatus.error);
+  }
+
+  bool get _unopenedVod => _currentSpec?.isLive == false &&
+      _awaitingOpenPosition && _duration == Duration.zero &&
+      _position == Duration.zero &&
+      _dimensions.width == 0 && _dimensions.height == 0;
+
+  void _observeStartupHttpFailure(String message) {
+    if (!_unopenedVod || _externalPlaybackPaused || _hasPendingSeek) return;
+    final text = message.replaceAll(RegExp(r'https?://\S+'), '');
+    final match = RegExp(
+      r'\bHTTP(?: error|/\d(?:\.\d+)?)?\s+([45]\d\d)\b',
+      caseSensitive: false,
+    ).firstMatch(text);
+    if (match != null) _startupHttpStatus = int.parse(match.group(1)!);
   }
 
   void _observeProxyTlsFailure(String message) {
@@ -881,6 +1039,28 @@ class MpvPlayerEngine
         _position == Duration.zero &&
         uri?.isScheme('https') == true &&
         uri!.path.toLowerCase().endsWith('.m3u8');
+  }
+
+  bool _canRetryDirectAfterProxyHttpFailure(MediaPlaySpec spec, String error) {
+    final status = _startupHttpStatus;
+    final retryableStatus = status == 403 || status == 404 ||
+        status != null && status >= 500 && status <= 599;
+    if (!retryableStatus || !_unopenedVod || !_usingOutboundProxy ||
+        HttpClientFactory.hasExplicitOutboundProxy ||
+        identical(_directProxyRetrySpec, spec)) {
+      return false;
+    }
+    final uri = Uri.tryParse(spec.url);
+    if (uri?.isScheme('https') != true ||
+        !uri!.path.toLowerCase().endsWith('.m3u8')) {
+      return false;
+    }
+    if (error.contains('://') && !error.contains(spec.url)) {
+      return false;
+    }
+    final text = error.toLowerCase().replaceAll(RegExp(r'https?://\S+'), '');
+    return text.contains('failed to open') || text.contains('could not open') ||
+        RegExp(r'\bhttp(?: error|/\d(?:\.\d+)?)?\s+[45]\d\d\b').hasMatch(text);
   }
 
   /// 是否值得「同一地址再开一次」：只针对传输中断，且每个会话只做一次。
@@ -930,30 +1110,35 @@ class MpvPlayerEngine
     _liveReconnect.reset();
   }
 
-  /// 按会话类型写入网络缓冲参数（见 [sessionStreamProperties]）；须在 open 前生效。
-  /// 把「系统代理」下发给 mpv。
-  ///
-  /// mpv/ffmpeg 只认进程环境变量（`HTTP_PROXY`/`HTTPS_PROXY`），读不到 Windows 的
-  /// 「系统代理」设置（Clash 等的默认模式）。于是开着系统代理时：弹幕/伴随服务能联网，
-  /// **播放器却在直连** —— HLS 子清单/分片走不通，表现就是时长只认出几秒、越播越长、
-  /// 快到底再加载（§58 记录的同款症状，另一种成因）。
-  ///
-  /// 两条约束：① 回环地址（本机网盘代理）必须显式直连，否则会被塞进代理；
-  /// ② 没有系统代理时**不动**，避免把用环境变量代理的用户清掉。
-  Future<void> _applyPlaybackProxy(String url) async {
+  Future<void> _applyPlaybackProxy(String url, bool Function() current) async {
     final platform = _player.platform;
     if (platform is! NativePlayer) return;
-    _usingSystemProxy = await _setMpvMediaProxy(platform, url,
-        systemProxy: _systemProxy,
-        forceDirect: identical(_directProxyRetrySpec, _currentSpec) &&
-            _directProxyRetrySpec != null &&
-            !HttpClientFactory.hasExplicitOutboundProxy);
+    while (current()) {
+      final revision = HttpClientFactory.outboundProxyRevision;
+      final explicit = HttpClientFactory.hasExplicitOutboundProxy;
+      final system = explicit ? null : _systemProxy();
+      final proxy = _mpvProxyFor(url, systemProxy: () => system,
+          forceDirect: !explicit && _directProxyRetrySpec != null &&
+              identical(_directProxyRetrySpec, _currentSpec));
+      final applied = await _setMpvMediaProxy(platform, proxy, strict: explicit);
+      if (!current()) return;
+      if (revision != HttpClientFactory.outboundProxyRevision) continue;
+      _usingSystemProxy = applied && system?.isNotEmpty == true;
+      _usingOutboundProxy = applied;
+      hlsAds.setDirectRoute(!explicit && proxy?.isEmpty == true);
+      _recentLogs.add('[network] ${applied ? '代理' : proxy?.isEmpty == true ? '直连' : '原生默认'}');
+      return;
+    }
   }
 
   Future<void> _applySessionStreamProperties(MediaPlaySpec spec, int epoch) async {
     final platform = _player.platform;
     if (platform is! NativePlayer) return;
-    final properties = sessionStreamProperties(isLive: spec.isLive, url: spec.url);
+    final properties = sessionStreamProperties(
+      isLive: spec.isLive, url: _hlsFile?.path ?? spec.url,
+      cacheSecs: playbackSettings.cacheSecs,
+    );
+    _cacheBudget = int.parse(properties['demuxer-max-bytes']!);
     for (final entry in properties.entries) {
       if (!_isCurrentSession(epoch)) return;
       try {
@@ -965,8 +1150,16 @@ class MpvPlayerEngine
   }
 
   void _resetMediaEvidence() {
+    _clearTimelineThumbnail();
+    _timelineMedia = null;
+    _hlsRefreshPending = false;
+    _retirePlaylist();
+    hlsAds.useSplice(null);
+    _clearCacheEvidence();
     _proxyTlsFailure = false;
     _proxyHttpFailure = false;
+    _usingOutboundProxy = false;
+    _startupHttpStatus = null;
     cancelSeekRecovery();
     _subtitleChoice++;
     _subtitleAutoFallback = false;
@@ -1011,6 +1204,7 @@ class MpvPlayerEngine
     final openEpoch = ++_openEpoch;
     _pendingSubtitleSelection = _subtitleSelection;
     _cancelErrorConfirm();
+    _restoredTrackTypes.clear();
     _resetMediaEvidence();
     if (resumePosition != null) _vodOpenStart = resumePosition;
     late final String openedUri;
@@ -1025,23 +1219,31 @@ class MpvPlayerEngine
         if (!_isCurrentSession(epoch) || openEpoch != _openEpoch) return;
         _volumeNeedsSync = false;
       }
-      await _applySessionStreamProperties(spec, epoch);
-      if (!_isCurrentSession(epoch) || openEpoch != _openEpoch) return;
-      await _applyPlaybackProxy(spec.url);
-      if (!_isCurrentSession(epoch) || openEpoch != _openEpoch) return;
-      final media = _mpvMedia(spec, browserHeaders: playbackSettings.browserHeaders,
-          resumePosition: resumePosition);
+      _usingSystemProxy = false;
+      final start = resumePosition ?? spec.startPosition;
       final platform = _player.platform;
-      if (media.start == null && platform is NativePlayer) {
+      if ((spec.isLive || start == null || start.inMilliseconds == 0) &&
+          platform is NativePlayer) {
         // media_kit only writes non-null start values; mpv retains the previous one.
         await platform.setProperty('start', 'none');
         if (!_isCurrentSession(epoch) || openEpoch != _openEpoch) return;
       }
+      await _applyPlaybackProxy(spec.url,
+          () => _isCurrentSession(epoch) && openEpoch == _openEpoch);
+      if (!_isCurrentSession(epoch) || openEpoch != _openEpoch) return;
+      final media = await _prepareHlsMedia(spec, resumePosition, epoch, openEpoch);
+      if (media == null || !_isCurrentSession(epoch) || openEpoch != _openEpoch) return;
+      await _applySessionStreamProperties(spec, epoch);
+      if (!_isCurrentSession(epoch) || openEpoch != _openEpoch) return;
       openedUri = media.uri;
+      _timelineMedia = media;
       _openedMediaUri = openedUri;
       // A VOD retry follows user intent at dispatch, even if it changed during
       // preparation. Live reconnect retains its existing autoplay behavior.
-      await _player.open(media, play: play ?? (spec.isLive || !_pauseIntent));
+      await _player.open(media, play: spec.isLive ? (play ?? true) : !_pauseIntent);
+      if (_isCurrentSession(epoch) && openEpoch == _openEpoch) {
+        unawaited(_publishTimelineThumbnail(media, epoch, openEpoch));
+      }
       if (_resumeOpen != null && _pauseIntent && _isCurrentSession(epoch) &&
           openEpoch == _openEpoch) {
         await _player.pause();
@@ -1053,9 +1255,17 @@ class MpvPlayerEngine
       }
     }
     await _readOpenedMediaEvidence(epoch, openEpoch, openedUri);
+    if (!_isCurrentSession(epoch) || openEpoch != _openEpoch) return;
+    final platform = _player.platform;
+    final pathMatches = platform is! NativePlayer ||
+        await platform.getProperty('path') == openedUri;
+    if (!_isCurrentSession(epoch) || openEpoch != _openEpoch || !pathMatches) {
+      return;
+    }
+    _publishNativeTracks(_player.state.tracks);
+    await _refreshSubtitleTracks();
     if (_isCurrentSession(epoch) && openEpoch == _openEpoch) {
-      // 本地媒体可能在 open 返回前就发出了唯一一次轨道列表。
-      await _refreshSubtitleTracks();
+      await _restoreTrackPreferences();
     }
   }
 
@@ -1073,7 +1283,7 @@ class MpvPlayerEngine
       // Read mpv itself: Player.state can still describe the previous file.
       // Paused media may have emitted its only position while open was pending.
       final path = await platform.getProperty('path');
-      if (!isCurrent() || path != expectedUri) return;
+      if (!isCurrent() || !_sameSnapshotMediaPath(expectedUri, path)) return;
       if (await platform.getProperty('seeking') != 'no' || !isCurrent()) return;
       final duration = double.tryParse(await platform.getProperty('duration'));
       if (!isCurrent()) return;
@@ -1156,8 +1366,11 @@ class MpvPlayerEngine
     _currentError = null;
     _errorController.add(null);
     _resetMediaEvidence();
+    hlsAds.open(spec, playbackSettings, deferAnalysis: true);
     // 每次新播放会话重置诊断日志，避免上一部片的日志混进本次错误诊断。
     _recentLogs.clear();
+    await _loadTrackPreferences(spec, epoch);
+    if (!_isCurrentSession(epoch)) return;
     // 播放模式与来源 / 依据（探测结果、回退原因）写进诊断日志：
     // 「复制诊断」里能直接看到本次为什么按点播 / 直播起播。
     _recentLogs.add('[mode] ${spec.isLive ? '直播' : '点播'}'
@@ -1202,7 +1415,10 @@ class MpvPlayerEngine
     _currentError = null;
     _errorController.add(null);
     _resetMediaEvidence();
+    hlsAds.open(spec, playbackSettings, deferAnalysis: true);
     _recentLogs.add('[source-switch] 保留倍速、音量和暂停状态');
+    await _loadTrackPreferences(spec, epoch);
+    if (!_isCurrentSession(epoch)) return;
     if (closing != null) {
       await closing;
       if (!_isCurrentSession(epoch)) return;
@@ -1268,6 +1484,8 @@ class MpvPlayerEngine
     final epoch = ++_sessionEpoch;
     _openEpoch++;
     _externalPlaybackPaused = true;
+    _clearTimelineThumbnail();
+    _clearCacheEvidence();
     _pauseIntent = true;
     _cancelLiveReconnect();
     _cancelErrorConfirm();
@@ -1290,6 +1508,7 @@ class MpvPlayerEngine
       // A pending handoff pause must not publish after an explicit resume.
       _sessionEpoch++;
       _externalPlaybackPaused = false;
+      _refreshTimelineThumbnail();
     }
     _pauseIntent = false;
     if (!_mpvOwnsPlayback) return _embeddedPause(false);
@@ -1312,20 +1531,27 @@ class MpvPlayerEngine
       }
     }
     await _player.play();
+    _startCacheEvidence();
   }
 
   @override
   Future<void> stop() async {
     if (_disposed) return;
+    _clearTimelineThumbnail();
+    _timelineMedia = null;
+    _hlsRefreshPending = false;
+    _retirePlaylist();
     _clearPausedResume();
     cancelNextEpisodePreload();
     final epoch = ++_sessionEpoch;
     _openEpoch++;
+    _clearCacheEvidence();
     final closing = _retireEmbedded();
     _cancelLiveReconnect();
     _cancelErrorConfirm();
     cancelSeekRecovery();
     _currentSpec = null;
+    hlsAds.open(null, playbackSettings);
     _clearSubtitleSelection();
     _pauseIntent = false;
     _externalPlaybackPaused = false;
@@ -1354,6 +1580,7 @@ class MpvPlayerEngine
           '[seek-rejected] 直播会话忽略 seek 到 ${position.inMilliseconds}ms');
       return;
     }
+    hlsAds.userSeek(position);
     if (!_mpvOwnsPlayback) return _embeddedSeek(position);
     await _seekTo(position, originalPosition: _position);
   }
@@ -1362,6 +1589,8 @@ class MpvPlayerEngine
       {required Duration originalPosition}) async {
     if (_disposed || _currentSpec == null || _openingMedia) return;
     _clearPausedResume();
+    _clearCacheEvidence();
+    cancelNextEpisodePreload();
     final target = position < Duration.zero
         ? Duration.zero
         : _duration > Duration.zero && position > _duration
@@ -1410,6 +1639,7 @@ class MpvPlayerEngine
   void cancelSeekRecovery() {
     _seekEvidenceGeneration = null;
     _seekRecovery.cancel();
+    if (_hlsRefreshPending) _resumeHlsModeChange();
   }
 
   Future<void> _observeNativeSeekCompletion() async {
@@ -1459,6 +1689,8 @@ class MpvPlayerEngine
         isPaused: _pauseIntent,
         isBuffering: false,
       );
+      if (_hlsRefreshPending) _resumeHlsModeChange();
+      _startCacheEvidence();
     } catch (error) {
       if (_isCurrentSession(epoch) &&
           _seekRecovery.value.generation == generation) {
@@ -1494,12 +1726,33 @@ class MpvPlayerEngine
 
   @override
   Future<void> selectAudioTrack(TrackInfo track) async {
-    if (!_mpvOwnsPlayback) return;
-    final nativeAudio = _player.state.tracks.audio.firstWhere(
-      (a) => a.id == track.id,
-      orElse: () => AudioTrack(track.id, track.title, track.language),
-    );
+    if (!_mpvOwnsPlayback || track.type != TrackType.audio) return;
+    final session = _sessionEpoch;
+    final open = _openEpoch;
+    final key = _currentSpec?.trackPreferenceKey;
+    final choice = ++_trackPreferenceChoiceRevision;
+    _restoredTrackTypes.add(TrackType.audio);
+    final nativeAudio = switch (track.id) {
+      'auto' => AudioTrack.auto(),
+      'no' => AudioTrack.no(),
+      _ => _player.state.tracks.audio.firstWhere(
+          (audio) => audio.id == track.id,
+        ),
+    };
     await _player.setAudioTrack(nativeAudio);
+    if (!_isCurrentSession(session) ||
+        open != _openEpoch ||
+        choice != _trackPreferenceChoiceRevision) {
+      return;
+    }
+    _saveTrackPreference(
+      TrackType.audio,
+      TrackSelectionIntent.fromTrack(track),
+      key: key,
+      session: session,
+      open: open,
+      choice: choice,
+    );
   }
 
   int? get subtitleSession => _nativeCreated && _acceptMediaEvents &&
@@ -1543,9 +1796,18 @@ class MpvPlayerEngine
     if (session != subtitleSession) return false;
     final platform = _player.platform as NativePlayer;
     final choice = ++_subtitleChoice;
+    final sessionEpoch = _sessionEpoch;
+    final open = _openEpoch;
+    final preferenceChoice = ++_trackPreferenceChoiceRevision;
+    _restoredTrackTypes.add(TrackType.subtitle);
+    final key = _currentSpec?.trackPreferenceKey;
     _pendingSubtitleSelection = null;
-    final epoch = _sessionEpoch;
-    bool current() => session == subtitleSession && _isCurrentSession(epoch) && choice == _subtitleChoice;
+    bool current() =>
+        session == subtitleSession &&
+        _isCurrentSession(sessionEpoch) &&
+        open == _openEpoch &&
+        choice == _subtitleChoice &&
+        preferenceChoice == _trackPreferenceChoiceRevision;
     final bool loaded;
     try {
       loaded = await _localSubtitles.load(platform, path, current);
@@ -1554,6 +1816,14 @@ class MpvPlayerEngine
         _subtitleSelection = _MpvSubtitleSelection(localPath: path);
         _subtitleAutoFallback = false;
         if (id.isNotEmpty) _localSubtitlePaths[id] = path;
+        _saveTrackPreference(
+          TrackType.subtitle,
+          null,
+          key: key,
+          session: sessionEpoch,
+          open: open,
+          choice: preferenceChoice,
+        );
       }
     } finally {
       if (current()) await _refreshSubtitleTracks();
@@ -1562,14 +1832,30 @@ class MpvPlayerEngine
   }
 
   @override
-  Future<void> selectSubtitleTrack(TrackInfo track) async {
+  Future<void> selectSubtitleTrack(TrackInfo track) =>
+      _selectSubtitleTrack(track, persistPreference: true);
+
+  Future<void> _selectSubtitleTrack(
+    TrackInfo track, {
+    required bool persistPreference,
+  }) async {
+    if (track.type != TrackType.subtitle) return;
     final choice = ++_subtitleChoice;
-    _pendingSubtitleSelection = null;
+    final session = _sessionEpoch;
     final epoch = _openEpoch;
+    final preferenceChoice = persistPreference
+        ? ++_trackPreferenceChoiceRevision
+        : _trackPreferenceChoiceRevision;
+    if (persistPreference) _restoredTrackTypes.add(TrackType.subtitle);
+    final key = _currentSpec?.trackPreferenceKey;
+    _pendingSubtitleSelection = null;
     final spec = _currentSpec;
-    bool current() => _acceptMediaEvents &&
+    bool current() => _isCurrentSession(session) &&
+        _acceptMediaEvents &&
         choice == _subtitleChoice &&
-        epoch == _openEpoch;
+        epoch == _openEpoch &&
+        (!persistPreference ||
+            preferenceChoice == _trackPreferenceChoiceRevision);
     final attaching = _localSubtitles.pending;
     if (attaching != null) await attaching;
     if (spec == null || !current()) return;
@@ -1597,7 +1883,7 @@ class MpvPlayerEngine
         }
         if (!current()) return;
         final previousIds =
-            _player.state.tracks.subtitle.map((t) => t.id).toSet();
+            _player.state.tracks.subtitle.map((subtitle) => subtitle.id).toSet();
         final selectedTrack = SubtitleTrack.data(text, title: source.name);
         await _player.setSubtitleTrack(selectedTrack);
         if (!current()) return;
@@ -1616,6 +1902,21 @@ class MpvPlayerEngine
         );
         _subtitleAutoFallback = false;
         await _refreshSubtitleTracks();
+        if (!current()) return;
+        if (persistPreference) {
+          _saveTrackPreference(
+            TrackType.subtitle,
+            TrackSelectionIntent(
+              mode: TrackSelectionMode.selected,
+              title: source.name,
+              origin: TrackSelectionOrigin.source,
+            ),
+            key: key,
+            session: session,
+            open: epoch,
+            choice: preferenceChoice,
+          );
+        }
         return;
       }
       id = existing;
@@ -1623,7 +1924,9 @@ class MpvPlayerEngine
     final nativeSub = switch (id) {
       'auto' => SubtitleTrack.auto(),
       'no' => SubtitleTrack.no(),
-      _ => _player.state.tracks.subtitle.firstWhere((s) => s.id == id),
+      _ => _player.state.tracks.subtitle.firstWhere(
+          (subtitle) => subtitle.id == id,
+        ),
     };
     await _player.setSubtitleTrack(nativeSub);
     if (!current()) return;
@@ -1631,16 +1934,31 @@ class MpvPlayerEngine
     if (current() && id != 'auto' && id != 'no' && selected != id) {
       throw UnsupportedError('播放器未能启用这条字幕，请换一条字幕轨');
     }
-    if (current()) {
-      _subtitleSelection = _MpvSubtitleSelection(
-        track: sourceIndex == null ? nativeSub : _sourceSubtitleTracks[sourceIndex],
-        localPath: _localSubtitlePaths[id],
-        sourceIndex: sourceIndex,
-        sourceName: sourceIndex == null ? null : spec.subtitles[sourceIndex].name,
-      );
-      _subtitleAutoFallback = false;
-      await _refreshSubtitleTracks();
-    }
+    if (!current()) return;
+    _subtitleSelection = _MpvSubtitleSelection(
+      track: sourceIndex == null ? nativeSub : _sourceSubtitleTracks[sourceIndex],
+      localPath: _localSubtitlePaths[id],
+      sourceIndex: sourceIndex,
+      sourceName: sourceIndex == null ? null : spec.subtitles[sourceIndex].name,
+    );
+    _subtitleAutoFallback = false;
+    await _refreshSubtitleTracks();
+    if (!current() || !persistPreference) return;
+    final intent = sourceIndex == null
+        ? TrackSelectionIntent.fromTrack(track)
+        : TrackSelectionIntent(
+            mode: TrackSelectionMode.selected,
+            title: spec.subtitles[sourceIndex].name,
+            origin: TrackSelectionOrigin.source,
+          );
+    _saveTrackPreference(
+      TrackType.subtitle,
+      intent,
+      key: key,
+      session: session,
+      open: epoch,
+      choice: preferenceChoice,
+    );
   }
 
   Future<String?> _refreshSubtitleTracks() async {
@@ -1713,57 +2031,59 @@ class MpvPlayerEngine
     if (wanted.id == 'no') return SubtitleTrack.no();
     final candidates = available
         .where((track) => track.id != 'auto' && track.id != 'no')
-        .toList();
+        .toList(growable: false);
     final title = wanted.title?.trim().toLowerCase();
     final language = wanted.language?.trim().toLowerCase();
-    List<SubtitleTrack> matching(bool Function(SubtitleTrack) predicate) =>
-        candidates.where(predicate).toList();
-    SubtitleTrack? unique(List<SubtitleTrack> matches) =>
-        matches.length == 1 ? matches.single : null;
-
-    if (title != null && title.isNotEmpty &&
-        language != null && language.isNotEmpty) {
-      final exact = unique(matching((track) =>
-          track.title?.trim().toLowerCase() == title &&
-          track.language?.trim().toLowerCase() == language));
-      if (exact != null) return exact;
-    }
-    if (title != null && title.isNotEmpty) {
-      final sameTitle = unique(matching(
-        (track) => track.title?.trim().toLowerCase() == title,
-      ));
-      if (sameTitle != null) return sameTitle;
-    }
-    if (language != null && language.isNotEmpty) {
-      final sameLanguage = unique(matching(
-        (track) => track.language?.trim().toLowerCase() == language,
-      ));
-      if (sameLanguage != null) return sameLanguage;
-    }
     if ((title == null || title.isEmpty) &&
         (language == null || language.isEmpty)) {
-      return unique(matching((track) => track.id == wanted.id &&
-          (track.title?.trim().isEmpty ?? true) &&
-          (track.language?.trim().isEmpty ?? true)));
+      return null;
     }
-    return null;
+    final matches = candidates.where((track) {
+      final sameTitle = title == null || title.isEmpty ||
+          track.title?.trim().toLowerCase() == title;
+      final sameLanguage = language == null || language.isEmpty ||
+          track.language?.trim().toLowerCase() == language;
+      return sameTitle && sameLanguage;
+    }).toList(growable: false);
+    return matches.length == 1 ? matches.single : null;
   }
 
   @override
   Future<void> disableSubtitle() async {
     if (!_mpvOwnsPlayback) return;
     final choice = ++_subtitleChoice;
+    final preferenceChoice = ++_trackPreferenceChoiceRevision;
+    _restoredTrackTypes.add(TrackType.subtitle);
     _pendingSubtitleSelection = null;
     _subtitleSelection = _MpvSubtitleSelection(track: SubtitleTrack.no());
     _subtitleAutoFallback = false;
-    final epoch = _openEpoch;
+    final session = _sessionEpoch;
+    final open = _openEpoch;
+    final key = _currentSpec?.trackPreferenceKey;
+    bool current() => _isCurrentSession(session) &&
+        _acceptMediaEvents &&
+        open == _openEpoch &&
+        choice == _subtitleChoice &&
+        preferenceChoice == _trackPreferenceChoiceRevision;
     final attaching = _localSubtitles.pending;
     if (attaching != null) {
       await attaching;
-      if (!_acceptMediaEvents || epoch != _openEpoch || choice != _subtitleChoice) return;
+      if (!current()) return;
     }
     await _player.setSubtitleTrack(SubtitleTrack.no());
+    if (!current()) return;
     await _refreshSubtitleTracks();
+    if (!current()) return;
+    _saveTrackPreference(
+      TrackType.subtitle,
+      TrackSelectionIntent.fromTrack(
+        const TrackInfo(id: 'no', type: TrackType.subtitle),
+      ),
+      key: key,
+      session: session,
+      open: open,
+      choice: preferenceChoice,
+    );
   }
 
   void _clearSubtitleSelection() {
@@ -1833,7 +2153,9 @@ class MpvPlayerEngine
       var attempted = false;
       var clearPending = false;
       try {
-        if (await platform.getProperty('path') != _openedMediaUri || !current()) {
+        final expected = _openedMediaUri;
+        if (expected == null || !_sameSnapshotMediaPath(expected,
+            await platform.getProperty('path')) || !current()) {
           return;
         }
         if (pending.localPath case final path?) {
@@ -1953,7 +2275,12 @@ class MpvPlayerEngine
 
   @override
   Future<void> selectVideoTrack(TrackInfo track) async {
-    if (!_mpvOwnsPlayback) return;
+    if (!_mpvOwnsPlayback || track.type != TrackType.video) return;
+    final session = _sessionEpoch;
+    final open = _openEpoch;
+    final key = _currentSpec?.trackPreferenceKey;
+    final choice = ++_trackPreferenceChoiceRevision;
+    _restoredTrackTypes.add(TrackType.video);
     final VideoTrack native;
     if (track.id == 'auto') {
       native = VideoTrack.auto();
@@ -1961,31 +2288,55 @@ class MpvPlayerEngine
       native = VideoTrack.no();
     } else {
       native = _player.state.tracks.video.firstWhere(
-        (v) => v.id == track.id,
-        orElse: () => VideoTrack(track.id, track.title, track.language),
+        (video) => video.id == track.id,
       );
     }
     await _player.setVideoTrack(native);
+    if (!_isCurrentSession(session) ||
+        open != _openEpoch ||
+        choice != _trackPreferenceChoiceRevision) {
+      return;
+    }
+    _saveTrackPreference(
+      TrackType.video,
+      TrackSelectionIntent.fromTrack(track),
+      key: key,
+      session: session,
+      open: open,
+      choice: choice,
+    );
   }
 
   void _updateStatus(PlaybackStatus newStatus) {
     if (_status != newStatus) {
       _status = newStatus;
       _statusController.add(newStatus);
+      if (newStatus == PlaybackStatus.completed || newStatus == PlaybackStatus.error) {
+        _clearCacheEvidence();
+      }
+      _cancelPreloadWithoutReserve();
     }
   }
 
   @override
   Future<void> dispose() async {
     if (_disposed) return;
+    _clearTimelineThumbnail();
+    _timelineMedia = null;
     _clearPausedResume();
     cancelNextEpisodePreload();
     _disposed = true;
+    hlsAds.dispose();
+    for (final observer in _osdObservers.toList()) {
+      observer.close();
+    }
+    _clearCacheEvidence();
     _sessionEpoch++;
     _openEpoch++;
     final closing = _retireEmbedded();
     _embeddedTexture.dispose();
     _videoRevision.dispose();
+    _timelineThumbnailSource.dispose();
     _seekEvidenceGeneration = null;
     _seekRecovery.dispose();
     _cancelLiveReconnect();
@@ -2004,11 +2355,18 @@ class MpvPlayerEngine
     final attaching = _localSubtitles.pending;
     if (attaching != null) await attaching;
     if (_nativeCreated) await _player.dispose();
+    _retirePlaylist();
     await _retiringPlayer;
+    try {
+      await _trackPreferenceStore.flush();
+    } catch (_) {
+      // Persistence failure must not block player shutdown.
+    }
     await _statusController.close();
     await _positionController.close();
     await _durationController.close();
     await _bufferController.close();
+    await _cacheRangesController.close();
     await _volumeController.close();
     await _rateController.close();
     await _dimensionsController.close();
@@ -2027,6 +2385,10 @@ class MpvPlayerEngine
   Duration get duration => _duration;
   @override
   Duration get buffer => _mpvOwnsPlayback ? _buffer : Duration.zero;
+  @override
+  List<PlaybackCacheRange> get cachedRanges => _cacheRanges;
+  @override
+  Stream<List<PlaybackCacheRange>> get cachedRangesStream => _cacheRangesController.stream;
   @override
   double get volume => _volume;
   @override

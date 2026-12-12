@@ -90,6 +90,8 @@ class DoubanPage {
   final List<DoubanItem> items;
   final List<String> titles;
   final int total;
+  /// 原始条目数仅供标题分页使用，分类页仍按有效海报条目推进。
+  final int? rawCount;
 
   /// 本页的起始偏移（0 基）
   final int start;
@@ -97,6 +99,7 @@ class DoubanPage {
   const DoubanPage({
     required this.items,
     this.titles = const [],
+    this.rawCount,
     required this.total,
     required this.start,
   });
@@ -106,6 +109,22 @@ class DoubanPage {
 
   /// 空页也视为到底：豆瓣越界请求返回 `total` 但 0 条，不能据此继续翻。
   bool get hasMore => items.isNotEmpty && nextStart < total;
+}
+
+/// 搜索热词的一页；游标按原始响应推进，保留缺海报和重复条目的位置。
+class DoubanTitlePage {
+  const DoubanTitlePage({
+    required this.titles,
+    required this.rawCount,
+    required this.start,
+    required this.total,
+  });
+
+  final List<String> titles;
+  final int rawCount, start, total;
+
+  int get nextStart => start + rawCount;
+  bool get hasMore => rawCount > 0 && nextStart < total;
 }
 
 /// 取回原始响应体；测试注入假实现即可完全离线。
@@ -233,6 +252,25 @@ class DoubanRepository {
   /// 搜索热词只使用榜单片名，缺少海报的条目也可搜索。
   Future<List<String>> fetchDomesticTitles() async =>
       (await fetchPage('tv_domestic', count: 36)).titles;
+
+  Future<DoubanTitlePage> fetchDomesticTitlePage({
+    int start = 0,
+    int count = 10,
+    bool forceRefresh = false,
+  }) async {
+    final page = await fetchPage(
+      'tv_domestic',
+      start: start,
+      count: count,
+      forceRefresh: forceRefresh,
+    );
+    return DoubanTitlePage(
+      titles: page.titles,
+      rawCount: page.rawCount ?? page.items.length,
+      start: page.start,
+      total: page.total,
+    );
+  }
 
   /// 一页分类内容：带上 `total` 才能判断「还有没有下一页」（§19 无限滚动）。
   Future<DoubanPage> fetchPage(
@@ -455,6 +493,7 @@ class DoubanRepository {
     return DoubanPage(
       items: List<DoubanItem>.unmodifiable(items),
       titles: List.unmodifiable(titles),
+      rawCount: raw.length,
       total: (decoded['total'] as num?)?.toInt() ?? start + items.length,
       start: start,
     );

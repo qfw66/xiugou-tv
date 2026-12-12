@@ -18,6 +18,7 @@ FlutterWindow::~FlutterWindow() {
   }
   desktop_integration_.reset();
   site_detail_webview_.reset();
+  java_firewall_.reset();
   native_playback_.reset();
   if (webdav_secrets_channel_) {
     webdav_secrets_channel_->SetMethodCallHandler(nullptr);
@@ -62,6 +63,7 @@ bool FlutterWindow::OnCreate() {
       std::make_unique<SiteDetailWebViewChannel>(engine->messenger(), GetHandle());
   process_job_channel_ =
       RegisterProcessJobChannel(flutter_controller_->engine()->messenger());
+  java_firewall_ = RegisterJavaFirewallChannel(engine->messenger(), GetHandle());
   webdav_secrets_channel_ =
       RegisterWebDavSecretsChannel(flutter_controller_->engine()->messenger());
   fullscreen_ = std::make_unique<WindowFullscreen>(GetHandle());
@@ -73,6 +75,7 @@ bool FlutterWindow::OnCreate() {
                            reinterpret_cast<DWORD_PTR>(this))) {
     return false;
   }
+  corner_policy_.Update(GetHandle(), false);
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
@@ -94,6 +97,7 @@ void FlutterWindow::OnDestroy() {
   }
   desktop_integration_.reset();
   site_detail_webview_.reset();
+  java_firewall_.reset();
   native_playback_.reset();
   if (webdav_secrets_channel_) {
     webdav_secrets_channel_->SetMethodCallHandler(nullptr);
@@ -109,7 +113,7 @@ void FlutterWindow::OnDestroy() {
 }
 
 LRESULT FlutterWindow::ResizeHitTest(HWND hwnd, LPARAM point) {
-  if (!custom_frame_client_ || !IsSystemOutlineHidden() || ::IsZoomed(hwnd) ||
+  if (!custom_frame_client_ || !ShouldExtendClientIntoFrame() || ::IsZoomed(hwnd) ||
       (fullscreen_ && fullscreen_->IsFullScreen()) ||
       !(::GetWindowLongPtr(hwnd, GWL_STYLE) & WS_THICKFRAME)) {
     return HTCLIENT;
@@ -148,6 +152,13 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   if (resize_content) {
     Win32Window::MessageHandler(hwnd, message, wparam, lparam);
   }
+  if (message == WM_SIZE || message == WM_WINDOWPOSCHANGED ||
+      message == WM_DPICHANGED || message == WM_DWMCOMPOSITIONCHANGED ||
+      message == WM_THEMECHANGED) {
+    corner_policy_.Update(hwnd, fullscreen_ && fullscreen_->IsFullScreen(),
+                          message == WM_DWMCOMPOSITIONCHANGED ||
+                              message == WM_THEMECHANGED);
+  }
 
   // §52：全屏期间的 WM_NCCALCSIZE 必须先于 window_manager 插件处理。
   if (fullscreen_) {
@@ -169,28 +180,49 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     }
   }
 
-  // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     auto* client_rect = message == WM_NCCALCSIZE && wparam && lparam
                             ? &reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam)->rgrc[0]
                             : nullptr;
+    // WM_NCCALCSIZE enters with the proposed outer window rectangle here.
+    // Capture it before window_manager can replace rgrc[0] with its client rect.
     const RECT window_rect = client_rect ? *client_rect : RECT{};
-    NCCALCSIZE_PARAMS system_params{};
-    if (client_rect) {
-      system_params = *reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
-      ::DefWindowProc(hwnd, message, wparam,
-                      reinterpret_cast<LPARAM>(&system_params));
-    }
     std::optional<LRESULT> result =
         flutter_controller_->HandleTopLevelWindowProc(hwnd, message, wparam,
                                                       lparam);
     if (client_rect) {
-      custom_frame_client_ = result && *result == 0 &&
-          NormalizeHiddenCaptionClientRect(
-              window_rect, system_params.rgrc[0], ::IsZoomed(hwnd) != FALSE,
-              IsSystemOutlineHidden(), client_rect) &&
-          !::IsZoomed(hwnd) && IsSystemOutlineHidden();
+      custom_frame_client_ = false;
+      const LONG_PTR style = ::GetWindowLongPtr(hwnd, GWL_STYLE);
+      const bool hidden_caption =
+          IsHiddenCaptionPluginResult(result.has_value(), result.value_or(0), style);
+      if (hidden_caption) {
+        const bool maximized = ::IsZoomed(hwnd) != FALSE;
+        RECT work_area{};
+        bool has_work_area = !maximized;
+        if (maximized) {
+          MONITORINFO monitor_info{};
+          monitor_info.cbSize = sizeof(monitor_info);
+          const HMONITOR monitor = ::MonitorFromRect(
+              &window_rect, MONITOR_DEFAULTTONEAREST);
+          has_work_area = monitor &&
+                          ::GetMonitorInfo(monitor, &monitor_info) != FALSE;
+          if (has_work_area) work_area = monitor_info.rcWork;
+        }
+        if (has_work_area) {
+          UINT dpi = ::GetDpiForWindow(hwnd);
+          if (dpi == 0) dpi = USER_DEFAULT_SCREEN_DPI;
+          const int border_x = ::GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) +
+                               ::GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+          const int border_y = ::GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) +
+                               ::GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+          const bool extend_client = ShouldExtendClientIntoFrame();
+          custom_frame_client_ = CalculateHiddenCaptionClientRect(
+              window_rect, work_area, maximized, extend_client, border_x,
+              border_y, client_rect) && !maximized && extend_client;
+        }
+      }
     }
+    // Preserve results from every Flutter/plugin message path, not only NCCALCSIZE.
     if (result) return *result;
   }
 

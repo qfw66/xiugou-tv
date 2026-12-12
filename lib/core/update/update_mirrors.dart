@@ -15,7 +15,7 @@ class UpdateMirror {
   });
 
   String? resolve(String originalUrl) {
-    if (!isValidMirrorPrefix(prefix)) return null;
+    if (!isValidMirrorPrefix(prefix) || isRetiredMirrorPrefix(prefix)) return null;
     final uri = Uri.tryParse(originalUrl);
     if (uri == null ||
         uri.scheme != 'https' ||
@@ -93,6 +93,10 @@ bool isValidMirrorEndpoint(String value) {
 bool isValidMirrorPrefix(String value) =>
     value.length <= 512 && value.endsWith('/') && isValidMirrorEndpoint(value);
 
+// Older directories and cached last-good entries can outlive a mirror's removal.
+bool isRetiredMirrorPrefix(String prefix) =>
+    Uri.parse(prefix).host == 'ghproxy.imciel.com';
+
 const Set<String> kMirrorableHosts = {
   'github.com',
   'objects.githubusercontent.com',
@@ -115,10 +119,6 @@ const List<UpdateMirror> kBuiltinMirrors = [
   UpdateMirror(id: 'tvv', label: 'tvv.tw', prefix: 'https://tvv.tw/'),
   UpdateMirror(
       id: 'fastgit', label: 'fastgit.cc', prefix: 'https://fastgit.cc/'),
-  UpdateMirror(
-      id: 'imciel',
-      label: 'ghproxy.imciel.com',
-      prefix: 'https://ghproxy.imciel.com/'),
   UpdateMirror(
       id: 'felicity',
       label: 'ghproxy.felicity.land',

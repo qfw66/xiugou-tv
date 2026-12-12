@@ -34,6 +34,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 from base.net import RuntimeReader
+from base.outbound_proxy import apply_policy
 
 _inst = None
 _MAX_PROXY_BODY = 4 * 1024 * 1024
@@ -430,6 +431,8 @@ def _execute(req, prepared=None):
     rid, action = req.get('id'), req.get('action')
     value = None
     try:
+        if action in ('load', 'call', 'danmakuStart') and 'outboundProxy' in req:
+            apply_policy(req['outboundProxy'])
         if action == 'load':
             value = _load(req['api'], req.get('ext', ''), req.get('cacheId'))
         elif action == 'call':

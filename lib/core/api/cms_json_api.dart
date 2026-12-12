@@ -105,14 +105,15 @@ class CmsJsonApi {
     void Function(Uri)? onResponseUrl,
   }) async {
     final tag = logTag ?? 'SiteApi::Http';
+    final privateSearch = tag == 'SiteApi::search' || tag == 'SiteApi::fetchPic';
     final qStr = queryParams != null && queryParams.isNotEmpty
         ? '?${queryParams.entries.map((e) => "${e.key}=${e.key == 'extend' ? '***' : Uri.encodeComponent(e.value.toString())}").join("&")}'
         : '';
     final fullUrl = '$url$qStr';
     // 这两行会同时进 developer.log 与 stdout：地址 / 请求头里的凭据只留键名，
     // 真实请求仍用原值。
-    _log(tag, '--> 发起 GET 请求: ${maskSensitiveUrl(fullUrl)}');
-    if (headers != null && headers.isNotEmpty) {
+    _log(tag, privateSearch ? '--> 发起搜索请求' : '--> 发起 GET 请求: ${maskSensitiveUrl(fullUrl)}');
+    if (!privateSearch && headers != null && headers.isNotEmpty) {
       final loggable = headers.map((k, v) => MapEntry(k, '$v'));
       _log(tag, '    请求头: ${maskSensitiveHeaders(loggable)}');
     }
@@ -134,11 +135,13 @@ class CmsJsonApi {
       final rawData = response.data?.toString() ?? '';
       final snippet = rawData.length > 300 ? '${rawData.substring(0, 300)}...' : rawData;
       _log(tag, '<-- 请求成功 (耗时: ${stopwatch.elapsedMilliseconds}ms, 状态码: ${response.statusCode}, 长度: ${rawData.length} 字节)');
-      _log(tag, '    响应摘要: $snippet');
+      if (!privateSearch) {
+        _log(tag, '    响应摘要: $snippet');
+      }
       return rawData;
     } catch (e) {
       stopwatch.stop();
-      _log(tag, '<-- 请求发生异常 (耗时: ${stopwatch.elapsedMilliseconds}ms): $e');
+      _log(tag, '<-- 请求发生异常 (耗时: ${stopwatch.elapsedMilliseconds}ms): ${privateSearch ? e.runtimeType : e}');
       rethrow;
     }
   }
@@ -499,7 +502,7 @@ class CmsJsonApi {
       throw UnsupportedError('站源没有可用的 HTTP 搜索接口');
     }
 
-    _log('SiteApi::search', '--> 正在搜索站点: [$siteName] (关键词: "$query", 页码: $page)');
+    _log('SiteApi::search', '--> 正在搜索站点: [$siteName] (页码: $page)');
 
     try {
       final extendParam = _getExtendParam(site);
@@ -589,17 +592,13 @@ class CmsJsonApi {
       }
 
       _log('SiteApi::search', '<-- [$siteName] 搜索完成: 获得 ${result.list.length} 条结果');
-      if (result.list.isNotEmpty) {
-        final preview = result.list.take(3).map((v) => '• ${v.name} [ID:${v.id}, 备注:${v.remarks ?? "无"}]').join('\n  ');
-        _log('SiteApi::search', '  搜索命中预览:\n  $preview');
-      }
       return result;
     } catch (e) {
       // 取消导致的异常不必当成失败刷日志
       if (cancelToken?.isCancelled ?? false) {
         return const VodPageResult.empty();
       }
-      _log('SiteApi::search', '<-- [$siteName] 搜索发生异常: $e');
+      _log('SiteApi::search', '<-- [$siteName] 搜索发生异常: ${e.runtimeType}');
       rethrow;
     }
   }

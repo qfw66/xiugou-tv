@@ -27,13 +27,14 @@ class OsdController extends ChangeNotifier {
     String text, {
     String? subText,
     bool persistent = false,
+    Duration duration = _displayDuration,
   }) {
     _dismissTimer?.cancel();
     _currentMessage = OsdMessage(icon: icon, text: text, subText: subText);
     notifyListeners();
 
     if (persistent) return;
-    _dismissTimer = Timer(_displayDuration, dismiss);
+    _dismissTimer = Timer(duration, dismiss);
   }
 
   void dismiss() {

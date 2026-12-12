@@ -17,6 +17,7 @@ class _CinematicVodPage extends StatefulWidget {
     required this.failedLines,
     this.loadDoubanMetadata,
     this.loadHotComments,
+    this.loadMdblistRatings,
     this.onSearchRecommendation,
     this.onBrowseCatalog,
     this.current,
@@ -42,6 +43,7 @@ class _CinematicVodPage extends StatefulWidget {
   final TmdbRouteScope? tmdbScope;
   final Future<DoubanDetailMetadata?> Function(CancelToken)? loadDoubanMetadata;
   final Future<List<DoubanComment>> Function(CancelToken)? loadHotComments;
+  final MdblistRatingsLoader? loadMdblistRatings;
   final PlayEpisodeCallback onPlay;
   final ValueChanged<String>? onSearchRecommendation;
   final VoidCallback? onBrowseCatalog;
@@ -65,6 +67,16 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
   late _DetailPlayback _playback;
   late int _source;
   bool _selectedLineByUser = false;
+  ArtworkTitleBarSample? _titleBarSample;
+  double _titleBarScrollOffset = 0;
+  late final _titleBarSampler = ArtworkTitleBarSampler((sample) {
+    if (!mounted) return;
+    _titleBarSample = sample;
+    DetailArtworkPaletteChanged(
+      null,
+      regions: sample?.scrolled(_titleBarScrollOffset),
+    ).dispatch(context);
+  });
   int _siteCount = 0;
 
   VodItem get _item => widget.detail.item;
@@ -80,7 +92,9 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
 
   void _startMetadata() {
     _metadata = _DetailEnrichment(widget.loadDoubanMetadata, widget.tmdbScope);
-    unawaited(_metadata.start(widget.load, cachedMetadata: widget.cachedMetadata));
+    unawaited(
+      _metadata.start(widget.load, cachedMetadata: widget.cachedMetadata),
+    );
   }
 
   @override
@@ -118,6 +132,7 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
 
   @override
   void dispose() {
+    _titleBarSampler.dispose();
     _metadata.dispose();
     super.dispose();
   }
@@ -144,98 +159,119 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
   }
 
   @override
-  Widget build(BuildContext context) => Material(
-    key: const ValueKey('cinematic-detail'),
-    color: context.palette.bg,
-    child: SafeArea(
-      child: LayoutBuilder(
-        builder: (context, size) {
-          final windowBack = DesktopWindowFrame.hasDetailBackButton(context);
-          final gutter = size.maxWidth >= 960
-              ? AppSpacing.page
-              : size.maxWidth >= 640
-              ? AppSpacing.xxl
-              : AppSpacing.lg;
-          final insets = EdgeInsets.symmetric(
-            horizontal: math.min(
-              windowBack ? gutter : math.max(gutter, 48.0),
-              size.maxWidth * .15,
-            ),
-          );
-          return ListenableBuilder(
-            listenable: _metadata,
-            builder: (context, _) {
-              final movie = _metadata.primary;
-              final suggestions =
-                  movie?.recommendations ?? const <TmdbRecommendation>[];
-              return _DetailNavigation(
-                windowBack: windowBack,
-                insets: insets,
-                siteCount: _siteCount,
-                hero: _hero(movie, size.biggest, insets),
-                sections: {
-                  _DetailSection.episodes: _DetailEpisodes(
-                    playback: _playback,
-                    source: _source,
-                    movie: movie,
-                    poster: (
-                      title: _item.name,
-                      urls: _episodePosterUrls(movie, _metadata.artworkUrl, [
-                        _item.pic,
-                        widget.detail.siteCardPic,
-                      ]),
+  Widget build(
+    BuildContext context,
+  ) => NotificationListener<ScrollNotification>(
+    onNotification: (event) {
+      if (event.depth == 0 && event.metrics.axis == Axis.vertical) {
+        final offset = event.metrics.pixels;
+        if ((offset - _titleBarScrollOffset).abs() >= 4) {
+          _titleBarScrollOffset = offset;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) {
+              DetailArtworkPaletteChanged(
+                null,
+                regions: _titleBarSample?.scrolled(_titleBarScrollOffset),
+              ).dispatch(context);
+            }
+          });
+        }
+      }
+      return false;
+    },
+    child: Material(
+      key: const ValueKey('cinematic-detail'),
+      color: context.palette.bg,
+      child: SafeArea(
+        child: LayoutBuilder(
+          builder: (context, size) {
+            final windowBack = DesktopWindowFrame.hasDetailBackButton(context);
+            final gutter = size.maxWidth >= 960
+                ? AppSpacing.page
+                : size.maxWidth >= 640
+                ? AppSpacing.xxl
+                : AppSpacing.lg;
+            final insets = EdgeInsets.symmetric(
+              horizontal: math.min(
+                windowBack ? gutter : math.max(gutter, 48.0),
+                size.maxWidth * .15,
+              ),
+            );
+            return ListenableBuilder(
+              listenable: _metadata,
+              builder: (context, _) {
+                final movie = _metadata.primary;
+                final suggestions =
+                    movie?.recommendations ?? const <TmdbRecommendation>[];
+                return _DetailNavigation(
+                  windowBack: windowBack,
+                  insets: insets,
+                  siteCount: _siteCount,
+                  hero: _hero(movie, size.biggest, insets),
+                  sections: {
+                    _DetailSection.episodes: _DetailEpisodes(
+                      playback: _playback,
+                      source: _source,
+                      movie: movie,
+                      poster: (
+                        title: _item.name,
+                        urls: _episodePosterUrls(movie, _metadata.artworkUrl, [
+                          _item.pic,
+                          widget.detail.siteCardPic,
+                        ]),
+                      ),
+                      loadSeries: widget.loadSeries,
+                      onSeriesMovie: _metadata.episodeMatchReceiver,
+                      stillImage: widget.episodeStill,
+                      loadSeason: widget.loadSeason,
+                      cinematicPreferences: widget.cinematicPreferences,
+                      onSource: (source) {
+                        if (_source == source) return;
+                        setState(() {
+                          _selectedLineByUser = true;
+                          _source = source;
+                        });
+                      },
+                      onPlay: _play,
                     ),
-                    loadSeries: widget.loadSeries,
-                    onSeriesMovie: _metadata.episodeMatchReceiver,
-                    stillImage: widget.episodeStill,
-                    loadSeason: widget.loadSeason,
-                    cinematicPreferences: widget.cinematicPreferences,
-                    onSource: (source) {
-                      if (_source == source) return;
-                      setState(() {
-                        _selectedLineByUser = true;
-                        _source = source;
-                      });
-                    },
-                    onPlay: _play,
-                  ),
-                  if (widget.crossSite case final crossSite?)
-                    _DetailSection.sites: crossSite((count) {
-                      if (mounted && count != _siteCount) {
-                        setState(() => _siteCount = count);
-                      }
-                    }),
-                  _DetailSection.cast: _cast(_metadata.cast),
-                  if (widget.loadHotComments case final load?)
-                    _DetailSection.comments: _DetailComments(load: load),
-                  if (suggestions.isNotEmpty)
-                    _DetailSection.recommendations: _DetailRail(
-                      heading: '相似推荐',
-                      pictureSize: const Size(156, 234),
-                      tmdbScope: widget.tmdbScope,
-                      placeholder: Icons.movie_outlined,
-                      onBrowse: widget.onBrowseCatalog == null
-                          ? null
-                          : () {
-                              Navigator.of(context).pop();
-                              widget.onBrowseCatalog!();
-                            },
-                      entries: [
-                        for (final r in suggestions)
-                          (title: r.title, subtitle: r.year, image: r.poster),
-                      ],
-                      onPick: widget.onSearchRecommendation == null
-                          ? null
-                          : (title) {
-                              Navigator.of(context).pop();
-                              widget.onSearchRecommendation!(title);
-                            },
-                    ),
-                },
-              );
-            },
-          );
-        },
+                    if (widget.crossSite case final crossSite?)
+                      _DetailSection.sites: crossSite((count) {
+                        if (mounted && count != _siteCount) {
+                          setState(() => _siteCount = count);
+                        }
+                      }),
+                    _DetailSection.cast: _cast(_metadata.cast),
+                    if (widget.loadHotComments case final load?)
+                      _DetailSection.comments: _DetailComments(load: load),
+                    if (suggestions.isNotEmpty)
+                      _DetailSection.recommendations: _DetailRail(
+                        heading: '相似推荐',
+                        pictureSize: const Size(156, 234),
+                        tmdbScope: widget.tmdbScope,
+                        placeholder: Icons.movie_outlined,
+                        onBrowse: widget.onBrowseCatalog == null
+                            ? null
+                            : () {
+                                Navigator.of(context).pop();
+                                widget.onBrowseCatalog!();
+                              },
+                        entries: [
+                          for (final r in suggestions)
+                            (title: r.title, subtitle: r.year, image: r.poster),
+                        ],
+                        onPick: widget.onSearchRecommendation == null
+                            ? null
+                            : (title) {
+                                Navigator.of(context).pop();
+                                widget.onSearchRecommendation!(title);
+                              },
+                      ),
+                  },
+                );
+              },
+            );
+          },
+        ),
       ),
     ),
   );
@@ -324,7 +360,6 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
       if (genre.isNotEmpty) genre,
       if (type != null) type,
     };
-    final hasScore = score != null && score.isNotEmpty;
     const p = AppPalette.dark;
     return DefaultTextStyle.merge(
       style: TextStyle(
@@ -335,41 +370,18 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
         fontFeatures: AppType.numbers,
         shadows: _heroTextShadows,
       ),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 24),
-        child: Align(
-          alignment: Alignment.centerLeft,
-          heightFactor: 1,
-          child: Wrap(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
             key: const ValueKey('detail-meta'),
             spacing: 8,
             runSpacing: 4,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              if (hasScore)
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  spacing: 4,
-                  children: [
-                    Icon(
-                      Icons.star_rounded,
-                      color: p.warning,
-                      size: 14,
-                      shadows: _heroTextShadows,
-                    ),
-                    Flexible(
-                      child: Text(
-                        score,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        semanticsLabel: '评分 $score',
-                        style: const TextStyle(fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                  ],
-                ),
               for (final (index, value) in facts.indexed)
-                _fact(value, dot: hasScore || index > 0),
+                _fact(value, dot: index > 0),
               if (remarks != null)
                 DecoratedBox(
                   decoration: const ShapeDecoration(
@@ -391,7 +403,20 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
                 ),
             ],
           ),
-        ),
+          if (widget.loadMdblistRatings case final load?)
+            if (movie?.tmdbId case final id?)
+              MdblistRatingLine(
+                key: ValueKey((id, movie!.kind)),
+                tmdbId: id,
+                mediaType: movie.kind == '剧集' ? 'show' : 'movie',
+                load: load,
+                primaryScore: score,
+              )
+            else
+              DetailRatingStrip(primaryScore: score)
+          else
+            DetailRatingStrip(primaryScore: score),
+        ],
       ),
     );
   }
@@ -410,9 +435,34 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
             ),
           ),
         ),
-      Flexible(child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis)),
+      Flexible(
+        child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+      ),
     ],
   );
+
+  void _requestTitleBarArtworkSample(
+    ui.Image? image,
+    Size viewport, {
+    bool fallback = false,
+  }) {
+    const p = AppPalette.dark;
+    _titleBarSampler.update(
+      image,
+      viewport: viewport,
+      alignment: const Alignment(0, -.4),
+      blurSigma: fallback ? 22 : 0,
+      masks: fallback
+          ? [
+              LinearGradient(
+                begin: Alignment.bottomLeft,
+                end: Alignment.topRight,
+                colors: [p.bg, p.bg.withValues(alpha: .42)],
+              ),
+            ]
+          : const [],
+    );
+  }
 
   Widget _hero(TmdbMovie? movie, Size viewport, EdgeInsets insets) {
     final width = viewport.width;
@@ -422,7 +472,10 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
     final scene = _metadata.artwork;
     final posters = scene == null
         ? [
-            for (final pic in {_item.pic.trim(), ?widget.detail.siteCardPic?.trim()})
+            for (final pic in {
+              _item.pic.trim(),
+              ?widget.detail.siteCardPic?.trim(),
+            })
               ?_sitePosterProvider(pic),
           ]
         : const <ImageProvider>[];
@@ -439,6 +492,9 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
           math.min(width * .53, math.min(viewport.height * .72, 680.0)),
         ) +
         math.max(0.0, textScale - 1) * 180;
+    if (scene != null || posters.isEmpty) {
+      _requestTitleBarArtworkSample(scene?.image, Size(width, height));
+    }
     const p = AppPalette.dark;
     return SizedBox(
       key: const ValueKey('curtain-detail-hero'),
@@ -449,7 +505,7 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            _backdrop(scene, posters),
+            _backdrop(scene, posters, Size(width, height)),
             if (scene == null)
               IgnorePointer(
                 child: DecoratedBox(
@@ -497,7 +553,11 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
     );
   }
 
-  Widget _backdrop(ImageInfo? scene, List<ImageProvider> posters) {
+  Widget _backdrop(
+    ImageInfo? scene,
+    List<ImageProvider> posters,
+    Size viewport,
+  ) {
     const alignment = Alignment(0, -.4);
     if (scene != null) {
       return RawImage(
@@ -517,10 +577,10 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
           sigmaY: 22,
           tileMode: TileMode.clamp,
         ),
-        child: _sitePosterImage(
-          posters,
-          alignment: alignment,
-          fallback: const SizedBox.shrink(),
+        child: _TitleBarBackdropFrame(
+          providers: posters,
+          onFrame: (image) =>
+              _requestTitleBarArtworkSample(image, viewport, fallback: true),
         ),
       ),
     );
@@ -931,7 +991,7 @@ class _DetailOverviewState extends State<_DetailOverview> {
           backgroundColor: AppOverlay.chip,
           foregroundColor: AppOverlay.foreground,
           overlayColor: AppOverlay.fillHover,
-          minimumSize: const Size(24, 28),
+          minimumSize: const Size(32, 32),
           padding: const EdgeInsets.symmetric(horizontal: 8),
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           visualDensity: VisualDensity.standard,
@@ -1114,3 +1174,98 @@ String? _firstText(List<String?> candidates) => candidates
     .map((s) => s.trim())
     .where((s) => s.isNotEmpty)
     .firstOrNull;
+
+/// Paints and reports the same successfully decoded fallback frame.
+class _TitleBarBackdropFrame extends StatefulWidget {
+  const _TitleBarBackdropFrame({
+    required this.providers,
+    required this.onFrame,
+  });
+  final List<ImageProvider> providers;
+  final ValueChanged<ui.Image?> onFrame;
+  @override
+  State<_TitleBarBackdropFrame> createState() => _TitleBarBackdropFrameState();
+}
+
+class _TitleBarBackdropFrameState extends State<_TitleBarBackdropFrame> {
+  ImageStream? _stream;
+  ImageStreamListener? _listener;
+  ImageInfo? _frame;
+  int _epoch = 0;
+
+  void _detach() {
+    final listener = _listener;
+    if (listener != null) _stream?.removeListener(listener);
+    _listener = null;
+  }
+
+  void _replace(ImageInfo? frame) {
+    final previous = _frame;
+    _frame = frame;
+    if (previous != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => previous.dispose());
+    }
+  }
+
+  void _resolve(int index) {
+    _detach();
+    final epoch = ++_epoch;
+    if (index >= widget.providers.length) {
+      setState(() => _replace(null));
+      return;
+    }
+    final stream = widget.providers[index].resolve(
+      createLocalImageConfiguration(context),
+    );
+    _stream = stream;
+    _listener = ImageStreamListener(
+      (frame, _) {
+        if (!mounted || epoch != _epoch) {
+          frame.dispose();
+          return;
+        }
+        setState(() => _replace(frame));
+      },
+      onError: (_, _) {
+        if (mounted && epoch == _epoch) _resolve(index + 1);
+      },
+    );
+    stream.addListener(_listener!);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _resolve(0);
+  }
+
+  @override
+  void didUpdateWidget(_TitleBarBackdropFrame oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.providers.length != widget.providers.length ||
+        widget.providers.asMap().entries.any(
+          (entry) => oldWidget.providers[entry.key] != entry.value,
+        )) {
+      _replace(null);
+      _resolve(0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _epoch++;
+    _detach();
+    _frame?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    widget.onFrame(_frame?.image);
+    return RawImage(
+      image: _frame?.image,
+      fit: BoxFit.cover,
+      alignment: const Alignment(0, -.4),
+    );
+  }
+}

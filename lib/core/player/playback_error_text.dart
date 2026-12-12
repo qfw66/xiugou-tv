@@ -39,6 +39,13 @@ PlaybackFailure classifyPlaybackFailure(String? raw) {
     return const PlaybackFailure(
         '无法解析播放地址的域名，请检查网络或换一条线路', PlaybackFailureKind.permanent);
   }
+  final proxyHttp = RegExp(r'^http ([45]\d\d)（代理线路）: ').firstMatch(text);
+  if (proxyHttp != null) {
+    return PlaybackFailure(
+      '经代理访问时服务器返回 HTTP ${proxyHttp.group(1)}，可换代理节点或切换直连后重试',
+      PlaybackFailureKind.permanent,
+    );
+  }
   if (text.contains('http error') ||
       RegExp(r'\b(?:403|404|410|500|502|503|504)\b').hasMatch(text)) {
     return const PlaybackFailure(

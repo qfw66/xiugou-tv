@@ -62,6 +62,7 @@ class _ConfigSourcesPanelState extends State<ConfigSourcesPanel> {
       _settings.configSourcesStream;
   late final Stream<SelfCheckPreferences> _selfCheckStream =
       _settings.selfCheckPreferencesStream;
+  late final _importPreferencesStream = _settings.configImportPreferencesStream;
 
   void _toast(String message, {AppMessageType type = AppMessageType.info}) {
     if (!mounted) return;
@@ -425,6 +426,31 @@ class _ConfigSourcesPanelState extends State<ConfigSourcesPanel> {
         ),
       ],
       children: [
+        StreamBuilder(
+          stream: _importPreferencesStream,
+          builder: (context, _) => SettingsRow(
+            title: '多仓全量导入',
+            description: '合并各子仓站点，并参与现有聚合搜索。仅影响下一次主动导入或重新加载，当前配置保持不变。',
+            trailing: Switch.adaptive(
+              value: _settings.configImportPreferences.aggregate,
+              onChanged: _settings.configImportReadFailed || _loadingKey != null ? null : (value) async {
+                try { await _settings.setAggregateImport(value); }
+                catch (_) { _toast('多仓导入偏好保存失败，请重试', type: AppMessageType.error); }
+              },
+            ),
+          ),
+        ),
+        if (_settings.configImportReadFailed)
+          _SourceNotice('多仓导入偏好读取失败，按关闭处理并保护原文件。请修复后重启。', color: p.danger),
+        if (_repo.currentImportIsAggregate) ...[
+          _SourceNotice('当前为聚合快照。导出保留分仓上下文；旧版程序须先恢复导入前快照。', color: p.warning),
+          TextButton(onPressed: _loadingKey != null ? null : () =>
+            _runLoad('rollback', _repo.restoreBeforeAggregate, '已恢复导入前快照'),
+            child: const Text('恢复导入前快照')),
+        ],
+        if (_repo.lastAggregateReport case final report?)
+          Text('最近多仓导入：${report.leaves.length} 个成功分仓，${report.issues.length} 项失败'
+            '${report.emptyBranches.isEmpty ? '' : '；无点播站点：${report.emptyBranches.join('、')}'}'),
         if (_settings.sourcesReadFailed) ...[
           _SourceNotice('配置源目录读取失败，已保护原文件。请修复后重启。', color: p.danger),
           const SizedBox(height: 16),

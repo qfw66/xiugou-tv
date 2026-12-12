@@ -1,3 +1,7 @@
+import 'dart:convert';
+import 'custom_theme_style.dart';
+
+import 'mdblist_preferences.dart';
 import 'tmdb_preferences.dart';
 
 /// 主题模式（持久化用 `dark|light|system`）。
@@ -66,6 +70,14 @@ class AppearancePreferences {
   final AppearanceProfile profile;
   final bool sidebarCollapsed;
   final TmdbPreferences tmdb;
+  final MdblistPreferences mdblist;
+  final AppThemeSelection themeSelection;
+  final CustomThemeStyle? customTheme;
+
+  /// Damaged inline theme data is retained through unrelated preference edits.
+  /// Only an explicit theme save/reset replaces it; reading never rewrites files.
+  final Map<String, dynamic>? damagedThemeFields;
+  final String? themeWarning;
 
   const AppearancePreferences({
     this.wallpaperFileName,
@@ -73,6 +85,11 @@ class AppearancePreferences {
     this.profile = AppearanceProfile.popular,
     this.sidebarCollapsed = false,
     this.tmdb = const TmdbPreferences(),
+    this.mdblist = const MdblistPreferences(),
+    this.themeSelection = AppThemeSelection.defaultTheme,
+    this.customTheme,
+    this.damagedThemeFields,
+    this.themeWarning,
   });
 
   /// 未设置壁纸（默认外观）。
@@ -86,8 +103,13 @@ class AppearancePreferences {
         wallpaperFileName: fileName,
         profile: profile,
         tmdb: tmdb,
+        mdblist: mdblist,
         themeMode: themeMode,
         sidebarCollapsed: sidebarCollapsed,
+        themeSelection: themeSelection,
+        customTheme: customTheme,
+        damagedThemeFields: damagedThemeFields,
+        themeWarning: themeWarning,
       );
 
   AppearancePreferences withThemeMode(AppThemeMode mode) =>
@@ -96,7 +118,12 @@ class AppearancePreferences {
         profile: profile,
         themeMode: mode,
         tmdb: tmdb,
+        mdblist: mdblist,
         sidebarCollapsed: sidebarCollapsed,
+        themeSelection: themeSelection,
+        customTheme: customTheme,
+        damagedThemeFields: damagedThemeFields,
+        themeWarning: themeWarning,
       );
 
   AppearancePreferences withSidebarCollapsed(bool value) =>
@@ -106,6 +133,11 @@ class AppearancePreferences {
         themeMode: themeMode,
         sidebarCollapsed: value,
         tmdb: tmdb,
+        mdblist: mdblist,
+        themeSelection: themeSelection,
+        customTheme: customTheme,
+        damagedThemeFields: damagedThemeFields,
+        themeWarning: themeWarning,
       );
 
   AppearancePreferences withTmdb(TmdbPreferences value) =>
@@ -115,6 +147,24 @@ class AppearancePreferences {
         themeMode: themeMode,
         sidebarCollapsed: sidebarCollapsed,
         tmdb: value,
+        mdblist: mdblist,
+        themeSelection: themeSelection,
+        customTheme: customTheme,
+        damagedThemeFields: damagedThemeFields,
+        themeWarning: themeWarning,
+      );
+  AppearancePreferences withMdblist(MdblistPreferences value) =>
+      AppearancePreferences(
+        wallpaperFileName: wallpaperFileName,
+        profile: profile,
+        themeMode: themeMode,
+        sidebarCollapsed: sidebarCollapsed,
+        tmdb: tmdb,
+        mdblist: value,
+        themeSelection: themeSelection,
+        customTheme: customTheme,
+        damagedThemeFields: damagedThemeFields,
+        themeWarning: themeWarning,
       );
 
   AppearancePreferences withProfile(AppearanceProfile value) =>
@@ -124,7 +174,42 @@ class AppearancePreferences {
         profile: value,
         sidebarCollapsed: sidebarCollapsed,
         tmdb: tmdb,
+        mdblist: mdblist,
+        themeSelection: themeSelection,
+        customTheme: customTheme,
+        damagedThemeFields: damagedThemeFields,
+        themeWarning: themeWarning,
       );
+
+  /// Called explicitly by the theme editor; preserves every unrelated field.
+  AppearancePreferences withThemeStyle(
+    AppThemeSelection selection,
+    CustomThemeStyle? style,
+  ) => AppearancePreferences(
+    wallpaperFileName: wallpaperFileName,
+    themeMode: themeMode,
+    profile: profile,
+    sidebarCollapsed: sidebarCollapsed,
+    tmdb: tmdb,
+    mdblist: mdblist,
+    themeSelection: selection,
+    customTheme: style,
+  );
+  /// Rebase just theme fields while an unrelated appearance save is queued.
+  AppearancePreferences withThemeFrom(AppearancePreferences source) =>
+      AppearancePreferences(
+        wallpaperFileName: wallpaperFileName,
+        themeMode: themeMode,
+        profile: profile,
+        sidebarCollapsed: sidebarCollapsed,
+        tmdb: tmdb,
+        mdblist: mdblist,
+        themeSelection: source.themeSelection,
+        customTheme: source.customTheme,
+        damagedThemeFields: source.damagedThemeFields,
+        themeWarning: source.themeWarning,
+      );
+
 
   static AppearancePreferences fromJson(Map<String, dynamic> json) {
     final version = json['version'];
@@ -160,12 +245,48 @@ class AppearancePreferences {
     if (name.isNotEmpty && !fileNamePattern.hasMatch(name)) {
       throw const FormatException('外观偏好格式无效');
     }
+    var selection = AppThemeSelection.defaultTheme;
+    CustomThemeStyle? customTheme;
+    String? themeWarning;
+    Map<String, dynamic>? damagedThemeFields;
+    try {
+      if (json.containsKey('themeSelection')) {
+        final parsed = AppThemeSelection.tryParse(json['themeSelection']);
+        if (parsed == null) throw const FormatException('themeSelection：未知主题');
+        selection = parsed;
+        if (json['themeSelection'] == 'liquidGlass') {
+          themeWarning = '液态玻璃主题已移除，已使用默认主题。已保存的自定义颜色仍可选择使用。';
+        }
+      }
+      if (json['customTheme'] != null) {
+        customTheme = CustomThemeStyle.fromJson(json['customTheme']);
+        if (customTheme.toCode().length > CustomThemeStyle.maxCodeLength) {
+          throw const FormatException('customTheme：样式代码不能超过 32768 个字符');
+        }
+      }
+      if (selection == AppThemeSelection.custom && customTheme == null) {
+        throw const FormatException('customTheme：缺少自定义样式');
+      }
+    } on FormatException catch (error) {
+      selection = AppThemeSelection.defaultTheme;
+      customTheme = null;
+      damagedThemeFields = Map.unmodifiable({
+        if (json.containsKey('themeSelection')) 'themeSelection': json['themeSelection'],
+        if (json.containsKey('customTheme')) 'customTheme': json['customTheme'],
+      });
+      themeWarning = '主题配置损坏，已使用默认主题。${error.message}。原始代码已保留，可编辑后重新保存或恢复默认。';
+    }
     return AppearancePreferences(
       wallpaperFileName: name.isEmpty ? null : name,
       themeMode: themeMode,
       profile: profile,
       sidebarCollapsed: sidebarCollapsed,
       tmdb: TmdbPreferences.fromJson(json['tmdb']),
+      mdblist: MdblistPreferences.fromJson(json['mdblist']),
+      themeSelection: selection,
+      customTheme: customTheme,
+      damagedThemeFields: damagedThemeFields,
+      themeWarning: themeWarning,
     );
   }
 
@@ -175,7 +296,13 @@ class AppearancePreferences {
     'themeMode': themeMode.name,
     'profile': profile.name,
     'sidebarCollapsed': sidebarCollapsed,
+    if (damagedThemeFields != null) ...damagedThemeFields!
+    else ...{
+      if (themeSelection != AppThemeSelection.defaultTheme) 'themeSelection': themeSelection.name,
+      if (customTheme != null) 'customTheme': customTheme!.toJson(),
+    },
     if (tmdb != const TmdbPreferences()) 'tmdb': tmdb.toJson(),
+    if (mdblist != const MdblistPreferences()) 'mdblist': mdblist.toJson(),
   };
 
   @override
@@ -185,7 +312,11 @@ class AppearancePreferences {
       other.profile == profile &&
       other.themeMode == themeMode &&
       other.sidebarCollapsed == sidebarCollapsed &&
-      other.tmdb == tmdb;
+      other.themeSelection == themeSelection &&
+      other.customTheme == customTheme &&
+      _damageCode(other.damagedThemeFields) == _damageCode(damagedThemeFields) &&
+      other.tmdb == tmdb &&
+      other.mdblist == mdblist;
 
   @override
   int get hashCode => Object.hash(
@@ -193,7 +324,11 @@ class AppearancePreferences {
     themeMode,
     profile,
     sidebarCollapsed,
+    themeSelection,
+    customTheme,
+    _damageCode(damagedThemeFields),
     tmdb,
+    mdblist,
   );
 
   @override
@@ -201,3 +336,5 @@ class AppearancePreferences {
       'AppearancePreferences(wallpaperFileName: $wallpaperFileName, '
       'themeMode: ${themeMode.name}, profile: ${profile.name}, sidebarCollapsed: $sidebarCollapsed)';
 }
+
+String _damageCode(Object? value) => jsonEncode(value, toEncodable: (raw) => raw.toString());

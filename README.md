@@ -8,7 +8,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/平台-Windows%20%2F%20Mac-0078D4" alt="平台">
-  <img src="https://img.shields.io/badge/版本-1.4.1-2ea44f" alt="版本">
+  <img src="https://img.shields.io/badge/版本-1.5.0-2ea44f" alt="版本">
   <img src="https://img.shields.io/badge/许可证-GPL--3.0-blue" alt="许可证">
   <a href="https://linux.do" target="_blank">
     <img src="https://img.shields.io/badge/LINUX-DO-blue" alt="社区">
@@ -70,7 +70,7 @@
 - 倍速菜单提供 0.5–3.0 倍速，同片切集、换线和刷新可保留手选倍率。可调音量与画面缩放，还可在画面左上角显示实际分辨率。
 - 点播弹幕可按片名、集数手动匹配；可在设置里选择已配置的备用接口，也可以自己填一个弹幕服务地址（「设置 → 播放器与解码 → 弹幕 → 自定义接口」，形如 `https://主机/令牌`）。自定义接口默认「自动识别」协议：自部署的 LogVar Danmu API（FongMi `/danmaku`）与弹弹play V2（`/api/v2/…`）两种部署都能直接用。
 - 视频轨、音轨、字幕轨切换，支持关闭字幕；音轨/字幕菜单按真实引擎选择更新。
-- mpv 文本字幕可按 75%、100%、125%、150%、200% 调整字号并恢复默认；位图字幕及 MDK / Media Foundation 不提供此字号能力。
+- mpv 文本字幕可按 75%、100%、125%、150%、200% 调整字号并恢复默认；位图字幕及 Media Foundation 不提供此字号能力。
 - mpv 可从系统文件选择器挂载 SRT、ASS、SSA、VTT，取消、坏文件及换片不会串用上一片字幕。
 - 片头 / 片尾跳过，按毫秒精确配置。
 - 可手动或自动换线；同站线路耗尽后尝试跨站恢复需另行开启，不会把登录、超时或连接错误当成空线路。
@@ -101,7 +101,7 @@
 
 安装版请先完全退出旧程序再运行安装向导；便携版解压到新的可写目录后运行 `xiugou_tv.exe`。升级前在旧版设置中导出备份，记下实际资料目录并退出；确认配置、历史、收藏和偏好正常前，保留旧目录与备份。
 
-第三方组件及 MDK／FFmpeg 的分发材料见 [第三方许可](THIRD_PARTY_LICENSES.md)。
+随包组件及其分发材料见 [第三方许可](THIRD_PARTY_LICENSES.md)。
 
 ## 界面截图
 

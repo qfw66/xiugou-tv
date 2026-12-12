@@ -418,7 +418,7 @@ void _armSourceSession(Ref ref) {
         sources: session.sources,
         currentSourceIndex: session.sourceIndex,
         currentSourceName: session.sourceName,
-        episodeName: session.episodes[session.index].name,
+        episodeIndex: session.index,
         currentEpisodeUrl: session.episodes[session.index].url,
         tried: session.triedLines,
         epoch: _playbackSessionEpoch,
@@ -541,7 +541,7 @@ Future<void> _switchLiveLine(Ref ref, int index) async {
             .resolve((request) => ref.read(siteApiProvider).resolveQuality(previous,
                 index: index, flag: session.sourceName,
                 parseEngine: ref.read(parseEngineProvider),
-                parses: owner.config.parses, request: request))
+                parses: owner.config.parsesFor(session.site), request: request))
         : previous.copyWith(
             url: selected.url,
             headers: selected.headers,
@@ -595,10 +595,13 @@ Future<void> _switchPlaybackQuality(Ref ref, int index) async {
   var opened = false;
   try {
     owner.status('正在切换到$name…');
-    var target = await budget.resolve((request) => api.resolveQuality(previous,
-        index: index, flag: session.sourceName,
-        parseEngine: ref.read(parseEngineProvider), parses: owner.config.parses,
-        request: request), attemptLimit: const Duration(seconds: 20));
+    var target = await budget.resolve((request) async {
+      final resolved = await api.resolveQuality(previous, index: index, flag: session.sourceName,
+          parseEngine: ref.read(parseEngineProvider), parses: owner.config.parsesFor(session.site),
+          request: request);
+      if (historyPushShare(session.item.id) != null) await checkPushMedia(resolved, request);
+      return resolved;
+    }, attemptLimit: const Duration(seconds: 20));
     if (!owner.isCurrent) return;
     snapshot = _SourcePlaybackSnapshot(ref);
     final tracker = ref.read(playbackHistoryTrackerProvider);
@@ -620,7 +623,7 @@ Future<void> _switchPlaybackQuality(Ref ref, int index) async {
       target = await budget.resolve((request) => api.resolvePlayback(session.site,
           id: session.episodes[session.index].url, flag: session.sourceName,
           preferredQualityName: name, parseEngine: ref.read(parseEngineProvider),
-          parses: owner.config.parses, request: request),
+          parses: owner.config.parsesFor(session.site), request: request),
           attemptLimit: const Duration(seconds: 20));
       // A removed quality must not silently become a different selection.
       if (target.qualities.isEmpty ||
@@ -835,7 +838,7 @@ Future<MediaPlaySpec> _resolveCrossSitePlayback(Ref ref, VodConfig config,
             id: candidate.episodeMatch.episode.url, flag: candidate.source.name,
             preferredQualityName: ref
                 .read(playbackQualityPreferencesProvider)[candidate.site.key],
-            parseEngine: ref.read(parseEngineProvider), parses: config.parses,
+            parseEngine: ref.read(parseEngineProvider), parses: config.parsesFor(candidate.site),
             request: request));
 
 Future<bool> _openCrossSitePlayback(Ref ref, _SourceChangeOwner owner,
@@ -888,10 +891,13 @@ Future<bool> _openCrossSitePlayback(Ref ref, _SourceChangeOwner owner,
   }
 
   final item = candidate.item;
-  final recordId =
-      '${candidate.site.key}::${HistoryRecord.buildId(item.id, candidate.episodeName)}';
+  final detached = _usesDetachedHistory(ref.read);
+  final configIdentity = detached ? ref.read(configRepositoryProvider).currentConfigIdentity : null;
+  final recordId = detached ? jsonEncode([configIdentity, candidate.site.key, item.id, candidate.episodeName])
+      : '${candidate.site.key}::${HistoryRecord.buildId(item.id, candidate.episodeName)}';
   final record = HistoryRecord(
       id: recordId,
+      configIdentity: configIdentity,
       vodId: item.id,
       vodName: item.name,
       vodPic: item.pic,

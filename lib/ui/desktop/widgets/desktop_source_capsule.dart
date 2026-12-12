@@ -14,7 +14,9 @@ class _SourceCapsule extends StatelessWidget {
   final ValueChanged<BuildContext> onOpen;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ArtworkForeground(builder: _build);
+
+  Widget _build(BuildContext context, ArtworkTitleBarStyle? ink) {
     final site = host._siteLabel;
     final narrowWindow = MediaQuery.sizeOf(context).width <= 960;
     final description = [
@@ -32,12 +34,16 @@ class _SourceCapsule extends StatelessWidget {
             : narrow
             ? DesktopConfigSourceMenu.narrowCapsuleWidth
             : DesktopConfigSourceMenu.capsuleWidth;
-        final width = math.min(constraints.maxWidth, preferredWidth);
+        final width = constraints.hasTightWidth
+            ? constraints.maxWidth
+            : math.min(constraints.maxWidth, preferredWidth);
         final content = _contents(
           AppPalette.of(context),
+          ink: ink,
           site: site,
           narrow: narrow,
           iconOnly: width <= DesktopConfigSourceMenu.compactWidth,
+          enabled: !host.busy && TitleBarControlScope.enabledOf(context),
         );
         return Align(
           alignment: Alignment.centerLeft,
@@ -47,7 +53,7 @@ class _SourceCapsule extends StatelessWidget {
             width: width,
             height: DesktopConfigSourceMenu.capsuleHeight,
             child: Builder(
-              builder: (trigger) => _button(trigger, description, content),
+              builder: (trigger) => _button(trigger, description, content, ink),
             ),
           ),
         );
@@ -55,9 +61,15 @@ class _SourceCapsule extends StatelessWidget {
     );
   }
 
-  Widget _button(BuildContext context, String description, Widget content) {
+  Widget _button(
+    BuildContext context,
+    String description,
+    Widget content,
+    ArtworkTitleBarStyle? ink,
+  ) {
     final palette = AppPalette.of(context);
-    final open = host.busy ? null : () => onOpen(context);
+    final enabled = !host.busy && TitleBarControlScope.enabledOf(context);
+    final open = enabled ? () => onOpen(context) : null;
     const radius = BorderRadius.all(Radius.circular(AppRadii.pill));
     final surface = Material(
       color: expanded
@@ -87,13 +99,14 @@ class _SourceCapsule extends StatelessWidget {
     );
     return Semantics(
       button: true,
-      enabled: !host.busy,
+      enabled: enabled,
       expanded: expanded,
-      label: host._unified ? description : null,
+      label: description,
       child: Tooltip(
         message: description,
-        excludeFromSemantics: host._unified,
+        excludeFromSemantics: true,
         child: FocusRing(
+          color: ink?.foreground,
           onTap: open,
           borderRadius: radius,
           child: SizedBox.expand(child: surface),
@@ -104,32 +117,38 @@ class _SourceCapsule extends StatelessWidget {
 
   Widget _contents(
     AppPalette palette, {
+    ArtworkTitleBarStyle? ink,
     required String? site,
     required bool narrow,
     required bool iconOnly,
+    required bool enabled,
   }) {
-    Widget label(String name, Color color) => Text(
+    final foreground = enabled
+        ? ink?.foreground ?? palette.t1
+        : (ink?.foreground ?? palette.t1).withValues(alpha: .38);
+    Widget label(String name) => Text(
       name,
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
       style: TextStyle(
         fontSize: AppType.label,
         fontWeight: FontWeight.w500,
-        color: color,
+        color: foreground,
+        shadows: ink?.shadows,
       ),
     );
     final text = site != null && !narrow
         ? Row(
             children: [
-              Flexible(child: label(configName, palette.t1)),
+              Flexible(child: label(configName)),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 3),
-                child: label('·', palette.t3),
+                child: label('·'),
               ),
-              Flexible(child: label(site, palette.t2)),
+              Flexible(child: label(site)),
             ],
           )
-        : label(site ?? configName, palette.t2);
+        : label(site ?? configName);
     return ExcludeSemantics(
       child: Padding(
         padding: EdgeInsets.symmetric(horizontal: iconOnly ? 0 : 10),
@@ -139,14 +158,29 @@ class _SourceCapsule extends StatelessWidget {
               : MainAxisAlignment.start,
           children: [
             if (site != null)
-              SiteSourceIcon(iconUrl: host.siteIcon, headers: host.siteHeaders)
+              TitleBarSourceIcon(
+                iconUrl: host.siteIcon,
+                headers: host.siteHeaders,
+                color: foreground,
+                shadows: ink?.shadows,
+              )
             else
-              Icon(Icons.layers_outlined, size: 16, color: palette.t2),
+              Icon(
+                Icons.layers_outlined,
+                size: 16,
+                color: foreground,
+                shadows: ink?.shadows,
+              ),
             if (!iconOnly) ...[
               const SizedBox(width: 6),
               Expanded(child: text),
               const SizedBox(width: 2),
-              Icon(Icons.expand_more_rounded, size: 14, color: palette.t3),
+              Icon(
+                Icons.expand_more_rounded,
+                size: 14,
+                color: foreground,
+                shadows: ink?.shadows,
+              ),
             ],
           ],
         ),

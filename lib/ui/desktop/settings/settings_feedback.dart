@@ -67,6 +67,8 @@ class _SettingsSaveStatusState extends State<_SettingsSaveStatus> {
         ? '配置源历史保存失败，已保留原记录。请在源管理中重新提交修改。'
         : sourceFailure
         ? '$names 保存失败。源历史保留原记录，请重新提交源管理操作；其他设置可重试保存。'
+        : targets.length == 1 && targets.contains(SettingsSaveTarget.network)
+        ? '网络偏好保存失败，仍使用上次保存的设置。'
         : '$names 尚未保存到磁盘，修改暂留本次会话。';
     return _SettingsStatusMessage(
       failure,

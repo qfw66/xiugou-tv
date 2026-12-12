@@ -1,5 +1,9 @@
 ﻿# Build script for Companion Service Jar
-param([string]$StagingDirectory, [string]$UdfSourceArchive)
+param(
+    [string]$StagingDirectory,
+    [string]$UdfSourceArchive,
+    [switch]$SkipNativeUdf
+)
 $ErrorActionPreference = "Stop"
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -144,10 +148,12 @@ if (Test-Path $bridgeResourcesDir) {
     throw "android-bridge resources not found: $bridgeResourcesDir"
 }
 
-if ($env:OS -eq 'Windows_NT') {
+if ($env:OS -eq 'Windows_NT' -and -not $SkipNativeUdf) {
     $udfBuild = Join-Path $scriptDir 'native/udf/build.ps1'
     & $udfBuild -OutputDirectory (Join-Path $distDir 'udf') `
         -WorkDirectory (Join-Path (Split-Path -Parent $outDir) 'udf-build') -SourceArchive $UdfSourceArchive
+} elseif ($env:OS -eq 'Windows_NT' -and $SkipNativeUdf) {
+    Write-Host 'Skipping native UDF helper for the local Debug Companion build.'
 }
 
 Write-Host "Packaging companion-service.jar..."
@@ -234,11 +240,21 @@ if (Test-Path $pyRuntimeDir) {
 
 # CatVod Open bundles execute in their own Node process; preserve the runtime license.
 $nodeRuntimeDir = Join-Path $scriptDir "noderuntime"
-if (Test-Path (Join-Path $nodeRuntimeDir 'node.exe')) {
-    if (-not (Test-Path (Join-Path $nodeRuntimeDir 'LICENSE'))) { throw 'Node runtime LICENSE missing' }
-    $nodeDist = Join-Path $distDir 'noderuntime'
-    New-Item -ItemType Directory -Force $nodeDist | Out-Null
-    Copy-Item (Join-Path $nodeRuntimeDir '*') $nodeDist -Force
+$nodeDist = Join-Path $distDir 'noderuntime'
+if (Test-Path -LiteralPath $nodeDist) {
+    $existingNodeDist = Get-Item -LiteralPath $nodeDist -Force
+    if (-not $existingNodeDist.PSIsContainer -or
+        ($existingNodeDist.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+        throw "Node staging target must be a regular directory: $nodeDist"
+    }
+    Remove-Item -LiteralPath $nodeDist -Recurse -Force
+}
+if (Test-Path -LiteralPath (Join-Path $nodeRuntimeDir 'node.exe') -PathType Leaf) {
+    if (-not (Test-Path -LiteralPath (Join-Path $nodeRuntimeDir 'LICENSE') -PathType Leaf)) {
+        throw 'Node runtime LICENSE missing'
+    }
+    New-Item -ItemType Directory -Force -Path $nodeDist | Out-Null
+    Copy-Item -Path (Join-Path $nodeRuntimeDir '*') -Destination $nodeDist -Recurse -Force
     Write-Host "Copied Node runtime -> $nodeDist"
 } else {
     Write-Host 'WARN: Node runtime missing; cat sources require Node 22+ on PATH'

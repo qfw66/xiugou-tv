@@ -40,8 +40,6 @@ class Backend {
 
 bool MfAvailable();
 std::unique_ptr<Backend> MakeMf();
-bool MdkAvailable();
-std::unique_ptr<Backend> MakeMdk();
 
 }  // namespace native_playback
 #endif  // RUNNER_NATIVE_PLAYBACK_BACKEND_H_

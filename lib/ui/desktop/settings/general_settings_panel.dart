@@ -64,35 +64,10 @@ class GeneralSettingsPanel extends StatelessWidget {
   }
 
   Future<void> _chooseAggregateSites(BuildContext context) async {
-    final repository = settingsRepository;
-    final configId = configRepository.currentConfigIdentity;
-    if (configId == null) return;
-    final sites = configRepository.currentVodConfig.searchableSites.toList();
-    final keys = sites.map((site) => site.key).toSet();
-    final current = repository.searchPreferences.aggregateSitesFor(configId);
-    final selected = await showAppDialog<Set<String>>(
+    await chooseAggregateSearchSites(
       context: context,
-      builder: (_) => SearchSiteSelectionDialog(
-        sites: sites,
-        selectedKeys: current?.intersection(keys) ?? keys,
-      ),
-    );
-    if (selected == null || !context.mounted) return;
-    if (configId != configRepository.currentConfigIdentity) {
-      showAppMessage('配置源已切换，请重新选择搜索站点');
-      return;
-    }
-    final available = configRepository.currentVodConfig.searchableSites
-        .map((site) => site.key)
-        .toSet();
-    final all = keys.isNotEmpty && selected.containsAll(keys);
-    await _saveWithStatus(
-      repository.updateSearchPreferences(
-        repository.searchPreferences.withAggregateSites(
-          configId,
-          all ? null : selected.intersection(available),
-        ),
-      ),
+      configRepository: configRepository,
+      settingsRepository: settingsRepository,
     );
   }
 
@@ -388,15 +363,16 @@ class GeneralSettingsPanel extends StatelessWidget {
                   final selectedCount = keys == null
                       ? sites.length
                       : sites.where((site) => keys.contains(site.key)).length;
-                  final enabled =
-                      sites.isNotEmpty &&
-                      preferences.aggregate &&
-                      !repository.searchReadFailed;
+                  final unavailable = aggregateSearchSitesUnavailableReason(
+                    configRepository,
+                    repository,
+                  );
+                  final enabled = unavailable == null;
                   return SettingsRow(
                     title: '聚合搜索站点',
-                    description: keys == null
+                    description: unavailable ?? (keys == null
                         ? '默认搜索全部可搜索站点（$selectedCount 个）'
-                        : '已选择 $selectedCount/${sites.length} 个可搜索站点',
+                        : '已选择 $selectedCount/${sites.length} 个可搜索站点'),
                     descriptionColor: enabled ? null : context.palette.textDim,
                     trailing: CurtainButton(
                       key: const ValueKey('aggregate-search-sites'),
@@ -619,7 +595,7 @@ class _SecureDnsCardState extends State<_SecureDnsCard> {
   }
 
   void _pick(String value) {
-    final current = widget.settingsRepository.networkPreferences;
+    final current = widget.settingsRepository.editableNetworkPreferences;
     if (value == NetworkPreferences.custom) {
       // 已有合法地址：直接启用；否则等用户填写并点「应用」
       if (NetworkPreferences.validateCustomUrl(current.customDohUrl) == null) {
@@ -637,7 +613,7 @@ class _SecureDnsCardState extends State<_SecureDnsCard> {
   }
 
   void _applyCustom() {
-    final current = widget.settingsRepository.networkPreferences;
+    final current = widget.settingsRepository.editableNetworkPreferences;
     final url = _urlController.text.trim();
     final error = NetworkPreferences.validateCustomUrl(url);
     setState(() => _urlError = error);

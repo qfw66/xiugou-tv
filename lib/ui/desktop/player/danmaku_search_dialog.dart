@@ -7,26 +7,27 @@ import '../../../core/danmaku/danmaku_controller.dart';
 import '../../../core/danmaku/danmaku_models.dart';
 import '../../../core/danmaku/danmaku_search.dart';
 import '../../../core/danmaku/danmaku_source.dart';
+import '../../../core/settings/settings_repository.dart';
+import 'danmaku_blocklist_dialog.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
 import '../dialogs/app_dialog.dart';
+import 'danmaku_detail_dialog.dart';
 import 'danmaku_source_dropdown.dart';
 
-/// 播放页「搜索弹幕」：按关键词搜候选，选中一条即绑定并立即刷新屏幕上的弹幕。
-///
-/// 手动搜索是自动匹配的兜底：自动匹配宁缺毋错（片名 / 集号对不上就一条不显示），
-/// 这里把服务端候选原样列出来让用户自己挑。绑定走 [DanmakuController.bind]，
-/// 与自动加载共用同一条取数 / 缓存路径，播放器照常重绘弹幕层。
+/// 搜索结果可预览正文，或直接使用所选候选。
 Future<void> showDanmakuSearchDialog({
   required BuildContext context,
   required DanmakuController controller,
   ValueChanged<DanmakuSource>? onSourceChanged,
+  SettingsRepository? settings,
 }) =>
     showAppDialog<void>(
       context: context,
       barrierLabel: '关闭弹幕搜索',
       builder: (_) => DanmakuSearchDialog(
         controller: controller,
+        settings: settings,
         onSourceChanged: onSourceChanged,
       ),
     );
@@ -36,10 +37,12 @@ class DanmakuSearchDialog extends StatefulWidget {
     super.key,
     required this.controller,
     this.onSourceChanged,
+    this.settings,
   });
 
   final DanmakuController controller;
   final ValueChanged<DanmakuSource>? onSourceChanged;
+  final SettingsRepository? settings;
 
   @override
   State<DanmakuSearchDialog> createState() => _DanmakuSearchDialogState();
@@ -47,11 +50,11 @@ class DanmakuSearchDialog extends StatefulWidget {
 
 class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
   late final TextEditingController _keyword;
-  late final String _queryName;
-  late final int? _episodeNumber;
+  late String _queryName;
+  late int? _episodeNumber;
   late bool _onlyCurrentEpisode;
   late DanmakuSource _source;
-  int _sourceRevision = 0;
+  late int _sourceRevision;
 
   DanmakuCancelToken? _token;
   List<DanmakuCandidate> _candidates = const [];
@@ -75,6 +78,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
     _keyword = TextEditingController(text: text)
       ..selection = TextSelection(baseOffset: 0, extentOffset: text.length);
     _source = widget.controller.source;
+    _sourceRevision = widget.controller.contextRevision;
     widget.controller.addListener(_onControllerChanged);
     // 打开即用当前片名搜一次：多数情况下第一个候选就是要的那条
     _searching = true;
@@ -91,10 +95,17 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
 
   void _onControllerChanged() {
     final source = widget.controller.source;
-    if (!mounted || source == _source) return;
+    final revision = widget.controller.contextRevision;
+    if (!mounted || revision == _sourceRevision) return;
     setState(() {
       _source = source;
-      _sourceRevision++;
+      _sourceRevision = revision;
+      final query = widget.controller.currentQuery;
+      if (_queryName != (query?.name ?? '')) {
+        _queryName = query?.name ?? '';
+        _keyword.text = danmakuSearchKeyword(_queryName);
+      }
+      _episodeNumber = query?.episodeNumber;
       _bindingUrl = null;
     });
     _submit();
@@ -173,6 +184,17 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
       _onlyCurrentEpisode = !_onlyCurrentEpisode;
       _view = _viewOf(_candidates, view.keyword);
     });
+  }
+
+  Future<void> _openDetail(DanmakuSearchEntry entry) async {
+    final used = await showAppDialog<bool>(
+      context: context,
+      barrierLabel: '返回搜索结果',
+      builder: (_) => DanmakuDetailDialog(controller: widget.controller, entry: entry, settings: widget.settings),
+    );
+    if (used == true && mounted && ModalRoute.of(context)?.isCurrent == true) {
+      Navigator.of(context).pop();
+    }
   }
 
   Future<void> _bind(DanmakuSearchEntry entry) async {
@@ -272,6 +294,8 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
           ],
         ),
       ),
+      if (widget.settings != null)
+        TextButton(onPressed: () => showDanmakuBlocklist(context, widget.settings!), child: const Text('个人屏蔽词')),
       IconButton(
         tooltip: '关闭弹幕搜索',
         onPressed: () => Navigator.of(context).pop(),
@@ -437,7 +461,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
       dense: true,
       enabled: _bindingUrl == null,
       contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-      onTap: _bindingUrl == null ? () => _bind(entry) : null,
+      onTap: _bindingUrl == null ? () => _openDetail(entry) : null,
       leading: Icon(
         current ? Icons.radio_button_checked_rounded : Icons.subtitles_rounded,
         size: 18,
@@ -478,10 +502,9 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
               height: 16,
               child: CircularProgressIndicator(strokeWidth: 2),
             )
-          : Icon(
-              current ? Icons.check_rounded : Icons.chevron_right_rounded,
-              size: 18,
-              color: current ? palette.accentInk : palette.textDim,
+          : TextButton(
+              onPressed: _bindingUrl == null ? () => _bind(entry) : null,
+              child: const Text('使用'),
             ),
     );
   }
@@ -505,7 +528,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
     final hint = _bindingUrl != null
         ? '正在加载所选弹幕…'
         : (view != null && view.total > 0
-            ? '共 ${view.total} 条候选，选中一条即切换并立即生效'
+            ? '共 ${view.total} 条候选，选择查看弹幕详情'
             : '服务端按片名模糊匹配，可以改关键词重搜');
     return Row(children: [
       Expanded(

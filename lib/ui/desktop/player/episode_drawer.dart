@@ -593,7 +593,7 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
                     child: TextButton.icon(
                       onPressed: widget.onToggleOrder,
                       style: TextButton.styleFrom(
-                        minimumSize: const Size(0, 28),
+                        minimumSize: const Size(0, 32),
                         padding: const EdgeInsets.symmetric(horizontal: 10),
                         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         visualDensity: VisualDensity.standard,

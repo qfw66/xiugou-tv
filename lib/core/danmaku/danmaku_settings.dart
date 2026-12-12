@@ -1,3 +1,4 @@
+import 'danmaku_blocklist.dart';
 import 'danmaku_protocol.dart';
 import 'danmaku_source.dart';
 
@@ -14,6 +15,7 @@ class DanmakuSettings {
     this.blockTop = false,
     this.blockBottom = false,
     this.blockColorful = false,
+    this.blocklist = const DanmakuBlocklist.empty(),
     this.blockAdvanced = true,
     this.area = 0.75,
     this.pipArea = 1 / 3,
@@ -52,6 +54,7 @@ class DanmakuSettings {
   final bool blockScroll;
   final bool blockTop;
   final bool blockBottom;
+  final DanmakuBlocklist blocklist;
 
   /// 非白色弹幕
   final bool blockColorful;
@@ -174,6 +177,7 @@ class DanmakuSettings {
       blockTop: flag('blockTop', false),
       blockBottom: flag('blockBottom', false),
       blockColorful: flag('blockColorful', false),
+      blocklist: DanmakuBlocklist.fromJson(raw['personalWords']),
       blockAdvanced: flag('blockAdvanced', true),
       area: number('area', 0.75, minArea, maxArea),
       pipArea: number('pipArea', 1 / 3, minArea, maxArea),
@@ -199,6 +203,7 @@ class DanmakuSettings {
         'blockTop': blockTop,
         'blockBottom': blockBottom,
         'blockColorful': blockColorful,
+        'personalWords': blocklist.words,
         'blockAdvanced': blockAdvanced,
         'area': area,
         'pipArea': pipArea,
@@ -223,6 +228,7 @@ class DanmakuSettings {
     bool? blockTop,
     bool? blockBottom,
     bool? blockColorful,
+    DanmakuBlocklist? blocklist,
     bool? blockAdvanced,
     double? area,
     double? pipArea,
@@ -246,6 +252,7 @@ class DanmakuSettings {
         blockTop: blockTop ?? this.blockTop,
         blockBottom: blockBottom ?? this.blockBottom,
         blockColorful: blockColorful ?? this.blockColorful,
+        blocklist: blocklist ?? this.blocklist,
         blockAdvanced: blockAdvanced ?? this.blockAdvanced,
         area: area ?? this.area,
         pipArea: pipArea ?? this.pipArea,
@@ -272,6 +279,7 @@ class DanmakuSettings {
       other.blockTop == blockTop &&
       other.blockBottom == blockBottom &&
       other.blockColorful == blockColorful &&
+      other.blocklist == blocklist &&
       other.blockAdvanced == blockAdvanced &&
       other.area == area &&
       other.pipArea == pipArea &&
@@ -296,6 +304,7 @@ class DanmakuSettings {
         blockTop,
         blockBottom,
         blockColorful,
+        blocklist,
         blockAdvanced,
         area,
         pipArea,

@@ -104,6 +104,9 @@ class DanmakuController extends ValueNotifier<DanmakuState> {
   DanmakuProtocol _customProtocol;
   int _contextRevision = 0;
   DanmakuCancelToken? _searchToken;
+  DanmakuCancelToken? _previewToken;
+  DanmakuState? _preview;
+  int get contextRevision => _contextRevision;
   final _candidateOrigins = Expando<({DanmakuSource source, int revision})>();
   DanmakuCancelToken? _token;
   bool _disposed = false;
@@ -213,6 +216,7 @@ class DanmakuController extends ValueNotifier<DanmakuState> {
     if (_key != key) {
       _contextRevision++;
       _cancelSearch();
+      _cancelPreview();
       _manualKey = null;
       _manualBinding = null;
     }
@@ -296,6 +300,7 @@ class DanmakuController extends ValueNotifier<DanmakuState> {
     _token?.cancel();
     _token = null;
     _cancelSearch();
+    _cancelPreview();
     _closeApis();
     _source = source;
     final revision = ++_contextRevision;
@@ -339,10 +344,15 @@ class DanmakuController extends ValueNotifier<DanmakuState> {
     }
     _closeApis();
     final query = _query;
-    if (query == null) return;
+    _cancelPreview();
+    _cancelSearch();
+    if (query == null) {
+      _contextRevision++;
+      _set(const DanmakuState());
+      return;
+    }
     _token?.cancel();
     _token = null;
-    _cancelSearch();
     _manualKey = null;
     _manualBinding = null;
     _key = '';
@@ -400,6 +410,56 @@ class DanmakuController extends ValueNotifier<DanmakuState> {
     }
   }
 
+  void _cancelPreview() {
+    _previewToken?.cancel();
+    _previewToken = null;
+    _preview = null;
+  }
+
+  /// The dialog owns [cancel] until it closes. Playback never listens to it.
+  Future<DanmakuState> preview(DanmakuCandidate candidate,
+      {required DanmakuCancelToken cancel}) async {
+    _cancelPreview();
+    final origin = _candidateOrigins[candidate];
+    final key = _key;
+    if (_disposed || key.isEmpty || origin?.revision != _contextRevision) {
+      return _errorState(key, const DanmakuException('播放集或接口已变化，请重新搜索'));
+    }
+    _previewToken = cancel;
+    cancel.onCancel(() {
+      if (identical(_previewToken, cancel)) {
+        _previewToken = null;
+        _preview = null;
+      }
+    });
+    try {
+      _checkCancelled(cancel);
+      final result = await _readCandidate(key,
+          (source: origin!.source, candidate: candidate), cancel);
+      _checkCancelled(cancel);
+      _preview = result;
+      return result;
+    } catch (error) {
+      return _errorState(key, error);
+    }
+  }
+
+  /// Only the last successful, still-open preview may transfer its parsed track.
+  bool usePreview(DanmakuState result) {
+    final candidate = result.candidate;
+    if (_disposed || _previewToken?.isCancelled != false ||
+        !identical(_preview, result) || result.phase != DanmakuLoadPhase.ready ||
+        _key != result.requestKey || candidate == null ||
+        _candidateOrigins[candidate]?.revision != _contextRevision) return false;
+    _token?.cancel();
+    _token = null;
+    _manualKey = _key;
+    _manualBinding = (source: result.candidateSource!, candidate: candidate);
+    _cancelPreview();
+    _set(result);
+    return true;
+  }
+
   bool isCurrentCandidate(DanmakuCandidate candidate) {
     final current = value.candidate;
     if (identical(current, candidate)) return true;
@@ -423,6 +483,7 @@ class DanmakuController extends ValueNotifier<DanmakuState> {
       return _errorState(key, const DanmakuException('播放集或接口已变化，请重新搜索'));
     }
     final binding = (source: source, candidate: candidate);
+    _cancelPreview();
     _manualKey = key;
     _manualBinding = binding;
     _token?.cancel();
@@ -464,7 +525,10 @@ class DanmakuController extends ValueNotifier<DanmakuState> {
     final (:source, :candidate) = binding;
     final String cacheKey;
     try {
-      cacheKey = cacheKeyOf(candidate, source: source);
+      final identity = cacheKeyOf(candidate, source: source);
+      cacheKey = source == DanmakuSource.custom
+          ? '$_customApiUrl|${_customProtocol.id}|$identity'
+          : identity;
     } on FormatException {
       throw const DanmakuException('弹幕取数地址无效');
     }
@@ -513,6 +577,7 @@ class DanmakuController extends ValueNotifier<DanmakuState> {
     _token?.cancel();
     _token = null;
     _cancelSearch();
+    _cancelPreview();
     _contextRevision++;
     _query = null;
     _key = '';
@@ -538,6 +603,7 @@ class DanmakuController extends ValueNotifier<DanmakuState> {
     _disposed = true;
     _token?.cancel();
     _cancelSearch();
+    _cancelPreview();
     _closeApis();
     super.dispose();
   }

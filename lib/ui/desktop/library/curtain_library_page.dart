@@ -24,6 +24,7 @@ import '../dialogs/live_channel_logo.dart';
 import '../widgets/app_message.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/horizontal_scroll_area.dart';
+import '../widgets/playing_marker.dart';
 
 part 'library_cards.dart';
 part 'library_favorites.dart';

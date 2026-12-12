@@ -1,20 +1,15 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/settings/models/appearance_preferences.dart';
 import '../window/desktop_window_manager.dart';
 import '../../theme/app_icon_assets.dart';
 import '../../theme/app_appearance.dart';
-import '../../theme/app_input_density.dart';
 import '../../theme/app_palette.dart';
 import 'focus_ring.dart';
 import '../../theme/app_tokens.dart';
-import '../../theme/app_theme.dart';
-import '../shell/curtain_navigation.dart';
+import 'artwork_title_bar_style.dart';
 import 'home_search_bar_host.dart';
 import 'home_title_suggestions.dart';
-import 'site_source_icon.dart';
 
 /// 与窗口浮层和拖动热区共用的逻辑高度。
 const double kDesktopTitleBarHeight = 52;
@@ -44,10 +39,8 @@ class DesktopTitleBar extends StatelessWidget {
   final VoidCallback? onPush, onSettingsBack, onDetailBack;
   final VoidCallback? onClassicCatalog;
   final bool welcome, overArtwork;
-  static final _artworkTheme = buildAppTheme(
-    brightness: Brightness.dark,
-    palette: AppPalette.dark,
-  );
+  final Color? artworkSample;
+  final ArtworkTitleBarSample? artworkRegions;
 
   const DesktopTitleBar({
     super.key,
@@ -72,6 +65,8 @@ class DesktopTitleBar extends StatelessWidget {
     this.onDetailBack,
     this.welcome = false,
     this.overArtwork = false,
+    this.artworkSample,
+    this.artworkRegions,
   });
 
   static IconData _themeIcon(AppThemeMode mode) => switch (mode) {
@@ -91,268 +86,310 @@ class DesktopTitleBar extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => Theme(
-    data: overArtwork && !AppAppearance.of(context).isClassic
-        ? _artworkTheme
-        : Theme.of(context),
-    child: Builder(
-      builder: (context) {
-        final palette = context.palette;
-        final width = MediaQuery.sizeOf(context).width;
-        final controls = !welcome && onSettingsBack == null;
-        final classic = AppAppearance.of(context).isClassic;
-        final artwork = overArtwork && !classic;
-        final height = desktopTitleBarHeightOf(context);
-        final mac = Theme.of(context).platform == TargetPlatform.macOS;
-        final drag = GestureDetector(
-          key: ValueKey(
-            onDetailBack == null ? 'title-drag-region' : 'detail-drag-region',
-          ),
-          behavior: HitTestBehavior.opaque,
-          onDoubleTap: windowManager.toggleMaximize,
-          onPanStart: (_) => windowManager.startDragging(),
-          child: const SizedBox.expand(),
-        );
-        return Container(
-          height: height,
-          // The classic caption's divider occupies its own bottom pixel.
-          decoration: classic
-              ? BoxDecoration(
-                  border: Border(bottom: BorderSide(color: palette.divider)),
-                )
-              : null,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              AnimatedOpacity(
-                opacity: artwork ? 0 : 1,
-                duration: AppMotion.durationOf(context, AppMotion.enter),
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: classic ? palette.panel : palette.bg,
-                    border: classic
-                        ? null
-                        : Border(bottom: BorderSide(color: palette.line)),
+  Widget build(BuildContext context) {
+    final classic = AppAppearance.of(context).isClassic;
+    final artwork = overArtwork && !classic;
+    final palette = context.palette;
+    final height = desktopTitleBarHeightOf(context);
+    final controls = !welcome && onSettingsBack == null;
+    final mac = Theme.of(context).platform == TargetPlatform.macOS;
+    return ArtworkTitleBarScope(
+      active: artwork,
+      sample: artworkSample,
+      regions: artworkRegions,
+      plainForeground: palette.t1,
+      height: height,
+      child: SizedBox(
+        height: height,
+        child: DecoratedBox(
+          key: const ValueKey('title-bar-background'),
+          decoration: BoxDecoration(
+            color: artwork
+                ? Colors.transparent
+                : classic
+                ? palette.panel
+                : palette.bg,
+            border: artwork
+                ? null
+                : Border(
+                    bottom: BorderSide(
+                      color: classic ? palette.divider : palette.line,
+                    ),
                   ),
-                ),
-              ),
-              Material(
-                type: MaterialType.transparency,
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    SizedBox(width: classic ? 14 : AppSpacing.lg),
-                    if (onSettingsBack != null) ...[
-                      _WindowButton(
-                        icon: mac
-                            ? Icons.chevron_left_rounded
-                            : Icons.arrow_back_rounded,
-                        tooltip: '返回',
-                        onPressed: onSettingsBack!,
-                      ),
-                      const SizedBox(width: AppSpacing.md),
-                      Text(
-                        '设置',
-                        style: Theme.of(context).textTheme.titleMedium,
-                      ),
-                    ] else ...[
-                      if (onDetailBack case final onBack?)
-                        _WindowButton(
-                          icon: mac
-                              ? Icons.chevron_left_rounded
-                              : Icons.arrow_back_rounded,
-                          tooltip: '返回',
-                          onPressed: onBack,
-                          action: true,
-                          onArtwork: artwork,
+          ),
+          child: Material(
+            type: MaterialType.transparency,
+            child: Row(
+              children: [
+                Expanded(
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final viewport = MediaQuery.sizeOf(context).width;
+                      final searchWidth =
+                          titleSearchCapsuleWidth(viewport) + kTitleSearchBackWidth;
+                      final sourceWidth = viewport < 1100
+                          ? 124.0
+                          : viewport < 1280
+                          ? 180.0
+                          : 200.0;
+                      final showSearch =
+                          constraints.maxWidth >= searchWidth + sourceWidth + 144;
+                      final roomy =
+                          viewport >= 1280 &&
+                          MediaQuery.textScalerOf(
+                                context,
+                              ).scale(AppType.body) <=
+                              AppType.body * 1.5;
+                      final drag = GestureDetector(
+                        key: ValueKey(
+                          onDetailBack == null
+                              ? 'title-drag-region'
+                              : 'detail-drag-region',
                         ),
-                      if (classic || !mac || welcome) ...[
-                        Image.asset(
-                          appIconAsset,
-                          width: classic ? 26 : 20,
-                          height: classic ? 26 : 20,
-                          filterQuality: classic
-                              ? FilterQuality.high
-                              : FilterQuality.medium,
-                          excludeFromSemantics: true,
-                        ),
-                        if (classic) const SizedBox(width: 10),
-                        if (!classic &&
-                            (welcome ||
-                                (width >= 900 &&
-                                    (width > 1040 ||
-                                        MediaQuery.textScalerOf(
-                                              context,
-                                            ).scale(AppType.title) <=
-                                            18)))) ...[
-                          const SizedBox(width: AppSpacing.sm),
-                          Text(
-                            '修狗TV',
-                            style: Theme.of(context).textTheme.titleMedium,
+                        behavior: HitTestBehavior.opaque,
+                        onDoubleTap: windowManager.toggleMaximize,
+                        onPanStart: (_) => windowManager.startDragging(),
+                        child: const SizedBox.expand(),
+                      );
+                      return Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          if (!mac) drag,
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Row(
+                                  children: [
+                                    SizedBox(
+                                      width: classic ? 12 : AppSpacing.lg,
+                                    ),
+                                    if (onSettingsBack != null ||
+                                        onDetailBack != null)
+                                      _WindowButton(
+                                        icon: mac
+                                            ? Icons.chevron_left_rounded
+                                            : Icons.arrow_back_rounded,
+                                        tooltip: '返回',
+                                        onPressed:
+                                            onSettingsBack ?? onDetailBack,
+                                        action: true,
+                                      ),
+                                    if (onSettingsBack != null)
+                                      Flexible(
+                                        child: ArtworkForeground(
+                                          builder: (context, ink) => Text(
+                                            '设置',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: Theme.of(context)
+                                                .textTheme
+                                                .titleMedium
+                                                ?.copyWith(
+                                                  color: ink?.foreground,
+                                                  shadows: ink?.shadows,
+                                                ),
+                                          ),
+                                        ),
+                                      )
+                                    else ...[
+                                      Image.asset(
+                                        appIconAsset,
+                                        width: classic ? 26 : 20,
+                                        height: classic ? 26 : 20,
+                                        filterQuality: classic
+                                            ? FilterQuality.high
+                                            : FilterQuality.medium,
+                                        excludeFromSemantics: true,
+                                      ),
+                                      if (welcome ||
+                                          (!classic &&
+                                              roomy &&
+                                              navigation == null)) ...[
+                                        const SizedBox(width: AppSpacing.sm),
+                                        Flexible(
+                                          child: ArtworkForeground(
+                                            builder: (context, ink) => Text(
+                                              '修狗TV',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: Theme.of(context)
+                                                  .textTheme
+                                                  .titleMedium
+                                                  ?.copyWith(
+                                                    color: ink?.foreground,
+                                                    shadows: ink?.shadows,
+                                                  ),
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                    if (controls &&
+                                        !classic &&
+                                        (onDetailBack == null || viewport >= 1100) &&
+                                        navigation != null) ...[
+                                      const SizedBox(width: AppSpacing.md),
+                                      Flexible(flex: 3, child: navigation!),
+                                    ],
+                                    if ((controls || classic && welcome) &&
+                                        onSidebarToggle != null)
+                                      SidebarTitleBarToggle(
+                                        collapsed: sidebarCollapsed,
+                                        onPressed: onSidebarToggle!,
+                                      ),
+                                    if (classic &&
+                                        viewport >= 1100 &&
+                                        (onDetailBack == null || viewport >= 1280) &&
+                                        controls &&
+                                        onClassicCatalog != null)
+                                      _WindowButton(
+                                        icon: Icons.video_library_outlined,
+                                        tooltip: '浏览片库',
+                                        action: true,
+                                        onPressed: onClassicCatalog,
+                                      ),
+                                    if (controls &&
+                                        viewport >= 1100 &&
+                                        (onDetailBack == null || viewport >= 1280) &&
+                                        onRefresh != null &&
+                                        (classic || configSourceMenu == null))
+                                      _TitleBarIconButton(
+                                        icon: Icons.refresh_rounded,
+                                        tooltip: '刷新站源内容',
+                                        busy: refreshBusy,
+                                        onPressed: onRefresh!,
+                                      ),
+                                    const SizedBox(width: 8),
+                                  ],
+                                ),
+                              ),
+                              if (showSearch) ...[
+                                SizedBox(
+                                  key: const ValueKey('title-search-slot'),
+                                  width: searchWidth,
+                                  height: 36,
+                                  child: Center(
+                                    child: TitleBarControlScope(
+                                      enabled: !welcome &&
+                                          TitleBarControlScope.enabledOf(context),
+                                      child: searchBar ?? const InactiveTitleSearch(),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: AppSpacing.sm),
+                              ],
+                              SizedBox(
+                                key: const ValueKey('title-source-slot'),
+                                width: sourceWidth,
+                                height: 32,
+                                child: TitleBarControlScope(
+                                  enabled: onSettingsBack == null,
+                                  child:
+                                      configSourceMenu ??
+                                      _SiteSourcePill(
+                                        siteName: activeSiteName ?? '选择站源',
+                                        iconUrl: activeSiteIcon,
+                                        headers: activeSiteHeaders,
+                                        maxNameWidth: sourceWidth - 56,
+                                        onTap: controls
+                                            ? onSiteSelectorPressed
+                                            : null,
+                                      ),
+                                ),
+                              ),
+                              SizedBox(
+                                key: const ValueKey('title-push-slot'),
+                                width: classic ? 44 : 36,
+                                child: _WindowButton(
+                                  icon: Icons.send_outlined,
+                                  tooltip: '直链推送',
+                                  action: true,
+                                  onPressed: controls ? onPush : null,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                            ],
                           ),
                         ],
-                      ],
-                    ],
-                    if (controls && !classic && navigation != null) ...[
-                      const SizedBox(width: AppSpacing.lg),
-                      navigation!,
-                    ],
-                    if ((controls || classic && welcome) &&
-                        onSidebarToggle != null) ...[
-                      SidebarTitleBarToggle(
-                        collapsed: sidebarCollapsed,
-                        onPressed: onSidebarToggle!,
-                      ),
-                      if (classic) const SizedBox(width: 4),
-                    ],
-                    if (classic && onSettingsBack == null) ...[
-                      if (onSiteSelectorPressed != null ||
-                          activeSiteName != null)
-                        _SiteSourcePill(
-                          siteName: activeSiteName ?? '选择站源',
-                          iconUrl: activeSiteIcon,
-                          headers: activeSiteHeaders,
-                          maxNameWidth: (width - 875).clamp(48.0, 160.0),
-                          onTap: onSiteSelectorPressed,
-                        ),
-                      if (configSourceMenu != null) ...[
-                        const SizedBox(width: 6),
-                        SizedBox(
-                          key: const ValueKey('title-source-slot'),
-                          width: 44,
-                          height: 32,
-                          child: configSourceMenu,
-                        ),
-                      ],
-                    ],
-                    if (classic && controls && onClassicCatalog != null)
+                      );
+                    },
+                  ),
+                ),
+                SizedBox(
+                  key: const ValueKey('title-window-actions'),
+                  width: mac ? (classic ? 132 : 118) : (classic ? 264 : 256),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
                       _WindowButton(
-                        icon: Icons.video_library_outlined,
-                        tooltip: '浏览片库',
+                        key: const ValueKey('title-theme-slot'),
+                        icon: _themeIcon(themeMode ?? AppThemeMode.system),
+                        tooltip: '调整主题',
                         action: true,
-                        onPressed: onClassicCatalog!,
+                        onPressed: themeMode == null || onThemeChanged == null
+                            ? null
+                            : () => onThemeChanged!(
+                                _oppositeTheme(context, themeMode!),
+                              ),
                       ),
-                    Expanded(child: mac ? const SizedBox.shrink() : drag),
-                    if (controls && searchBar != null) ...[
-                      searchBar!,
-                      if (classic) const SizedBox(width: 8),
-                    ],
-                    if (controls && !classic && configSourceMenu != null) ...[
-                      const SizedBox(width: AppSpacing.sm),
-                      SizedBox(
-                        key: const ValueKey('title-source-slot'),
-                        width: width <= 1040 ? 124 : 200,
-                        height: 32,
-                        child: configSourceMenu,
-                      ),
-                    ] else if (controls &&
-                        !classic &&
-                        (activeSiteName != null ||
-                            onSiteSelectorPressed != null))
-                      _SiteSourcePill(
-                        siteName: activeSiteName ?? '选择站源',
-                        iconUrl: activeSiteIcon,
-                        headers: activeSiteHeaders,
-                        maxNameWidth: 160,
-                        onTap: onSiteSelectorPressed,
-                      ),
-                    if (controls && onPush != null)
                       _WindowButton(
-                        icon: Icons.send_outlined,
-                        tooltip: '直链推送',
-                        action: true,
-                        onArtwork: artwork,
-                        onPressed: onPush!,
-                      ),
-                    if (controls &&
-                        onRefresh != null &&
-                        (classic || configSourceMenu == null)) ...[
-                      _TitleBarIconButton(
-                        icon: Icons.refresh_rounded,
-                        tooltip: '刷新站源内容',
-                        busy: refreshBusy,
-                        onPressed: onRefresh!,
-                      ),
-                      if (classic) const SizedBox(width: 6),
-                    ],
-                    if (controls && themeMode != null && onThemeChanged != null)
-                      Builder(
-                        builder: (buttonContext) => _WindowButton(
-                          icon: _themeIcon(themeMode!),
-                          tooltip: '调整主题',
-                          action: true,
-                          onArtwork: artwork,
-                          onPressed: () => onThemeChanged!(
-                            _oppositeTheme(buttonContext, themeMode!),
-                          ),
-                        ),
-                      ),
-                    if ((controls || classic && welcome) &&
-                        onSettingsPressed != null)
-                      _WindowButton(
+                        key: const ValueKey('title-settings-slot'),
                         icon: classic
                             ? Icons.settings_suggest_rounded
                             : Icons.settings_outlined,
                         tooltip: '配置与设置',
                         action: true,
-                        onArtwork: artwork,
-                        onPressed: onSettingsPressed!,
+                        onPressed: onSettingsPressed,
                       ),
-                    ValueListenableBuilder<bool>(
-                      valueListenable: windowManager.isAlwaysOnTopNotifier,
-                      builder: (context, isPinned, _) {
-                        return _WindowButton(
-                          icon: isPinned
+                      ValueListenableBuilder<bool>(
+                        valueListenable: windowManager.isAlwaysOnTopNotifier,
+                        builder: (context, pinned, _) => _WindowButton(
+                          key: const ValueKey('title-pin-slot'),
+                          icon: pinned
                               ? Icons.push_pin_rounded
                               : Icons.push_pin_outlined,
-                          iconColor: isPinned ? palette.accentInk : null,
-                          onArtwork: artwork,
-                          tooltip: isPinned ? '取消置顶' : '窗口置顶',
-                          onPressed: () => windowManager.toggleAlwaysOnTop(),
-                        );
-                      },
-                    ),
-
-                    if (!mac) ...[
-                      _WindowButton(
-                        icon: Icons.minimize_rounded,
-                        tooltip: '最小化',
-                        onArtwork: artwork,
-                        onPressed: () => windowManager.minimize(),
+                          selected: pinned,
+                          iconColor: pinned ? palette.accentInk : null,
+                          tooltip: pinned ? '取消置顶' : '窗口置顶',
+                          onPressed: windowManager.toggleAlwaysOnTop,
+                        ),
                       ),
-
-                      ValueListenableBuilder<bool>(
-                        valueListenable: windowManager.isMaximizedNotifier,
-                        builder: (context, isMax, _) {
-                          return _WindowButton(
-                            icon: isMax
+                      if (!mac) ...[
+                        _WindowButton(
+                          key: const ValueKey('title-minimize-slot'),
+                          icon: Icons.minimize_rounded,
+                          tooltip: '最小化',
+                          onPressed: windowManager.minimize,
+                        ),
+                        ValueListenableBuilder<bool>(
+                          valueListenable: windowManager.isMaximizedNotifier,
+                          builder: (context, maximized, _) => _WindowButton(
+                            key: const ValueKey('title-maximize-slot'),
+                            icon: maximized
                                 ? Icons.filter_none_rounded
                                 : Icons.crop_square_rounded,
-                            tooltip: isMax ? '向下还原' : '最大化',
-                            onArtwork: artwork,
-                            onPressed: () => windowManager.toggleMaximize(),
-                          );
-                        },
-                      ),
-
-                      _WindowButton(
-                        icon: Icons.close_rounded,
-                        tooltip: '关闭',
-                        isCloseButton: true,
-                        onArtwork: artwork,
-                        onPressed: windowManager.onWindowClose,
-                      ),
-                    ] else
-                      const SizedBox(width: AppSpacing.sm),
-                  ],
+                            tooltip: maximized ? '向下还原' : '最大化',
+                            onPressed: windowManager.toggleMaximize,
+                          ),
+                        ),
+                        _WindowButton(
+                          key: const ValueKey('title-close-slot'),
+                          icon: Icons.close_rounded,
+                          tooltip: '关闭',
+                          isCloseButton: true,
+                          onPressed: windowManager.onWindowClose,
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-        );
-      },
-    ),
-  );
+        ),
+      ),
+    );
+  }
 }
 
 /// 标题栏内的侧栏开关：收起时提供展开入口，展开时可收起。
@@ -395,10 +432,8 @@ class _SidebarTitleBarToggleState extends State<SidebarTitleBarToggle> {
 /// 顶栏微透图标按钮（用于刷新等轻量操作）
 class _TitleBarIconButton extends StatefulWidget {
   final IconData icon;
-  final String? semanticLabel;
-  final double iconSize, spinnerSize;
   final String tooltip;
-  final VoidCallback onPressed;
+  final VoidCallback? onPressed;
   final bool busy;
 
   const _TitleBarIconButton({
@@ -406,9 +441,6 @@ class _TitleBarIconButton extends StatefulWidget {
     required this.tooltip,
     required this.onPressed,
     this.busy = false,
-    this.semanticLabel,
-    this.iconSize = 16,
-    this.spinnerSize = 14,
   });
 
   @override
@@ -419,21 +451,26 @@ class _TitleBarIconButtonState extends State<_TitleBarIconButton> {
   bool _isHovered = false;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ArtworkForeground(builder: _button);
+
+  Widget _button(BuildContext context, ArtworkTitleBarStyle? ink) {
     final palette = AppPalette.of(context);
+    final available = widget.onPressed != null && !widget.busy;
+    final foreground = ink?.foreground ?? palette.t1;
     return Tooltip(
       message: widget.tooltip,
       excludeFromSemantics: true,
       child: FocusRing(
+        color: ink?.foreground,
         onTap: widget.busy ? null : widget.onPressed,
-        semanticLabel: widget.semanticLabel ?? widget.tooltip,
+        semanticLabel: widget.tooltip,
         borderRadius: BorderRadius.circular(AppRadii.pill),
         child: MouseRegion(
           onEnter: (_) => setState(() => _isHovered = true),
           onExit: (_) => setState(() => _isHovered = false),
-          cursor: widget.busy
-              ? SystemMouseCursors.basic
-              : SystemMouseCursors.click,
+          cursor: available
+              ? SystemMouseCursors.click
+              : SystemMouseCursors.basic,
           child: GestureDetector(
             onTap: widget.busy ? null : widget.onPressed,
             child: AnimatedContainer(
@@ -456,20 +493,21 @@ class _TitleBarIconButtonState extends State<_TitleBarIconButton> {
               child: Center(
                 child: widget.busy
                     ? SizedBox.square(
-                        dimension: widget.spinnerSize,
+                        dimension: 14,
                         child: CircularProgressIndicator(
                           strokeWidth: 1.8,
                           valueColor: AlwaysStoppedAnimation<Color>(
-                            palette.accentInk,
+                            ink?.foreground ?? palette.accentInk,
                           ),
                         ),
                       )
                     : Icon(
                         widget.icon,
-                        size: widget.iconSize,
-                        color: widget.semanticLabel != null || _isHovered
-                            ? palette.accentInk
-                            : palette.textSub,
+                        size: 16,
+                        color: available
+                            ? foreground
+                            : foreground.withValues(alpha: .38),
+                        shadows: ink?.shadows,
                       ),
               ),
             ),
@@ -504,87 +542,106 @@ class _SiteSourcePillState extends State<_SiteSourcePill> {
   bool _isHovered = false;
 
   @override
-  Widget build(BuildContext context) {
-    final palette = AppPalette.of(context);
-    final classic = AppAppearance.of(context).isClassic;
-    final pill = MouseRegion(
-      onEnter: (_) => setState(() => _isHovered = true),
-      onExit: (_) => setState(() => _isHovered = false),
-      cursor: widget.onTap != null
-          ? SystemMouseCursors.click
-          : SystemMouseCursors.basic,
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: Duration.zero,
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
-          decoration: BoxDecoration(
-            color: _isHovered ? palette.hover : palette.raised,
-            borderRadius: BorderRadius.circular(
-              classic ? ClassicTokens.smallRadius : AppRadii.sm,
+  Widget build(BuildContext context) => ArtworkForeground(
+    builder: (context, ink) {
+      final palette = AppPalette.of(context);
+      final classic = AppAppearance.of(context).isClassic;
+      final pill = MouseRegion(
+        onEnter: (_) => setState(() => _isHovered = true),
+        onExit: (_) => setState(() => _isHovered = false),
+        cursor: widget.onTap != null
+            ? SystemMouseCursors.click
+            : SystemMouseCursors.basic,
+        child: GestureDetector(
+          onTap: widget.onTap,
+          child: AnimatedContainer(
+            duration: Duration.zero,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
+            decoration: BoxDecoration(
+              color: _isHovered ? palette.hover : palette.raised,
+              borderRadius: BorderRadius.circular(
+                classic ? ClassicTokens.smallRadius : AppRadii.sm,
+              ),
+              border: Border.all(
+                color: _isHovered ? palette.accentInk : palette.borderStrong,
+                width: 1,
+              ),
             ),
-            border: Border.all(
-              color: _isHovered ? palette.accentInk : palette.borderStrong,
-              width: 1,
-            ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              SiteSourceIcon(iconUrl: widget.iconUrl, headers: widget.headers),
-              const SizedBox(width: 6),
-              ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: widget.maxNameWidth),
-                child: Text(
-                  widget.siteName,
-                  style: TextStyle(
-                    fontSize: AppType.caption,
-                    fontWeight: FontWeight.w600,
-                    color: _isHovered ? palette.textTitle : palette.textBody,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TitleBarSourceIcon(
+                  iconUrl: widget.iconUrl,
+                  headers: widget.headers,
+                  color: widget.onTap == null
+                      ? (ink?.foreground ?? palette.t1).withValues(alpha: .38)
+                      : ink?.foreground ?? palette.t1,
+                  shadows: ink?.shadows,
                 ),
-              ),
-              const SizedBox(width: 4),
-              Icon(
-                Icons.arrow_drop_down_rounded,
-                size: 16,
-                color: _isHovered ? palette.accentInk : palette.textSub,
-              ),
-            ],
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    widget.siteName,
+                    style: TextStyle(
+                      fontSize: AppType.caption,
+                      fontWeight: FontWeight.w600,
+                      color: widget.onTap == null
+                          ? (ink?.foreground ?? palette.t1).withValues(
+                              alpha: .38,
+                            )
+                          : ink?.foreground ?? palette.t1,
+                      shadows: ink?.shadows,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Icon(
+                  Icons.arrow_drop_down_rounded,
+                  size: 16,
+                  color: widget.onTap == null
+                      ? (ink?.foreground ?? palette.t1).withValues(alpha: .38)
+                      : ink?.foreground ?? palette.t1,
+                  shadows: ink?.shadows,
+                ),
+              ],
+            ),
           ),
         ),
-      ),
-    );
-    return classic && widget.onTap != null
-        ? FocusRing(
-            onTap: widget.onTap,
-            semanticLabel: '选择站源：${widget.siteName}',
-            borderRadius: BorderRadius.circular(ClassicTokens.smallRadius),
-            child: pill,
-          )
-        : pill;
-  }
+      );
+      return Semantics(
+        enabled: widget.onTap != null,
+        child: FocusRing(
+          onTap: widget.onTap,
+          color: ink?.foreground,
+          semanticLabel: '选择站源：${widget.siteName}',
+          borderRadius: BorderRadius.circular(ClassicTokens.smallRadius),
+          child: pill,
+        ),
+      );
+    },
+  );
 }
 
 /// 统一 Windows 按钮悬浮样式组件
 class _WindowButton extends StatefulWidget {
   final IconData icon;
   final String tooltip;
-  final VoidCallback onPressed;
+  final VoidCallback? onPressed;
   final bool isCloseButton;
-  final bool action, onArtwork;
+  final bool action, selected;
   final Color? iconColor;
   final FocusNode? focusNode;
 
   const _WindowButton({
+    super.key,
     required this.icon,
     required this.tooltip,
     required this.onPressed,
     this.isCloseButton = false,
     this.action = false,
-    this.onArtwork = false,
+    this.selected = false,
     this.iconColor,
     this.focusNode,
   });
@@ -597,64 +654,82 @@ class _WindowButtonState extends State<_WindowButton> {
   bool _isHovered = false;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      ArtworkForeground(builder: (context, ink) => _button(context, ink));
+
+  Widget _button(BuildContext context, ArtworkTitleBarStyle? ink) {
     final palette = AppPalette.of(context);
     final classic = AppAppearance.of(context).isClassic;
     final action = widget.action && !classic;
+    final enabled = widget.onPressed != null;
+    final artwork = ink?.isArtwork == true;
+    final semanticInk = widget.iconColor == null || !artwork
+        ? widget.iconColor
+        : MediaQuery.highContrastOf(context)
+        ? ink!.foreground
+        : Color.lerp(ink!.foreground, widget.iconColor, .2);
     Color backgroundColor = Colors.transparent;
-    Color iconColor =
-        widget.iconColor ??
-        (widget.onArtwork ? AppOverlay.foreground : palette.t2);
-
-    if (_isHovered) {
+    Color iconColor = semanticInk ?? ink?.foreground ?? palette.t2;
+    if (_isHovered && enabled) {
       if (widget.isCloseButton) {
-        backgroundColor = widget.onArtwork
-            ? palette.live
-            : AppPalette.windowCloseHover;
-        iconColor = palette.onDanger;
+        backgroundColor = AppPalette.windowCloseHover;
+        iconColor = Colors.white;
       } else {
-        backgroundColor = widget.onArtwork ? AppOverlay.fill : palette.hover;
-        iconColor = classic
-            ? palette.textTitle
-            : widget.iconColor ?? palette.t1;
+        backgroundColor = artwork
+            ? ink!.foreground.withValues(alpha: .10)
+            : palette.hover;
+        iconColor = semanticInk ?? ink?.foreground ?? palette.t1;
       }
     }
+    if (!enabled) iconColor = iconColor.withValues(alpha: .38);
 
-    return FocusRing(
-      onTap: widget.onPressed,
-      focusNode: widget.focusNode,
-      semanticLabel: widget.tooltip,
-      borderRadius: BorderRadius.circular(
-        action
-            ? AppRadii.pill
-            : classic
-            ? ClassicTokens.xsRadius
-            : AppRadii.xs,
-      ),
-      child: Tooltip(
-        message: widget.tooltip,
-        excludeFromSemantics: true,
-        waitDuration: const Duration(milliseconds: 600),
-        child: MouseRegion(
-          onEnter: (_) => setState(() => _isHovered = true),
-          onExit: (_) => setState(() => _isHovered = false),
-          child: GestureDetector(
-            onTap: widget.onPressed,
-            behavior: HitTestBehavior.opaque,
-            child: AnimatedContainer(
-              duration: Duration.zero,
-              width: action
-                  ? 36
-                  : classic
-                  ? 44
-                  : 46,
-              height: action ? 36 : desktopTitleBarHeightOf(context),
-              decoration: BoxDecoration(
-                color: backgroundColor,
-                shape: action ? BoxShape.circle : BoxShape.rectangle,
+    return Semantics(
+      enabled: enabled,
+      selected: widget.selected,
+      child: FocusRing(
+        color: ink?.foreground,
+        onTap: widget.onPressed,
+        focusNode: widget.focusNode,
+        semanticLabel: widget.tooltip,
+        borderRadius: BorderRadius.circular(
+          action
+              ? AppRadii.pill
+              : classic
+              ? ClassicTokens.xsRadius
+              : AppRadii.xs,
+        ),
+        child: Tooltip(
+          message: widget.tooltip,
+          excludeFromSemantics: true,
+          waitDuration: const Duration(milliseconds: 600),
+          child: MouseRegion(
+            onEnter: (_) => setState(() => _isHovered = true),
+            onExit: (_) => setState(() => _isHovered = false),
+            child: GestureDetector(
+              onTap: widget.onPressed,
+              behavior: HitTestBehavior.opaque,
+              child: AnimatedContainer(
+                duration: Duration.zero,
+                width: action
+                    ? 36
+                    : classic
+                    ? 44
+                    : 46,
+                height: action ? 36 : desktopTitleBarHeightOf(context),
+                decoration: BoxDecoration(
+                  color: backgroundColor,
+                  shape: action ? BoxShape.circle : BoxShape.rectangle,
+                ),
+                alignment: Alignment.center,
+                child: Icon(
+                  widget.icon,
+                  size: 16,
+                  color: iconColor,
+                  shadows: _isHovered && widget.isCloseButton
+                      ? null
+                      : ink?.shadows,
+                ),
               ),
-              alignment: Alignment.center,
-              child: Icon(widget.icon, size: 16, color: iconColor),
             ),
           ),
         ),
@@ -663,213 +738,23 @@ class _WindowButtonState extends State<_WindowButton> {
   }
 }
 
-/// v1.2.0 的独立搜索键与紧凑输入框，仍使用当前主视图的搜索与热门片名。
-class ClassicHomeSearchBarHost extends ConsumerWidget {
-  const ClassicHomeSearchBarHost({super.key, this.loadHotTitles});
+/// Compatibility entry point; both appearances share one input and popup.
+class ClassicHomeSearchBarHost extends StatelessWidget {
+  const ClassicHomeSearchBarHost({
+    super.key,
+    this.loadHotTitles,
+    this.loadHotTitlePage,
+    this.enabled = true,
+  });
 
+  final bool enabled;
   final Future<List<String>> Function()? loadHotTitles;
+  final HotTitlePageLoader? loadHotTitlePage;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final bridge = ref.watch(homeSearchBridgeProvider);
-    final controller = bridge.searchController;
-    final focus = bridge.searchFocusNode;
-    if (!bridge.visible || controller == null || focus == null) {
-      return const SizedBox.shrink();
-    }
-    final submit = bridge.onSearch ?? (_) {};
-    Widget field(
-      ValueChanged<String> search,
-      Map<ShortcutActivator, VoidCallback> shortcuts,
-    ) => _ClassicSearchInput(bridge, controller, focus, search, shortcuts);
-    final load = loadHotTitles;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (bridge.onSearchBack case final back?)
-          FocusOutline(
-            child: IconButton(
-              key: const ValueKey('search-back-to-catalog'),
-              tooltip: '停止搜索并返回片库',
-              onPressed: back,
-              icon: const Icon(Icons.arrow_back_rounded, size: 16),
-              style: IconButton.styleFrom(
-                minimumSize: Size.zero,
-                fixedSize: const Size(28, 30),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                visualDensity: VisualDensity.standard,
-                padding: EdgeInsets.zero,
-              ),
-            ),
-          ),
-        if (load != null &&
-            bridge.destination == CurtainDestination.home &&
-            !bridge.isSearching &&
-            bridge.onDetailBack == null)
-          HomeTitleSuggestions(
-            controller: controller,
-            focusNode: focus,
-            load: load,
-            submit: submit,
-            field: field,
-          )
-        else
-          field(submit, const {}),
-      ],
-    );
-  }
-}
-
-class _ClassicSearchInput extends StatefulWidget {
-  const _ClassicSearchInput(
-    this.bridge,
-    this.controller,
-    this.focus,
-    this.submit,
-    this.shortcuts,
-  );
-
-  final HomeSearchBridge bridge;
-  final TextEditingController controller;
-  final FocusNode focus;
-  final ValueChanged<String> submit;
-  final Map<ShortcutActivator, VoidCallback> shortcuts;
-
-  @override
-  State<_ClassicSearchInput> createState() => _ClassicSearchInputState();
-}
-
-class _ClassicSearchInputState extends State<_ClassicSearchInput> {
-  bool _hovered = false;
-
-  @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([widget.controller, widget.focus]),
-    builder: (context, _) {
-      final focused = widget.focus.hasFocus;
-      final p = context.palette;
-      final dark = Theme.of(context).brightness == Brightness.dark;
-      final width = MediaQuery.sizeOf(context).width;
-      final clear = widget.bridge.onClear;
-      final style = TextStyle(
-        fontSize: ClassicTokens.body,
-        color: p.textMain,
-        height: 1.2,
-        leadingDistribution: TextLeadingDistribution.even,
-      );
-      return Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          MouseRegion(
-            onEnter: (_) => setState(() => _hovered = true),
-            onExit: (_) => setState(() => _hovered = false),
-            child: AnimatedContainer(
-              key: const ValueKey('classic-title-search-field'),
-              duration: AppMotion.durationOf(
-                context,
-                focused ? AppMotion.enter : ClassicTokens.motionExit,
-              ),
-              curve: ClassicTokens.ease,
-              width: (width - 720).clamp(96.0, 240.0),
-              height: 30,
-              decoration: BoxDecoration(
-                color: focused || !dark ? p.raised : const Color(0x14FFFFFF),
-                borderRadius: BorderRadius.circular(AppRadii.pill),
-                border: Border.all(
-                  color: focused
-                      ? p.accentInk
-                      : _hovered
-                      ? p.borderStrong
-                      : context.glassBorder,
-                  width: focused ? 1.4 : .8,
-                ),
-                boxShadow: focused
-                    ? [
-                        BoxShadow(
-                          color: p.accentInk.withValues(alpha: .22),
-                          blurRadius: 8,
-                          offset: const Offset(0, 1),
-                        ),
-                      ]
-                    : null,
-              ),
-              child: Row(
-                children: [
-                  const SizedBox(width: 8),
-                  Icon(
-                    Icons.search_rounded,
-                    size: 15,
-                    color: focused ? p.accentInk : p.textDim,
-                  ),
-                  const SizedBox(width: 4),
-                  Expanded(
-                    child: CallbackShortcuts(
-                      bindings: {
-                        const SingleActivator(LogicalKeyboardKey.escape):
-                            widget.focus.unfocus,
-                        ...widget.shortcuts,
-                      },
-                      child: AppInputDensity(
-                        child: TextField(
-                          controller: widget.controller,
-                          focusNode: widget.focus,
-                          style: style,
-                          strutStyle: const StrutStyle(
-                            fontSize: ClassicTokens.body,
-                            height: 1.2,
-                            forceStrutHeight: true,
-                            leadingDistribution: TextLeadingDistribution.even,
-                          ),
-                          textAlignVertical: TextAlignVertical.center,
-                          decoration: InputDecoration(
-                            isDense: true,
-                            hintText: widget.bridge.isAggregate
-                                ? '搜索全网影片…'
-                                : '搜索当前站源…',
-                            hintStyle: style.copyWith(color: p.textDim),
-                            border: InputBorder.none,
-                            contentPadding: EdgeInsets.zero,
-                          ),
-                          onSubmitted: widget.submit,
-                        ),
-                      ),
-                    ),
-                  ),
-                  if (widget.controller.text.isNotEmpty && clear != null)
-                    FocusRing(
-                      onTap: clear,
-                      semanticLabel: '清空搜索',
-                      borderRadius: BorderRadius.circular(AppRadii.pill),
-                      child: GestureDetector(
-                        onTap: clear,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 6),
-                          child: Icon(
-                            Icons.close_rounded,
-                            size: 14,
-                            color: p.textSub,
-                          ),
-                        ),
-                      ),
-                    )
-                  else
-                    const SizedBox(width: 6),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(width: 6),
-          _TitleBarIconButton(
-            icon: Icons.arrow_forward_rounded,
-            tooltip: widget.bridge.isAggregate ? '全网聚合搜索' : '搜索当前站源',
-            semanticLabel: '执行搜索',
-            busy: widget.bridge.searchBusy,
-            iconSize: 15,
-            spinnerSize: 13,
-            onPressed: () => widget.submit(widget.controller.text),
-          ),
-        ],
-      );
-    },
+  Widget build(BuildContext context) => HomeSearchBarHost(
+    loadHotTitles: loadHotTitles,
+    loadHotTitlePage: loadHotTitlePage,
+    enabled: enabled,
   );
 }

@@ -41,6 +41,12 @@ Future<void> _handleDesktopPlaybackAction(
   WidgetRef ref,
   DesktopControlAction action,
 ) async {
+  if (ref.context.mounted && action != DesktopControlAction.toggleWindow &&
+      ref.read(detachedPlaybackClientProvider) == null &&
+      ref.read(detachedPlaybackCoordinatorProvider).active) {
+    await ref.read(detachedPlaybackCoordinatorProvider).control(action);
+    return;
+  }
   if (!ref.context.mounted ||
       action == DesktopControlAction.toggleWindow ||
       _desktopPlaybackBusy(ref)) {

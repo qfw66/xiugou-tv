@@ -1,13 +1,9 @@
+import 'dart:convert';
+
 import '../api/models/vod_models.dart';
 
-/// 候选与当前集的匹配依据（用于提示与自检日志，让「是不是猜的」可追溯）。
-enum LineMatchKind {
-  /// 集名 trim 后完全相等。
-  sameName,
-
-  /// 归一化后相等（全角/空白、「第」前缀、「集/话/期/回」后缀、数字前导 0 差异）。
-  normalizedName,
-}
+/// 同站线路按详情页原始选集顺序定位。
+enum LineMatchKind { sameIndex }
 
 /// 单条备用线路候选。
 class LineCandidate {
@@ -25,7 +21,7 @@ class LineCandidate {
     required this.episode,
     required this.sourceIndex,
     required this.episodeIndex,
-    this.matchedBy = LineMatchKind.sameName,
+    this.matchedBy = LineMatchKind.sameIndex,
   });
 }
 
@@ -61,7 +57,7 @@ String normalizeEpisodeName(String value) {
   return text;
 }
 
-/// 某条线路上与目标集名的匹配结果。
+/// 某条线路上与目标选集下标的匹配结果。
 class LineEpisodeMatch {
   final int episodeIndex;
   final LineMatchKind matchedBy;
@@ -69,66 +65,63 @@ class LineEpisodeMatch {
   const LineEpisodeMatch(this.episodeIndex, this.matchedBy);
 }
 
-/// 在**单条**线路上查找目标集：同名唯一 → 归一化唯一 → 否则 null（不猜）。
-///
-/// 手动换线与自动换线共用同一规则，避免两条入口给出不同结果。
-LineEpisodeMatch? matchEpisodeOnLine(PlayFrom source, String episodeName) {
-  final targetName = episodeName.trim();
-  final targetNormalized = normalizeEpisodeName(episodeName);
-  final exact = <int>[];
-  final normalized = <int>[];
-  for (var episodeIndex = 0;
-      episodeIndex < source.episodes.length;
-      episodeIndex++) {
-    final name = source.episodes[episodeIndex].name.trim();
-    if (name == targetName) {
-      exact.add(episodeIndex);
-    } else if (targetNormalized.isNotEmpty &&
-        normalizeEpisodeName(name) == targetNormalized) {
-      normalized.add(episodeIndex);
-    }
-  }
-  if (exact.length == 1) {
-    return LineEpisodeMatch(exact.single, LineMatchKind.sameName);
-  }
-  // 只有「归一化后唯一」才接受：多条一律视为歧义，跳过不猜。
-  if (exact.isEmpty && normalized.length == 1) {
-    return LineEpisodeMatch(normalized.single, LineMatchKind.normalizedName);
-  }
-  return null;
+/// 手动和自动换线共用原始选集下标，缺集时不回退到其他选集。
+LineEpisodeMatch? matchEpisodeOnLine(PlayFrom source, int episodeIndex) {
+  if (episodeIndex < 0 || episodeIndex >= source.episodes.length) return null;
+  return LineEpisodeMatch(episodeIndex, LineMatchKind.sameIndex);
 }
 
-/// 规划同站同片同集的备用线路（SET-12）。
-///
-/// 匹配分级（都要求「该线路内唯一」，绝不按索引猜）：
-/// 1. 集名 `trim()` 后完全相等；
-/// 2. 归一化后相等（见 [normalizeEpisodeName]）。
-///
+/// 规划同站同片相同选集下标的备用线路。
 /// 其余规则：
 /// - 排除当前线路与 `tried` 中已尝试的线路；
 /// - 跳过与当前集 URL 相同的候选（换了也没用）；
 /// - 按详情页顺序最多返回 [maxCandidates] 条。
+/// 缓冲救援可按不同 flag 解析相同的 Spider 选集句柄。实际地址仍须不同。
 List<LineCandidate> planLineCandidates({
   required List<PlayFrom> sources,
   required int currentSourceIndex,
-  required String episodeName,
+  required int episodeIndex,
   required String currentEpisodeUrl,
   required Set<String> tried,
   int maxCandidates = 2,
+  bool forBuffering = false,
 }) {
+  if (episodeIndex < 0 || maxCandidates <= 0 ||
+      currentSourceIndex < 0 || currentSourceIndex >= sources.length ||
+      episodeIndex >= sources[currentSourceIndex].episodes.length) {
+    return const [];
+  }
   final targetUrl = currentEpisodeUrl.trim();
   final candidates = <LineCandidate>[];
+  final attempted = <(String, String)>{};
+  if (forBuffering) {
+    for (var i = 0; i < sources.length; i++) {
+      final source = sources[i];
+      if (i != currentSourceIndex && !tried.contains(lineSwitchKey(i, source.name))) continue;
+      final match = matchEpisodeOnLine(source, episodeIndex);
+      if (match != null) {
+        attempted.add((source.name.trim(), source.episodes[match.episodeIndex].url.trim()));
+      }
+    }
+  }
 
   for (var sourceIndex = 0; sourceIndex < sources.length; sourceIndex++) {
     if (sourceIndex == currentSourceIndex) continue;
     final source = sources[sourceIndex];
     if (tried.contains(lineSwitchKey(sourceIndex, source.name))) continue;
 
-    final match = matchEpisodeOnLine(source, episodeName);
+    final match = matchEpisodeOnLine(source, episodeIndex);
     if (match == null) continue;
 
     final episode = source.episodes[match.episodeIndex];
-    if (episode.url.trim() == targetUrl) continue;
+    final url = episode.url.trim();
+    if (url == targetUrl && !(forBuffering &&
+        currentSourceIndex >= 0 && currentSourceIndex < sources.length &&
+        source.name.trim() != sources[currentSourceIndex].name.trim() &&
+        _isOpaqueEpisodeId(url))) {
+      continue;
+    }
+    if (forBuffering && (url.isEmpty || !attempted.add((source.name.trim(), url)))) continue;
 
     candidates.add(LineCandidate(
       source: source,
@@ -141,3 +134,19 @@ List<LineCandidate> planLineCandidates({
   }
   return candidates;
 }
+
+// JSON resolver parameters may themselves contain filenames, slashes or URLs.
+// For unstructured IDs, conservatively exclude schemes and local paths.
+bool _isOpaqueEpisodeId(String value) {
+  if (value.startsWith('{')) {
+    try {
+      return jsonDecode(value) is Map;
+    } on FormatException {
+      return false;
+    }
+  }
+  return value.isNotEmpty && !_mediaAddress.hasMatch(value);
+}
+
+final _mediaAddress = RegExp(
+    r'^[a-zA-Z][a-zA-Z0-9+.-]*:|[/\\]|^\.|\.[a-zA-Z0-9]{1,6}(?:[?#].*)?$');

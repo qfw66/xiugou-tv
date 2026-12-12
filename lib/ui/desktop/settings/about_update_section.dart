@@ -286,6 +286,7 @@ class AboutLine extends StatelessWidget {
     this.description,
     this.trailing,
     this.onTap,
+    this.onSecondaryTap,
     this.onLongPress,
     this.tooltip,
     this.searchLabels = const [],
@@ -298,6 +299,7 @@ class AboutLine extends StatelessWidget {
   final String? description;
   final Widget? trailing;
   final VoidCallback? onTap;
+  final VoidCallback? onSecondaryTap;
   final VoidCallback? onLongPress;
   final String? tooltip;
   final List<String> searchLabels;
@@ -309,7 +311,8 @@ class AboutLine extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
-    final clickable = onTap != null || onLongPress != null;
+    final clickable =
+        onTap != null || onSecondaryTap != null || onLongPress != null;
     Widget row = SettingsRow(
       title: label,
       titleColor: danger ? palette.danger : null,
@@ -340,6 +343,7 @@ class AboutLine extends StatelessWidget {
         child: InkWell(
           borderRadius: BorderRadius.circular(AppRadii.sm),
           onTap: onTap,
+          onSecondaryTap: onSecondaryTap,
           onLongPress: onLongPress,
           child: row,
         ),

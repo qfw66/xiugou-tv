@@ -88,9 +88,20 @@ install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}
 install(FILES "${FLUTTER_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
   COMPONENT Runtime)
 
-# Optional developer runtime from companion/build.ps1 -StagingDirectory.
-# Keep it outside Flutter's build tree so a clean Debug build can restore it.
+# A normal flutter run must use a Companion built from the current Java sources.
+# Old ignored JARs in the Windows output tree may not implement the app's RPC contract.
 set(DEBUG_COMPANION_DIST "${CMAKE_CURRENT_SOURCE_DIR}/../.build/windows-debug-companion/dist")
+find_program(XIUGOU_DEBUG_POWERSHELL NAMES powershell.exe pwsh.exe)
+if(NOT XIUGOU_DEBUG_POWERSHELL)
+  message(FATAL_ERROR "Windows Debug Companion requires PowerShell.")
+endif()
+configure_file(
+  "${CMAKE_CURRENT_SOURCE_DIR}/cmake/prepare_debug_companion_install.cmake.in"
+  "${CMAKE_CURRENT_BINARY_DIR}/prepare_debug_companion_install.cmake"
+  @ONLY
+)
+install(SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/prepare_debug_companion_install.cmake"
+  COMPONENT Runtime)
 install(DIRECTORY "${DEBUG_COMPANION_DIST}/"
   DESTINATION "${CMAKE_INSTALL_PREFIX}/companion/dist"
   CONFIGURATIONS Debug COMPONENT Runtime OPTIONAL)

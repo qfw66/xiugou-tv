@@ -126,10 +126,18 @@ class _DanmakuLayerState extends State<DanmakuLayer> with SingleTickerProviderSt
     });
   }
 
-  /// 「合并重复弹幕」打开时排布的是合并后的轨道：每条轨道只算一次（载入 / 首次打开时），不逐帧算
-  DanmakuTrack? _merged;
-  DanmakuTrack get _track =>
-      widget.settings.mergeDuplicates ? (_merged ??= mergeDuplicateDanmaku(widget.track)) : widget.track;
+  DanmakuTrack? _filtered;
+  DanmakuTrack get _track => _filtered ??= _displayTrack();
+
+  DanmakuTrack _displayTrack() {
+    var track = widget.track;
+    final rules = widget.settings.blocklist;
+    if (rules.words.isNotEmpty) {
+      final visible = track.items.where((item) => !rules.blocks(item.text)).toList();
+      if (visible.length != track.length) track = DanmakuTrack(visible);
+    }
+    return widget.settings.mergeDuplicates ? mergeDuplicateDanmaku(track) : track;
+  }
 
   double get _fontSize => widget.fontSize ?? widget.settings.fontSize;
   double get _area => widget.area ?? widget.settings.area;
@@ -167,10 +175,13 @@ class _DanmakuLayerState extends State<DanmakuLayer> with SingleTickerProviderSt
         old.settings.opacity != widget.settings.opacity ||
         (old.fontSize ?? old.settings.fontSize) != _fontSize;
     final layoutChanged = styleChanged ||
-        old.settings != widget.settings ||
+        old.settings.copyWith(blocklist: widget.settings.blocklist) != widget.settings ||
         (old.area ?? old.settings.area) != _area ||
         old.maxPerSecond != widget.maxPerSecond;
-    if (old.track != widget.track) _merged = null;
+    final rulesChanged = old.settings.blocklist != widget.settings.blocklist;
+    if (rulesChanged || old.track != widget.track || old.settings.mergeDuplicates != widget.settings.mergeDuplicates) {
+      _filtered = null;
+    }
     // 换轨道或切换合并：排布器换一条轨道重建（重建时按当前时间 seek，拖动 / 重看结果不变）
     if (old.track != widget.track || old.settings.mergeDuplicates != widget.settings.mergeDuplicates) {
       _disposePainters();
@@ -178,6 +189,9 @@ class _DanmakuLayerState extends State<DanmakuLayer> with SingleTickerProviderSt
     } else if (layoutChanged) {
       if (styleChanged) _disposePainters();
       _layout?.reset(_config(_size), _time.value);
+      if (rulesChanged) _layout?.replaceFilteredTrack(_track);
+    } else if (rulesChanged) {
+      _layout?.replaceFilteredTrack(_track);
     }
     if (old.playing != widget.playing) {
       // 暂停 → 播放：以当前显示时间为锚点继续，避免跳一下
@@ -282,6 +296,7 @@ class _DanmakuLayerState extends State<DanmakuLayer> with SingleTickerProviderSt
               painterFor: _painterFor,
               opacity: widget.settings.opacity,
               lineHeight: _lineHeight,
+              track: _track,
             ),
           ),
         );
@@ -297,10 +312,12 @@ class _DanmakuPainter extends CustomPainter {
     required this.painterFor,
     required this.opacity,
     required this.lineHeight,
+    required this.track,
   }) : super(repaint: time);
 
   final DanmakuLayout layout;
   final ValueNotifier<double> time;
+  final DanmakuTrack track;
   final TextPainter Function(DanmakuItem) painterFor;
   final double opacity;
   final double lineHeight;
@@ -333,5 +350,5 @@ class _DanmakuPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_DanmakuPainter old) =>
-      old.layout != layout || old.opacity != opacity || old.lineHeight != lineHeight;
+      old.layout != layout || old.track != track || old.opacity != opacity || old.lineHeight != lineHeight;
 }

@@ -5,6 +5,7 @@ import 'models/config_source_entry.dart';
 import 'models/config_source_catalog.dart';
 import 'models/source_categories.dart';
 import 'models/appearance_preferences.dart';
+import 'models/custom_theme_style.dart';
 import 'models/desktop_controls_preferences.dart';
 import 'models/history_preferences.dart';
 import 'models/network_preferences.dart';
@@ -14,8 +15,9 @@ import 'models/search_preferences.dart';
 import 'models/self_check_preferences.dart';
 import 'models/startup_preferences.dart';
 import 'settings_storage.dart';
+import 'models/config_import_preferences.dart';
 
-enum SettingsSaveTarget { player, sources, startup, search, history, selfCheck, playSkip, appearance, network, desktopControls }
+enum SettingsSaveTarget { player, sources, startup, search, history, selfCheck, playSkip, appearance, network, desktopControls, configImport }
 
 /// 磁盘保存状态，与内存值及播放器参数应用结果相互独立。
 class SettingsSaveState {
@@ -49,16 +51,41 @@ class SettingsRepository {
   bool _playSkipReadFailed = false;
   Future<void> _playSkipSaveChain = Future.value();
   AppearancePreferences _appearancePreferences = AppearancePreferences.none;
+  AppearancePreferences _activeThemePreferences = AppearancePreferences.none;
+  AppearancePreferences? _pendingThemePreferences;
   AppearanceProfile? _activeAppearanceProfile;
   AppearanceProfile? _savedAppearanceProfile;
   bool _appearanceReadFailed = false;
   Future<void> _appearanceSaveChain = Future.value();
   NetworkPreferences _networkPreferences = const NetworkPreferences();
+  NetworkPreferences? _pendingNetworkPreferences;
   bool _networkReadFailed = false;
   Future<void> _networkSaveChain = Future.value();
   DesktopControlsPreferences _desktopControlsPreferences = DesktopControlsPreferences.defaults;
   bool _desktopControlsReadFailed = false;
   Future<void> _desktopControlsSaveChain = Future.value();
+  ConfigImportPreferences _configImportPreferences = const ConfigImportPreferences();
+  bool configImportReadFailed = false;
+  Future<void> _configImportSaveChain = Future.value();
+  final _configImportController = StreamController<ConfigImportPreferences>.broadcast();
+  ConfigImportPreferences get configImportPreferences => _configImportPreferences;
+  Stream<ConfigImportPreferences> get configImportPreferencesStream async* {
+    yield _configImportPreferences;
+    yield* _configImportController.stream;
+  }
+  Future<void> setAggregateImport(bool enabled) async {
+    if (_disposed || configImportReadFailed) throw StateError('导入偏好不可写；请修复文件后重启');
+    _configImportPreferences = ConfigImportPreferences(aggregate: enabled);
+    _configImportController.add(_configImportPreferences);
+    await _persistConfigImport();
+  }
+  Future<void> _persistConfigImport() {
+    final storage = _storage;
+    if (storage is! ConfigImportPreferencesStorage) return Future.error(StateError('存储不支持导入偏好'));
+    final snapshot = _configImportPreferences;
+    return _configImportSaveChain = _enqueueSave(SettingsSaveTarget.configImport,
+        _configImportSaveChain, () => (storage as ConfigImportPreferencesStorage).saveConfigImportPreferences(snapshot));
+  }
 
   final _playerSettingsController = StreamController<PlayerSettings>.broadcast();
   final _configSourcesController = StreamController<List<ConfigSourceEntry>>.broadcast();
@@ -68,6 +95,7 @@ class SettingsRepository {
   final _selfCheckPreferencesController = StreamController<SelfCheckPreferences>.broadcast();
   final _playSkipPreferencesController = StreamController<PlaySkipPreferences>.broadcast();
   final _appearancePreferencesController = StreamController<AppearancePreferences>.broadcast();
+  final _activeThemeController = StreamController<AppearancePreferences>.broadcast();
   final _networkPreferencesController = StreamController<NetworkPreferences>.broadcast();
   final _desktopControlsPreferencesController = StreamController<DesktopControlsPreferences>.broadcast();
 
@@ -97,7 +125,9 @@ class SettingsRepository {
     return previous.catchError((_) {}).then((_) async {
       try {
         await save();
-        _failedSaves.remove(target);
+        if (target != SettingsSaveTarget.appearance || _pendingThemePreferences == null) {
+          _failedSaves.remove(target);
+        }
       } catch (_) {
         _failedSaves.add(target);
         rethrow;
@@ -120,9 +150,13 @@ class SettingsRepository {
       if (failed.contains(SettingsSaveTarget.history)) _persistHistoryPreferences(),
       if (failed.contains(SettingsSaveTarget.selfCheck)) _persistSelfCheckPreferences(),
       if (failed.contains(SettingsSaveTarget.playSkip)) _persistPlaySkipPreferences(),
-      if (failed.contains(SettingsSaveTarget.appearance)) _persistAppearancePreferences(),
+      if (failed.contains(SettingsSaveTarget.appearance))
+        _pendingThemePreferences != null
+            ? saveThemeStyle(_pendingThemePreferences!.themeSelection, _pendingThemePreferences!.customTheme)
+            : _persistAppearancePreferences(),
       if (failed.contains(SettingsSaveTarget.network)) _persistNetworkPreferences(),
       if (failed.contains(SettingsSaveTarget.desktopControls)) _persistDesktopControlsPreferences(),
+      if (failed.contains(SettingsSaveTarget.configImport)) _persistConfigImport(),
     ]);
   }
 
@@ -213,6 +247,10 @@ class SettingsRepository {
 
   NetworkPreferences get networkPreferences => _networkPreferences;
 
+  /// Base for edits so a proxy choice and a DoH change in flight compose.
+  NetworkPreferences get editableNetworkPreferences =>
+      _pendingNetworkPreferences ?? _networkPreferences;
+
   /// 网络偏好文件读取失败（结构损坏等）；修复文件前禁止覆盖写入，按「关闭」运行
   bool get networkReadFailed => _networkReadFailed;
 
@@ -236,6 +274,21 @@ class SettingsRepository {
       }, isBroadcast: true);
 
   AppearancePreferences get appearancePreferences => _appearancePreferences;
+
+  /// Only successful atomic saves (or explicit disk reloads) publish a theme.
+  AppearancePreferences get activeThemePreferences => _activeThemePreferences;
+  Stream<AppearancePreferences> get activeThemePreferencesStream => Stream.multi((events) {
+    final subscription = _activeThemeController.stream.listen(
+      events.addSync, onError: events.addErrorSync, onDone: events.closeSync,
+    );
+    events.onCancel = subscription.cancel;
+    events.addSync(_activeThemePreferences);
+  }, isBroadcast: true);
+
+  void _publishActiveTheme(AppearancePreferences preferences) {
+    _activeThemePreferences = preferences;
+    if (!_disposed) _activeThemeController.add(preferences);
+  }
 
   /// 本次启动采用的样式；保存或重新读取偏好不会热切换主界面。
   AppearanceProfile get activeAppearanceProfile =>
@@ -262,6 +315,17 @@ class SettingsRepository {
   /// - 播放器解码方式从旧版窗口配置 [legacyHwdec] 迁移；
   /// - 配置源历史以当前订阅地址 [legacyConfigUrl] 作为首条。
   Future<void> initialize({String? legacyHwdec, String? legacyConfigUrl}) async {
+    try {
+      final storage = _storage;
+      _configImportPreferences = storage is ConfigImportPreferencesStorage
+          ? await (storage as ConfigImportPreferencesStorage).readConfigImportPreferences() ?? const ConfigImportPreferences()
+          : const ConfigImportPreferences();
+      configImportReadFailed = false;
+    } catch (_) {
+      _configImportPreferences = const ConfigImportPreferences();
+      configImportReadFailed = true;
+    }
+    _configImportController.add(_configImportPreferences);
     final storedPlayer = await _storage.readPlayerSettings();
     _playerSettings = storedPlayer ??
         PlayerSettings.defaults.copyWith(hwdec: PlayerSettings.normalizeHwdec(legacyHwdec));
@@ -355,6 +419,7 @@ class SettingsRepository {
       _savedAppearanceProfile = null;
     }
     _activeAppearanceProfile ??= _appearancePreferences.profile;
+    _publishActiveTheme(_appearancePreferences);
     _appearancePreferencesController.add(_appearancePreferences);
 
     try {
@@ -387,7 +452,16 @@ class SettingsRepository {
   // ---------------- 播放器设置 ----------------
 
   /// 更新播放器设置（先规范化再广播，随后串行落盘）
-  Future<void> updatePlayerSettings(PlayerSettings settings) async {
+  Future<void> updatePlayerSettings(PlayerSettings settings) => _replacePlayerSettings(
+      settings.copyWith(danmaku: settings.danmaku.copyWith(blocklist: _playerSettings.danmaku.blocklist)));
+
+  Future<void> editDanmakuWord({String? previous, bool? wasEnabled, String? word, bool enabled = true}) async {
+    final current = _playerSettings.danmaku;
+    final next = current.blocklist.edit(previous: previous, wasEnabled: wasEnabled, word: word, enabled: enabled);
+    await _replacePlayerSettings(_playerSettings.copyWith(danmaku: current.copyWith(blocklist: next)));
+  }
+
+  Future<void> _replacePlayerSettings(PlayerSettings settings) async {
     final normalized = settings.normalized();
     if (normalized == _playerSettings) return;
     _playerSettings = normalized;
@@ -752,12 +826,19 @@ class SettingsRepository {
   /// 保存失败会抛给调用方（设置页「外观」分区负责提示 / 横幅重试），内存值保持最新。
   Future<void> updateAppearancePreferences(
       AppearancePreferences preferences) async {
+    if (_disposed) throw StateError('设置仓库已关闭');
     if (_appearanceReadFailed) {
       throw StateError('外观偏好读取失败，请先修复文件并重新读取');
     }
-    _appearancePreferences = preferences;
-    _appearancePreferencesController.add(preferences);
-    await _persistAppearancePreferences();
+    final themeChanged = preferences.themeSelection != _appearancePreferences.themeSelection ||
+        preferences.customTheme != _appearancePreferences.customTheme;
+    _appearancePreferences = preferences.withThemeFrom(_activeThemePreferences);
+    _appearancePreferencesController.add(_appearancePreferences);
+    if (themeChanged) {
+      await saveThemeStyle(preferences.themeSelection, preferences.customTheme);
+    } else {
+      await _persistAppearancePreferences();
+    }
   }
 
   /// 重新读取外观偏好（读取失败修复后的恢复入口）。
@@ -770,6 +851,8 @@ class SettingsRepository {
           AppearancePreferences.none;
       _appearanceReadFailed = false;
       _savedAppearanceProfile = _appearancePreferences.profile;
+      _pendingThemePreferences = null;
+      _publishActiveTheme(_appearancePreferences);
     } catch (_) {
       _appearanceReadFailed = true;
       _savedAppearanceProfile = null;
@@ -777,11 +860,37 @@ class SettingsRepository {
     _appearancePreferencesController.add(_appearancePreferences);
   }
 
+  /// Theme drafts stay outside optimistic appearance state until disk accepts
+  /// them. Merge at execution and commit time so in-flight wallpaper/account
+  /// edits survive both successful saves and retries.
+  Future<void> saveThemeStyle(AppThemeSelection selection, CustomThemeStyle? style) {
+    if (_disposed || _appearanceReadFailed) {
+      return Future.error(StateError('外观偏好不可写，请修复文件后重新读取'));
+    }
+    if (selection == AppThemeSelection.custom && style == null) {
+      return Future.error(const FormatException('customTheme：缺少自定义样式'));
+    }
+    final request = _appearancePreferences.withThemeStyle(selection, style);
+    _pendingThemePreferences = request;
+    final next = _enqueueSave(SettingsSaveTarget.appearance, _appearanceSaveChain, () async {
+      final snapshot = _appearancePreferences.withThemeFrom(request);
+      await _storage.saveAppearancePreferences(snapshot);
+      _savedAppearanceProfile = snapshot.profile;
+      _appearancePreferences = _appearancePreferences.withThemeFrom(snapshot);
+      _publishActiveTheme(snapshot);
+      if (identical(_pendingThemePreferences, request)) _pendingThemePreferences = null;
+      if (!_disposed) _appearancePreferencesController.add(_appearancePreferences);
+    });
+    _appearanceSaveChain = next;
+    return next;
+  }
+
   Future<void> _persistAppearancePreferences() {
     final snapshot = _appearancePreferences;
     final next = _enqueueSave(SettingsSaveTarget.appearance, _appearanceSaveChain, () async {
-      await _storage.saveAppearancePreferences(snapshot);
-      _savedAppearanceProfile = snapshot.profile;
+      final rebased = snapshot.withThemeFrom(_activeThemePreferences);
+      await _storage.saveAppearancePreferences(rebased);
+      _savedAppearanceProfile = rebased.profile;
     });
     _appearanceSaveChain = next;
     return next;
@@ -789,21 +898,26 @@ class SettingsRepository {
 
   // ---------------- 网络偏好（§14 安全 DNS） ----------------
 
-  /// 更新网络偏好（整体快照替换，随后串行落盘）。
+  /// 串行保存整份偏好；成功写盘后才切换活动路由并通知其他窗口。
   ///
   /// 调用方（设置页）负责先校验自定义地址；生效由 main.dart 订阅 [networkPreferencesStream] 完成。
   Future<void> updateNetworkPreferences(NetworkPreferences preferences) async {
     if (_networkReadFailed) {
       throw StateError('网络偏好读取失败，请先修复文件并重新读取');
     }
-    if (preferences == _networkPreferences) return;
-    _networkPreferences = preferences;
-    _networkPreferencesController.add(preferences);
+    if (_disposed) throw StateError('设置仓库已关闭');
+    if (_pendingNetworkPreferences == null &&
+        !_failedSaves.contains(SettingsSaveTarget.network) &&
+        preferences == _networkPreferences) {
+      return;
+    }
+    _pendingNetworkPreferences = preferences;
     await _persistNetworkPreferences();
   }
 
   /// 重新读取网络偏好（读取失败修复后的恢复入口）。
   Future<void> reloadNetworkPreferences() async {
+    await _networkSaveChain.catchError((_) {});
     if (_failedSaves.contains(SettingsSaveTarget.network)) {
       throw StateError('请先重试保存网络偏好，避免丢失本次修改');
     }
@@ -818,9 +932,15 @@ class SettingsRepository {
   }
 
   Future<void> _persistNetworkPreferences() {
-    final snapshot = _networkPreferences;
-    final next = _enqueueSave(SettingsSaveTarget.network, _networkSaveChain,
-        () => _storage.saveNetworkPreferences(snapshot));
+    final snapshot = editableNetworkPreferences;
+    final next = _enqueueSave(SettingsSaveTarget.network, _networkSaveChain, () async {
+      await _storage.saveNetworkPreferences(snapshot);
+      _networkPreferences = snapshot;
+      if (identical(_pendingNetworkPreferences, snapshot)) {
+        _pendingNetworkPreferences = null;
+      }
+      _networkPreferencesController.add(snapshot);
+    });
     _networkSaveChain = next;
     return next;
   }
@@ -880,6 +1000,8 @@ class SettingsRepository {
 
   /// 订阅配置仓库的成功加载事件并记入历史；返回的订阅由调用方负责取消
   StreamSubscription<ConfigLoadEvent> bindConfigRepository(ConfigRepository repository) {
+    repository.importPreferences = () => _configImportPreferences;
+    repository.saveAggregatePreference = setAggregateImport;
     return repository.configLoadedStream.listen((event) {
       unawaited(recordConfigLoad(event).catchError((_) {}));
     });
@@ -898,6 +1020,7 @@ class SettingsRepository {
       _appearanceSaveChain.catchError((_) {}),
       _networkSaveChain.catchError((_) {}),
       _desktopControlsSaveChain.catchError((_) {}),
+      _configImportSaveChain.catchError((_) {}),
     ]);
   }
 
@@ -914,11 +1037,14 @@ class SettingsRepository {
       _appearanceSaveChain.catchError((_) {}),
       _networkSaveChain.catchError((_) {}),
       _desktopControlsSaveChain.catchError((_) {}),
+      _configImportSaveChain.catchError((_) {}),
     ]);
     await _playSkipPreferencesController.close();
     await _appearancePreferencesController.close();
+    await _activeThemeController.close();
     await _networkPreferencesController.close();
     await _desktopControlsPreferencesController.close();
+    unawaited(_configImportController.close());
     await _saveStateController.close();
     await _playerSettingsController.close();
     await _configSourcesController.close();

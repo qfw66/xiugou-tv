@@ -23,7 +23,11 @@ final class _EpisodePreloadCoordinator {
   void onProgress(WidgetRef ref, MpvPlayerEngine engine, MediaPlaySpec spec,
       PlaybackSession session, Duration position) {
     cancelIfObsolete();
-    if (_job != null || !engine.canPreloadNextEpisode || !session.hasNext) return;
+    if (!engine.canPreloadNextEpisode) {
+      if (_job?.warm?.ready != true) cancel();
+      return;
+    }
+    if (_job != null || !session.hasNext) return;
     final repository = ref.read(settingsRepositoryProvider);
     final settings = repository.playerSettings;
     final duration = engine.duration;
@@ -43,9 +47,9 @@ final class _EpisodePreloadCoordinator {
     final stale = _playbackRequestStaleGuard(ref);
     final quality = ref.read(playbackQualityPreferencesProvider)[session.site?.key];
     final network = repository.networkPreferences;
-    final companion = ref.read(siteApiProvider).companionManager;
+    final api = ref.read(siteApiProvider);
     final companionPort = session.site?.usesCompanion == true
-        ? companion.readyPort.value : null;
+        ? api.playbackCompanionPort : null;
     bool isCurrent() => !stale() &&
         identical(ref.read(activePlaybackSessionProvider), session) &&
         identical(ref.read(activePlaySpecProvider), spec) &&
@@ -59,7 +63,7 @@ final class _EpisodePreloadCoordinator {
         repository.networkPreferences == network &&
         ref.read(playbackQualityPreferencesProvider)[session.site?.key] == quality &&
         (session.site?.usesCompanion != true ||
-            (companionPort != null && companion.readyPort.value == companionPort));
+            (companionPort != null && api.playbackCompanionPort == companionPort));
     if (!isCurrent()) return;
     final job = _job = _EpisodePreloadJob(engine, session, index, isCurrent);
     unawaited(_prepare(ref, job, episode, settings.nextEpisodePreloadBufferMiB));
@@ -85,6 +89,11 @@ final class _EpisodePreloadCoordinator {
       job.warm = job.engine.preloadNextEpisode(resolved.copyWith(
         headers: resolved.headers ?? session.site?.header,
         subtitleGroupKey: _episodeSubtitleGroupKey(session.item, session.site),
+        trackPreferenceKey: _episodeTrackPreferenceKey(
+          session.item,
+          session.sourceName,
+          session.site,
+        ),
         startPosition: start,
       ), bufferMiB);
     } catch (_) {

@@ -16,6 +16,8 @@ class _HeroBillboard extends StatefulWidget {
     required this.imageProviderFor,
     required this.stillUrlFor,
     required this.synopsisFor,
+    this.onArtworkFrame,
+    this.onTitleBarArtwork,
   });
 
   final List<VodItem> items;
@@ -29,6 +31,9 @@ class _HeroBillboard extends StatefulWidget {
   final ValueChanged<HistoryRecord>? onResume;
   final ValueChanged<VodItem> onItemTap;
   final ImageProvider? Function(VodItem, PosterSpec)? imageProviderFor;
+  final void Function(ImageInfo? frame, Size viewport)? onArtworkFrame;
+  final void Function(ImageInfo?, Size, Alignment, List<Gradient>)?
+  onTitleBarArtwork;
   final Future<String?> Function(VodItem)? stillUrlFor, synopsisFor;
 
   @override
@@ -147,6 +152,8 @@ class _HeroBillboardState extends State<_HeroBillboard>
   }
 
   void _go(int index) {
+    widget.onArtworkFrame?.call(null, Size.zero);
+    widget.onTitleBarArtwork?.call(null, Size.zero, Alignment.center, const []);
     setState(() => _index = index % widget.items.length);
     _ticks.value = 0;
     _timer?.cancel();
@@ -300,23 +307,27 @@ class _HeroBillboardState extends State<_HeroBillboard>
     final pageBg = context.palette.bg;
     final clear = bg.withValues(alpha: 0);
     final fadeStart = 1 - (widget.footerInset - AppSpacing.xs) / size.height;
+    final masks = <Gradient>[];
     Widget shade(
       String key,
       Alignment from,
       Alignment to,
       List<double> stops,
       List<Color> colors,
-    ) => DecoratedBox(
-      key: ValueKey(key),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: from,
-          end: to,
-          stops: stops,
-          colors: colors,
-        ),
-      ),
-    );
+    ) {
+      final gradient = LinearGradient(
+        begin: from,
+        end: to,
+        stops: stops,
+        colors: colors,
+      );
+      masks.add(gradient);
+      return DecoratedBox(
+        key: ValueKey(key),
+        decoration: BoxDecoration(gradient: gradient),
+      );
+    }
+
     final artwork = AnimatedSwitcher(
       duration: AppMotion.durationOf(context, AppMotion.slow),
       child: FutureBuilder<String?>(
@@ -332,7 +343,13 @@ class _HeroBillboardState extends State<_HeroBillboard>
                   ? null
                   : entry.provider(item, decode, url, create),
               hero: true,
-              waitingForPreferred: lookup != null && entry.still == null &&
+              onHeroFrame: (frame, alignment) {
+                widget.onArtworkFrame?.call(frame, size);
+                widget.onTitleBarArtwork?.call(frame, size, alignment, masks);
+              },
+              waitingForPreferred:
+                  lookup != null &&
+                  entry.still == null &&
                   snapshot.connectionState == ConnectionState.waiting,
             ),
           );

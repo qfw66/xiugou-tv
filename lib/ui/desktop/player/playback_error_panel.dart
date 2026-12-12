@@ -404,7 +404,7 @@ class _PanelTextButton extends StatelessWidget {
           backgroundColor: secondary ? AppOverlay.fill : Colors.transparent,
           side: secondary ? const BorderSide(color: AppOverlay.line) : BorderSide.none,
           padding: EdgeInsets.symmetric(horizontal: secondary ? 16 : 12, vertical: 4),
-          minimumSize: Size(0, secondary ? 36 : 28),
+          minimumSize: Size(0, secondary ? 36 : 32),
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           visualDensity: VisualDensity.standard,
           overlayColor: AppOverlay.fillHover,

@@ -1,16 +1,20 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/history/search_history_repository.dart';
 import '../shell/curtain_navigation.dart';
+import '../../theme/app_appearance.dart';
+import '../../theme/app_palette.dart';
+import '../../theme/app_tokens.dart';
+import 'artwork_title_bar_style.dart';
 import 'focus_ring.dart';
 import 'netflix_title_search_bar.dart';
 import 'home_title_suggestions.dart';
 
-/// 顶栏搜索栏的桥接模型。
-///
-/// 搜索输入用的 controller / focusNode 由主视图（`DesktopMainView`）持有——
-/// 它要据此驱动搜索、分类内容与空态；而输入框本身渲染在标题栏里。两边通过
-/// [homeSearchBridgeProvider] 连接：主视图发布，标题栏消费。
+/// The main view owns editing and search commands; the mounted title host owns
+/// suggestions. isSearching describes the currently visible results page.
 class HomeSearchBridge {
   final TextEditingController? searchController;
   final FocusNode? searchFocusNode;
@@ -31,6 +35,14 @@ class HomeSearchBridge {
   final VoidCallback? onLiveSources;
   final VoidCallback? onDefaultHome;
   final bool underlay, overArtwork;
+  final Color? artworkSample;
+  final ArtworkTitleBarSample? artworkRegions;
+  final SearchHistoryRepository? searchHistory;
+
+  /// Change when the active configuration or profile changes, not on navigation.
+  final Object? searchOwner;
+  final VoidCallback? onSelectSearchSites;
+  final String? searchSitesUnavailableReason;
 
   const HomeSearchBridge({
     this.searchController,
@@ -53,6 +65,12 @@ class HomeSearchBridge {
     this.onDefaultHome,
     this.underlay = false,
     this.overArtwork = false,
+    this.artworkSample,
+    this.artworkRegions,
+    this.searchHistory,
+    this.searchOwner,
+    this.onSelectSearchSites,
+    this.searchSitesUnavailableReason,
   });
 }
 
@@ -60,71 +78,211 @@ final homeSearchBridgeProvider = StateProvider<HomeSearchBridge>(
   (ref) => const HomeSearchBridge(),
 );
 
-/// 标题栏右侧的搜索区：主视图就绪后渲染紧凑搜索框 + 执行按钮。
-///
-/// 单独抽成组件的原因：生产环境的标题栏与用例（只挂 `DesktopMainView` 的
-/// 那批）必须共用同一份「什么时候显示搜索框、按什么状态显示」的判断。
-/// 搜索框从主视图搬到标题栏时，只改 app.dart 会让用例里的输入框凭空消失。
+const double kTitleSearchBackWidth = 36;
+
+double titleSearchCapsuleWidth(double windowWidth) => windowWidth >= 1280
+    ? 420
+    : windowWidth >= 1100
+    ? 360
+    : windowWidth >= 960
+    ? 320
+    : 280;
+
+/// Shared by both appearances and kept mounted across main-window pages.
 class HomeSearchBarHost extends ConsumerWidget {
   const HomeSearchBarHost({
     super.key,
     this.adaptive = false,
     this.loadHotTitles,
+    this.loadHotTitlePage,
+    this.loadSuggestions,
+    this.page,
+    this.enabled = true,
+    this.searchResultsVisible = true,
   });
+
+  /// Compatibility loader for hosts that still provide a complete title list.
   final Future<List<String>> Function()? loadHotTitles;
+  final HotTitlePageLoader? loadHotTitlePage;
+  final TitleSuggestionLoader? loadSuggestions;
+  final Object? page;
   final bool adaptive;
+  final bool enabled;
+  final bool searchResultsVisible;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final bridge = ref.watch(homeSearchBridgeProvider);
-    if (!bridge.visible ||
-        bridge.searchController == null ||
-        bridge.searchFocusNode == null) {
-      return const SizedBox.shrink();
+    final available =
+        enabled &&
+        bridge.visible &&
+        bridge.onSearch != null &&
+        TitleBarControlScope.enabledOf(context);
+    final controller = bridge.searchController;
+    final focus = bridge.searchFocusNode;
+    if (controller == null || focus == null) {
+      return const InactiveTitleSearch();
     }
-    final submit = bridge.onSearch ?? (_) {};
-    Widget field(
-      ValueChanged<String> search,
-      Map<ShortcutActivator, VoidCallback> shortcuts,
-    ) => NetflixTitleSearchBar(
-      controller: bridge.searchController!,
-      focusNode: bridge.searchFocusNode!,
-      onSearch: search,
-      onClear: bridge.onClear ?? () {},
-      isBusy: bridge.searchBusy,
-      isAggregate: bridge.isAggregate,
-      adaptive: adaptive,
-      overArtwork: bridge.overArtwork,
-      suggestionShortcuts: shortcuts,
-    );
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (bridge.onSearchBack case final back?)
-          FocusOutline(
-            child: IconButton(
-              key: const ValueKey('search-back-to-catalog'),
-              tooltip: '停止搜索并返回片库',
-              onPressed: back,
-              icon: const Icon(Icons.arrow_back_rounded, size: 18),
-              constraints: const BoxConstraints.tightFor(width: 36, height: 36),
-              padding: EdgeInsets.zero,
+    final showBack =
+        available && searchResultsVisible && bridge.isSearching && bridge.onSearchBack != null;
+    return LayoutBuilder(
+      builder: (context, constraints) => SizedBox(
+        width: math.min(
+          constraints.hasBoundedWidth ? constraints.maxWidth : double.infinity,
+          titleSearchCapsuleWidth(MediaQuery.sizeOf(context).width) +
+              kTitleSearchBackWidth,
+        ),
+        height: 36,
+        child: Row(
+          children: [
+            SizedBox(
+              width: kTitleSearchBackWidth,
+              child: showBack
+                  ? ArtworkForeground(
+                      builder: (context, ink) => FocusOutline(
+                        color: ink?.foreground,
+                        child: IconButton(
+                          key: const ValueKey('search-back-to-catalog'),
+                          tooltip: '停止搜索并返回片库',
+                          onPressed: bridge.onSearchBack,
+                          icon: Icon(
+                            Icons.arrow_back_rounded,
+                            size: 18,
+                            color: ink?.foreground ?? context.palette.t1,
+                            shadows: ink?.shadows,
+                          ),
+                          style: IconButton.styleFrom(
+                            fixedSize: const Size(36, 36),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            visualDensity: VisualDensity.standard,
+                            padding: EdgeInsets.zero,
+                          ),
+                        ),
+                      ),
+                    )
+                  : null,
             ),
-          ),
-        if (loadHotTitles != null &&
-            bridge.destination == CurtainDestination.home &&
-            !bridge.isSearching &&
-            bridge.onDetailBack == null)
-          HomeTitleSuggestions(
-            controller: bridge.searchController!,
-            focusNode: bridge.searchFocusNode!,
-            load: loadHotTitles!,
-            submit: submit,
-            field: field,
-          )
-        else
-          field(submit, const {}),
-      ],
+            Expanded(
+              child: HomeTitleSuggestions(
+                enabled: available,
+                controller: controller,
+                focusNode: focus,
+                history: bridge.searchHistory,
+                owner: bridge.searchOwner,
+                page: (page, bridge.destination, bridge.isSearching, bridge.onDetailBack != null),
+                loadSuggestions: loadSuggestions,
+                loadEnabled: loadHotTitlePage != null || loadHotTitles != null,
+                load: loadHotTitles ?? _emptyTitles,
+                loadPage: loadHotTitlePage,
+                onSelectSites: bridge.onSelectSearchSites,
+                sitesUnavailableReason: bridge.searchSitesUnavailableReason,
+                submit: bridge.onSearch ?? (_) {},
+                field: (search, shortcuts) => NetflixTitleSearchBar(
+                  controller: controller,
+                  enabled: available,
+                  focusNode: focus,
+                  onSearch: search,
+                  onClear: bridge.onClear ?? controller.clear,
+                  isBusy: bridge.searchBusy,
+                  isAggregate: bridge.isAggregate,
+                  adaptive: adaptive,
+                  overArtwork: bridge.overArtwork,
+                  artworkSample: bridge.artworkSample,
+                  suggestionShortcuts: shortcuts,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
+
+  static Future<List<String>> _emptyTitles() async => const [];
+}
+
+/// Keeps controls in the same layout while a host temporarily disables input.
+class TitleBarControlScope extends InheritedWidget {
+  const TitleBarControlScope({
+    super.key,
+    required this.enabled,
+    required super.child,
+  });
+  final bool enabled;
+  static bool enabledOf(BuildContext context) =>
+      context
+          .dependOnInheritedWidgetOfExactType<TitleBarControlScope>()
+          ?.enabled ??
+      true;
+  @override
+  bool updateShouldNotify(TitleBarControlScope oldWidget) =>
+      enabled != oldWidget.enabled;
+}
+
+/// No controller, focus target or back-button hit region without a search owner.
+class InactiveTitleSearch extends StatelessWidget {
+  const InactiveTitleSearch({super.key});
+  @override
+  Widget build(BuildContext context) => ArtworkForeground(
+    builder: (context, ink) {
+      final palette = context.palette;
+      final classic = AppAppearance.of(context).isClassic;
+      final color = (ink?.foreground ?? palette.t1).withValues(alpha: .38);
+      return Semantics(
+        label: '搜索全网影片',
+        textField: true,
+        enabled: false,
+        child: ExcludeSemantics(
+          child: Row(
+            children: [
+              const SizedBox(width: kTitleSearchBackWidth),
+              Expanded(
+                child: Container(
+                  height: 32,
+                  decoration: BoxDecoration(
+                    color: classic
+                        ? Theme.of(context).brightness == Brightness.dark
+                              ? const Color(0x14FFFFFF)
+                              : palette.raised
+                        : ink?.isArtwork == true
+                        ? AppOverlay.fill
+                        : palette.s2,
+                    borderRadius: BorderRadius.circular(AppRadii.pill),
+                    border: Border.all(color: palette.ctl),
+                  ),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 32,
+                        child: Icon(Icons.search_rounded, size: 16, color: color),
+                      ),
+                      Expanded(
+                        child: Text(
+                          '搜索全网影片…',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: color, fontSize: AppType.label),
+                        ),
+                      ),
+                      const SizedBox(width: 26),
+                      SizedBox(
+                        width: 26,
+                        child: Icon(
+                          Icons.arrow_forward_rounded,
+                          size: 15,
+                          color: color,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
 }

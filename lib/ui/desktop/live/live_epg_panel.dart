@@ -178,7 +178,7 @@ class _LiveEpgPanelState extends State<_LiveEpgPanel> {
                     unawaited(_load());
                   },
                   style: TextButton.styleFrom(
-                    minimumSize: const Size(24, 24),
+                    minimumSize: const Size(32, 32),
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     visualDensity: VisualDensity.standard,
@@ -207,7 +207,7 @@ class _LiveEpgPanelState extends State<_LiveEpgPanel> {
           _LiveIconButton(
             tooltip: '刷新节目单',
             icon: Icons.refresh_rounded,
-            size: 28,
+            size: 32,
             onPressed: _busy ? null : () => _load(forceRefresh: true),
           ),
         _dayControl(p),

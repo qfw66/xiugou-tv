@@ -38,6 +38,7 @@ class SharedPreferencesImpl implements SharedPreferences {
     // 现有格式不持久化 StringSet，但同一实例内仍须可用，不能被读取刷新清掉。
     private final Map<String, Object> memoryOnly = new HashMap<>();
     private final File file;
+    private final Context.StorageScope scope;
     private final ReentrantLock jvmLock;
     private final Object ioLock = new Object();
     private boolean pendingClear;
@@ -47,6 +48,11 @@ class SharedPreferencesImpl implements SharedPreferences {
     private long nextRefreshNanos;
 
     SharedPreferencesImpl(String name, File dir) {
+        this(name, dir, null);
+    }
+
+    SharedPreferencesImpl(String name, File dir, Context.StorageScope scope) {
+        this.scope = scope;
         String safeName = (name == null || name.trim().isEmpty()) ? "default" : name.trim().replaceAll("[^A-Za-z0-9_\\-]", "_");
         File target = new File(dir, safeName + ".json");
         try { target = target.getCanonicalFile(); }
@@ -274,6 +280,10 @@ class SharedPreferencesImpl implements SharedPreferences {
     }
 
     private boolean commitChanges(EditorImpl editor) {
+        return scope == null ? commitActive(editor) : scope.commit(() -> commitActive(editor));
+    }
+
+    private boolean commitActive(EditorImpl editor) {
         synchronized (ioLock) {
             if (editor.cleared) {
                 pendingClear = true;

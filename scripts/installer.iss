@@ -1,6 +1,6 @@
 ; Script generated for XiugouTV Windows x64 Installer
 #ifndef AppVersion
-  #define AppVersion "1.4.1"
+  #define AppVersion "1.5.0"
 #endif
 #ifndef SourceDir
   #error SourceDir must be the clean application stage created by scripts/package_tree.ps1
@@ -26,6 +26,7 @@ AppUpdatesURL=https://github.com/qfw66/xiugou-tv
 DefaultDirName={autopf}\XiugouTV
 DefaultGroupName=XiugouTV
 DisableProgramGroupPage=yes
+DisableDirPage=no
 ; 默认仍按管理员装到 Program Files；仅允许命令行 /CURRENTUSER 免提权安装，
 ; 供发布门禁静默装到临时目录做启动冒烟（向导界面不变）。
 PrivilegesRequiredOverridesAllowed=commandline
@@ -41,9 +42,8 @@ SetupIconFile=..\windows\runner\resources\app_icon.ico
 UninstallDisplayIcon={app}\xiugou_tv.exe
 
 [Languages]
-; Inno Setup 6 自带英文消息文件为安装根目录的 Default.isl；Languages\ 目录只放第三方语言包，
-; 没有 English.isl。若日后需要中文向导，把 ChineseSimplified.isl 放进仓库再追加一项。
-Name: "english"; MessagesFile: "compiler:Default.isl"
+; 默认使用仓内可复现的 Inno Setup 简体中文翻译；目录页保持可选路径安装。
+Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked

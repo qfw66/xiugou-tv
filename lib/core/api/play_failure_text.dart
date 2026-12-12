@@ -2,6 +2,7 @@ import 'dart:async';
 
 import '../companion/companion_process_manager.dart' show CompanionStatus;
 import '../companion/companion_spider_api.dart' show SpiderCallException;
+import '../push/push_share_catalog.dart';
 import 'playback_parser_failure.dart';
 
 /// 解析播放地址失败时给用户看的提示。选集起播、切集、自动换线、刷新、历史续播共用一套口径。
@@ -18,6 +19,7 @@ import 'playback_parser_failure.dart';
 /// [allLines] 为 true 表示同一集的所有备用线路都试过了。
 String playResolveFailureText(Object? error, {bool allLines = false}) {
   final reason = switch (error) {
+    PushShareFailure(:final message) => message,
     PlaybackParserFailure(:final message) => message,
     PlaybackProxyUnavailable(:final message) => message,
     SpiderCallException(:final message) => message,

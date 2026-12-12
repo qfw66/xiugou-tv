@@ -6,14 +6,7 @@ import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
 import '../widgets/focus_ring.dart';
 
-/// 桌面端主界面沉浸式左侧导航栏（Infuse × Netflix 风格融合）。
-///
-/// 具备：
-/// - Infuse 风格轻量通透底板与 1px 微高光边框；
-/// - 顶部品牌图标微光标识；
-/// - 紧凑优雅的垂直导航项与柔和悬停微光；
-/// - 底部内嵌设置中心入口；
-/// - 全量支持键盘/无障碍焦点环（FocusRing）。
+/// 稳定的实色侧栏；导航和设置入口共用原有键盘焦点行为。
 class DesktopSidebar extends StatelessWidget {
   final VoidCallback onHomeTap;
   final VoidCallback? onCatalogTap;

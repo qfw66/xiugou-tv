@@ -175,7 +175,7 @@ class _PlayerPanelState extends State<_PlayerPanel> {
                               child: IconButton(
                                 tooltip: '关闭播放面板（Esc）',
                                 onPressed: widget.onClose,
-                                style: _playerIconStyle(const Size.square(28)),
+                                style: _playerIconStyle(const Size.square(32)),
                                 icon: const Icon(Icons.close_rounded, size: 18),
                               ),
                             ),
@@ -338,7 +338,9 @@ Widget _buildHeaderPlaybackFacts(_DesktopVideoPlayerState player) {
   final ready =
       native == null &&
       engine.currentSpec != null &&
-      (status == PlaybackStatus.playing || status == PlaybackStatus.paused);
+      (status == PlaybackStatus.playing ||
+          status == PlaybackStatus.paused ||
+          status == PlaybackStatus.buffering);
   return _HeaderPlaybackFacts(
     key: ValueKey((engine, engine.currentSpec, ready)),
     engine: ready ? engine : null,
@@ -367,31 +369,15 @@ class _HeaderPlaybackFacts extends StatefulWidget {
 }
 
 class _HeaderPlaybackFactsState extends State<_HeaderPlaybackFacts> {
-  late final _decode = _readDecode();
-
-  Future<String?> _readDecode() async {
-    try {
-      final d = await widget.engine?.readDecodeDiagnostics();
-      if (d == null ||
-          !d.hasVideo ||
-          (d.current == 'no' && d.width <= 0 && d.codec.isEmpty)) {
-        return null;
-      }
-      return d.isHardware ? '硬解 · ${d.current}' : '软解';
-    } catch (_) {
-      return null;
-    }
-  }
-
   @override
-  Widget build(BuildContext context) => FutureBuilder<String?>(
-    future: _decode,
-    builder: (_, snapshot) {
+  Widget build(BuildContext context) => PlaybackDecodeLabel(
+    engine: widget.engine,
+    builder: (decode) {
       final facts =
           [
                 widget.line,
                 widget.quality,
-                snapshot.data ?? widget.fallback,
+                decode ?? widget.fallback,
                 widget.source,
               ]
               .whereType<String>()
@@ -582,6 +568,7 @@ Widget _buildDanmakuPage(_DesktopVideoPlayerState player) {
         key: const ValueKey('danmaku-settings-drawer'),
         inline: true,
         header: details,
+        onEditWords: () => showDanmakuBlocklist(player.context, player.ref.read(settingsRepositoryProvider)),
         initial: settings,
         enabled: enabled,
         onChanged: onSettingsChanged,
@@ -613,14 +600,16 @@ Widget _buildSkipPage(_DesktopVideoPlayerState player) {
   final nav = widget.skipNav;
   final segments = widget.segmentsNav;
   if (player._isLiveMode) return const Center(child: Text('直播没有片头片尾'));
-  if (nav == null && segments == null) {
+  final showAds = canAnalyzeHlsAds(widget.playerEngine.currentSpec);
+  if (!showAds && nav == null && segments == null) {
     return const Center(child: Text('当前播放没有可编辑的跳过点'));
   }
-  final busy =
-      widget.refreshNav?.busy == true ||
-      widget.episodeNav?.switching == true ||
-      widget.sourceSwitchNav?.busy == true;
+  final busy = player._skipEditBusy;
   return _scrollPanel([
+    if (showAds) ...[
+      player._panelSection('HLS 广告'),
+      HlsAdPanel(engine: widget.playerEngine),
+    ],
     if (nav != null) ...[
       _panelToggleRow('自动跳过片头片尾', nav.enabled, nav.onEnabledChanged),
       for (final ending in [false, true])
@@ -648,7 +637,9 @@ Widget _buildSkipPage(_DesktopVideoPlayerState player) {
             if ((ending ? nav.endingMs : nav.openingMs) > 0)
               player._buildPanelClearButton(
                 tooltip: ending ? '清除片尾' : '清除片头',
-                onPressed: ending
+                onPressed: busy
+                    ? null
+                    : ending
                     ? player._handleClearEndingSkip
                     : player._handleClearOpeningSkip,
               ),

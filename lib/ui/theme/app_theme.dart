@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../core/settings/models/appearance_preferences.dart';
+import '../../core/settings/models/custom_theme_style.dart';
 import 'app_appearance.dart';
 import 'app_palette.dart';
 import 'app_tokens.dart';
@@ -11,9 +12,16 @@ ThemeData buildAppTheme({
   required Brightness brightness,
   required AppPalette palette,
   AppearanceProfile profile = AppearanceProfile.popular,
+  CustomThemeStyle? style,
 }) {
+  if (style != null) palette = AppPalette.fromStyle(style, profile, brightness);
   if (profile == AppearanceProfile.classic) {
-    return buildClassicAppTheme(brightness: brightness);
+    return buildClassicAppTheme(
+      brightness: brightness,
+      paletteOverride: style == null && !palette.classic
+          ? AppPalette.forProfile(profile, brightness) : palette,
+      style: style,
+    );
   }
   TextStyle text(
     double size,
@@ -181,6 +189,10 @@ ThemeData buildAppTheme({
       style: baseButton.copyWith(
         backgroundColor: WidgetStateProperty.fromMap({
           WidgetState.disabled: palette.s3,
+          WidgetState.pressed: Color.alphaBlend(
+            palette.ink.withValues(alpha: .12),
+            palette.accent,
+          ),
           WidgetState.hovered: palette.accentHover,
           WidgetState.any: palette.accent,
         }),

@@ -1,0 +1,10 @@
+if(CMAKE_INSTALL_CONFIG_NAME STREQUAL "Debug")
+  execute_process(
+    COMMAND "@XIUGOU_DEBUG_POWERSHELL@" -NoProfile -ExecutionPolicy Bypass
+      -File "@CMAKE_CURRENT_SOURCE_DIR@/../scripts/prepare_debug_companion.ps1"
+    RESULT_VARIABLE xiugou_debug_companion_result
+  )
+  if(NOT xiugou_debug_companion_result EQUAL 0)
+    message(FATAL_ERROR "Could not prepare the Debug Companion service.")
+  endif()
+endif()

@@ -6,6 +6,7 @@ import com.github.catvod.crawler.SpiderNull;
 import com.github.catvod.spider.UnsupportedGuardSpider;
 import com.fongmi.companion.hardshell.HardshellPipeline;
 import com.fongmi.companion.hardshell.FishNativeService;
+import com.fongmi.companion.hardshell.WuyiNativeService;
 import com.fongmi.companion.py.PySpider;
 import com.fongmi.companion.d2j.PreciseDex2jar;
 import com.fongmi.companion.guard.GuardCryptoService;
@@ -219,17 +220,17 @@ public class DexSpiderLoader {
         });
         factories.register("guard-jar", 300,
                 r -> r.cleanApi().endsWith("Guard") && r.hasJar() && !hardStop()
-                        ? attemptJar(() -> tryLoadFromJar(r.siteKey(), r.cleanApi(), r.ext(), r.jar(), true)) : null);
+                        ? attemptJar(() -> tryLoadFromJar(r.originalKey(), r.cleanApi(), r.ext(), r.jar(), true, r.siteKey())) : null);
         factories.register("jar-discover-early", 400,
                 r -> r.hasJar() && !hardStop()
-                        ? attemptJar(() -> tryDiscoverFromJar(r.siteKey(), r.cleanApi(), r.ext(), r.jar())) : null);
+                        ? attemptJar(() -> tryDiscoverFromJar(r.originalKey(), r.cleanApi(), r.ext(), r.jar(), r.siteKey())) : null);
         factories.register("builtin", 500, r -> !r.hasJar() || !hardStop() ? createBuiltin(r) : null);
         factories.register("jar", 600,
                 r -> r.hasJar() && !hardStop()
-                        ? attemptJar(() -> tryLoadFromJar(r.siteKey(), r.cleanApi(), r.ext(), r.jar(), false)) : null);
+                        ? attemptJar(() -> tryLoadFromJar(r.originalKey(), r.cleanApi(), r.ext(), r.jar(), false, r.siteKey())) : null);
         factories.register("jar-discover", 700,
                 r -> r.hasJar() && !hardStop()
-                        ? attemptJar(() -> tryDiscoverFromJar(r.siteKey(), r.cleanApi(), r.ext(), r.jar())) : null);
+                        ? attemptJar(() -> tryDiscoverFromJar(r.originalKey(), r.cleanApi(), r.ext(), r.jar(), r.siteKey())) : null);
     }
 
     public File getCacheDir() {
@@ -262,6 +263,7 @@ public class DexSpiderLoader {
             loaders.clear();
             fishRecoveryAt.clear();
         }
+        oldLoaders.forEach(CloudQuarkCookieAdapter::close);
         releaseJavaProxies.run();
         for (Spider spider : oldSpiders) {
             spider.closeHostResources();
@@ -271,6 +273,7 @@ public class DexSpiderLoader {
         }
         for (ClassLoader cl : oldLoaders) {
             FishNativeService.release(cl);
+            WuyiNativeService.release(cl);
             // 先停掉该载荷投递的心跳 / 延迟任务：自我重投的任务若不取消会永远循环，
             // 关闭类加载器也释放不了它（任务对象本身就引用着载荷类）
             int cancelled = android.os.Handler.cancelAll(cl);
@@ -365,7 +368,9 @@ public class DexSpiderLoader {
     }
 
     private static void closePayloadLoader(ClassLoader loader) {
+        CloudQuarkCookieAdapter.close(loader);
         FishNativeService.release(loader);
+        WuyiNativeService.release(loader);
         PREPARED.remove(loader);
         PAYLOAD_INIT.remove(loader);
         SPIDER_CLASSES.remove(loader);
@@ -392,15 +397,18 @@ public class DexSpiderLoader {
     }
 
     public Spider getSpider(String siteKey, String api, String ext, String jar) {
+        return getSpider(siteKey, siteKey, api, ext, jar);
+    }
+
+    /** Routing/caches use the scope; script semantics and compatibility guards use the original key. */
+    public Spider getSpider(String siteKey, String originalKey, String api, String ext, String jar) {
         // 不落入其它 JS 或继承的全局 jar 工厂；失败不缓存。
-        if (isHongguoModule(siteKey, api)) {
+        if (isHongguoModule(originalKey, api)) {
             ParseStage.fail(ParseStage.RESOLVE, "红果包需要 TVBox ES 模块宿主（catvod SDK、assets://js/vendor/crypto-js.js 和包内 gzip）；桌面端没有兼容宿主，未执行脚本");
             return new SpiderNull();
         }
         final long generation;
         synchronized (scriptLifecycle) { generation = scriptGeneration; }
-        boolean python = PySpider.isPythonApi(api);
-        boolean php = PhpSpider.isPhpApi(api);
         String cleanApi = normalizeApiName(api);
         // 崩溃站必须在 Level 0（载荷加载）之前短路，否则进程直接消失。
         if (rules.isBlocked(cleanApi)) {
@@ -414,10 +422,7 @@ public class DexSpiderLoader {
                 ext = fallback;
             }
         }
-        String jarKey = md5(jar != null ? jar : "default");
-        String spKey = python || php || "catnode".equals(api)
-                ? (python ? "py:" : php ? "php:" : "cat:") + JsonCodec.stringify(Arrays.asList(siteKey, api, ext, jar))
-                : jarKey + "_" + siteKey + "_" + cleanApi;
+        String spKey = JsonCodec.stringify(Arrays.asList(siteKey, originalKey, api, ext, jar));
 
         Spider cached = cachedSpider(spKey);
         if (cached != null) return cached;
@@ -430,7 +435,7 @@ public class DexSpiderLoader {
             SpiderAttempt previousAttempt = spiderAttempt.get();
             spiderAttempt.set(new SpiderAttempt());
             try {
-                spider = factories.create(new SpiderRequest(siteKey, api, cleanApi, ext, jar));
+                spider = factories.create(new SpiderRequest(siteKey, api, cleanApi, ext, jar, originalKey));
                 if (spider != null) {
                     ClassLoader owner = spiderOwner(spider);
                     synchronized (scriptLifecycle) {
@@ -441,7 +446,7 @@ public class DexSpiderLoader {
                         initializingScripts.add(spider);
                         javaProxies.bind(spider);
                     }
-                    spider.siteKey = siteKey;
+                    spider.siteKey = originalKey;
                     ClassLoader extOwner = FishNativeService.hasFishConfig(owner) || retiredFish.containsKey(owner)
                             ? owner : jar == null ? null : loaders.get(loaderKey(jar));
                     if (rejectFishLoader(extOwner)) throw new IllegalStateException("Fish payload unavailable");
@@ -560,7 +565,7 @@ public class DexSpiderLoader {
         if (builtinClass == null) return null;
         Object instance = builtinClass.getDeclaredConstructor().newInstance();
         if (instance instanceof Spider) return (Spider) instance;
-        return new GenericSpiderWrapper(instance, r.siteKey(), r.ext());
+        return new GenericSpiderWrapper(instance, r.originalKey(), r.ext());
     }
 
     private boolean hardStop() {
@@ -602,12 +607,31 @@ public class DexSpiderLoader {
         return outcome.loader;
     }
 
+    private ClassLoader cookieLoader(ClassLoader original, String site, String ext, String jar) {
+        String cookie = CloudQuarkCookieAdapter.explicitCookie(ext);
+        if (cookie == null || original == null || original == getClass().getClassLoader()) return original;
+        String scope = CloudQuarkCookieAdapter.scope(site, cookie);
+        String key = "cookie-session:" + loaderKey(jar) + ":" + scope;
+        synchronized (scriptLifecycle) {
+            ClassLoader cached = loaders.get(key);
+            if (cached != null) return cached;
+            try {
+                URLClassLoader created = CloudQuarkCookieAdapter.open(original, scope, cookie, cacheDir);
+                if (created == null) return original;
+                loaders.put(key, created);
+                return created;
+            } catch (IOException error) {
+                throw new IllegalStateException("无法准备夸克 Cookie 会话");
+            }
+        }
+    }
+
     /**
      * 从外部 jar（含加固壳解密后的守卫载荷）加载 spider 类并实例化。
      * stripFirst=true 时先按 Guard 后缀映射（csp_XxxGuard -> com.github.catvod.spider.Xxx）。
      */
-    private Spider tryLoadFromJar(String siteKey, String cleanApi, String ext, String jar, boolean stripFirst) {
-        ClassLoader loader = loadJar(jar);
+    private Spider tryLoadFromJar(String siteKey, String cleanApi, String ext, String jar, boolean stripFirst, String scope) {
+        ClassLoader loader = cookieLoader(loadJar(jar), scope, ext, jar);
         if (loader == null || loader == getClass().getClassLoader()) {
             return null;
         }
@@ -673,8 +697,8 @@ public class DexSpiderLoader {
      * <p>只做「结构性」判断（是否 Spider 子类、是否唯一），不做站名映射：
      * 多候选时返回 null 并打印候选清单 —— 挑错站点比明确失败更难排查。
      */
-    private Spider tryDiscoverFromJar(String siteKey, String cleanApi, String ext, String jar) {
-        ClassLoader loader = loadJar(jar);
+    private Spider tryDiscoverFromJar(String siteKey, String cleanApi, String ext, String jar, String scope) {
+        ClassLoader loader = cookieLoader(loadJar(jar), scope, ext, jar);
         if (loader == null || loader == getClass().getClassLoader()) {
             return null;
         }
@@ -1203,6 +1227,7 @@ public class DexSpiderLoader {
                 System.err.println("[DexSpiderLoader] Jar file could not be resolved: " + jarSpec);
                 return getClass().getClassLoader();
             }
+            boolean wuyi = WuyiNativeService.verifyWindowsPayload(localJar);
 
             File usableJar = ensureJvmJar(localJar);
             // 载荷若声明了 native 库（hardshell profile 的 crypto.*），登记给代调服务；其余 jar 直接忽略。
@@ -1233,10 +1258,13 @@ public class DexSpiderLoader {
                             return shared;
                         }
                     }
-                    return publishPayload(openPayloadJar(usableJar, localJar), jarKey, artifactKey, generation);
+                    return publishPayload(openPayloadJar(usableJar, localJar, wuyi), jarKey, artifactKey, generation);
                 }
             }
-            created = openPayloadJar(usableJar, localJar);
+            created = openPayloadJar(usableJar, localJar, wuyi);
+        } catch (WuyiNativeService.UnsupportedVersion unsupported) {
+            ParseStage.fail(ParseStage.RUNTIME_UNSUPPORTED, unsupported.getMessage());
+            return getClass().getClassLoader();
         } catch (Throwable t) {
             if (ParseStage.current() == null) ParseStage.fail(ParseStage.RESOLVE, jarSpec + ": " + t);
             System.err.println("[DexSpiderLoader] Failed to load jar: " + jarSpec + ", err: " + t.getMessage());
@@ -1258,9 +1286,17 @@ public class DexSpiderLoader {
         return getClass().getClassLoader();
     }
 
-    private URLClassLoader openPayloadJar(File usableJar, File localJar) throws IOException {
+    private URLClassLoader openPayloadJar(File usableJar, File localJar, boolean wuyi) throws IOException {
         URLClassLoader loader = PayloadClassLoader.create(usableJar, getClass().getClassLoader());
-        FishNativeService.remember(loader, localJar);
+        if (wuyi) {
+            try { WuyiNativeService.remember(loader, localJar); }
+            catch (IOException unsupported) {
+                closePayloadLoader(loader);
+                throw unsupported;
+            }
+        } else {
+            FishNativeService.remember(loader, localJar);
+        }
         String payloadInit = HardshellPipeline.payloadInit(localJar);
         if (payloadInit != null) PAYLOAD_INIT.put(loader, payloadInit);
         return loader;
@@ -1510,11 +1546,6 @@ public class DexSpiderLoader {
             }
 
             RemoteJarCache.Archive archive = RemoteJarCache.fetch(source, index, expectedMd5, legacy, rawLegacy, this::newWorkDir);
-            if ("1bece36bfbf1f9b99730c69b6ed0265e4ce259ee21a7af271c04d74ef09bbdc0".equals(archive.sha256())
-                    && System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows")) {
-                ParseStage.fail(ParseStage.RUNTIME_UNSUPPORTED, "此站点插件依赖 Android ARM 原生库（Wuyi），Windows 尚不支持");
-                return null;
-            }
             File jar = archive.file();
             String contentMd5 = archive.md5();
             if (!expectedMd5.isEmpty() && !expectedMd5.equals(contentMd5)) {
@@ -1668,6 +1699,14 @@ public class DexSpiderLoader {
         public GenericSpiderWrapper(Object target, String siteKey, String ext) {
             this.target = target;
             this.siteKey = siteKey;
+            try {
+                java.lang.reflect.Field key = target.getClass().getField("siteKey");
+                if (key.getType() == String.class && !java.lang.reflect.Modifier.isStatic(key.getModifiers())) {
+                    key.set(target, siteKey);
+                }
+            } catch (ReflectiveOperationException ignored) {
+                // Older generic payloads need not expose the optional siteKey field.
+            }
             try {
                 Method initMethod = target.getClass().getMethod("init", Context.class, String.class);
                 initMethod.invoke(target, Context.get(), ext != null ? ext : "");

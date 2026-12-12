@@ -171,9 +171,6 @@ class CurtainSearchPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (AppAppearance.of(context).isClassic) {
-      return _buildClassicSearch(context, this);
-    }
     final onStop = this.onStop;
     final notice = this.notice;
     return results.buildPage(

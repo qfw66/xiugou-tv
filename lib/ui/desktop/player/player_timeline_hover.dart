@@ -10,7 +10,9 @@ class _TimelineHoverPreview extends StatefulWidget {
     required this.formatLabel,
     required this.child,
     this.skipMarks = const [],
+    this.adRanges = const [],
     this.visible = true,
+    this.thumbnailSource,
     this.onContextMenu,
   });
 
@@ -18,7 +20,9 @@ class _TimelineHoverPreview extends StatefulWidget {
   final String Function(Duration) formatLabel;
   final Widget child;
   final List<SegmentMark> skipMarks;
+  final List<AdTimelineRange> adRanges;
   final bool visible;
+  final ValueListenable<TimelineThumbnailSource?>? thumbnailSource;
   final void Function(BuildContext, TapUpDetails, double)? onContextMenu;
 
   @override
@@ -60,7 +64,16 @@ class _TimelineHoverPreviewState extends State<_TimelineHoverPreview> {
     }
   }
 
-  Widget _labelAt(double x, double top, Widget child) => Positioned(
+  String _hoverLabel(double fraction) {
+    final time = widget.formatLabel(Duration(
+      microseconds: (widget.duration.inMicroseconds * fraction).round(),
+    ));
+    final ad = adTimelineLabel(widget.adRanges, fraction);
+    return ad == null ? time : '$time · $ad';
+  }
+
+  Widget _labelAt(double x, double top, Widget child, {Key? key}) => Positioned(
+    key: key,
     left: 0,
     right: 0,
     top: top,
@@ -135,10 +148,19 @@ class _TimelineHoverPreviewState extends State<_TimelineHoverPreview> {
                       ),
                     ),
                   ),
-                  _labelAt(
-                    pointerX,
-                    -2,
-                    Container(
+                ],
+                _labelAt(
+                  pointerX ?? rail.left,
+                  -2,
+                  key: const ValueKey('player-timeline-thumbnail-label'),
+                  TimelineThumbnailPreview(
+                    source: widget.thumbnailSource,
+                    position: hovered
+                        ? Duration(microseconds: (widget.duration.inMicroseconds *
+                            _fractionAt(pointerX, rail)).round().clamp(
+                              0, widget.duration.inMicroseconds - 1))
+                        : null,
+                    child: Container(
                       key: const ValueKey('player-timeline-hover-time'),
                       constraints: const BoxConstraints(minHeight: 28),
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -151,8 +173,7 @@ class _TimelineHoverPreviewState extends State<_TimelineHoverPreview> {
                         widthFactor: 1,
                         heightFactor: 1,
                         child: Text(
-                          widget.formatLabel(Duration(milliseconds:
-                              (widget.duration.inMilliseconds * _fractionAt(pointerX, rail)).round())),
+                          hovered ? _hoverLabel(_fractionAt(pointerX, rail)) : '',
                           style: const TextStyle(
                             color: AppOverlay.ink,
                             fontSize: AppType.caption,
@@ -165,7 +186,7 @@ class _TimelineHoverPreviewState extends State<_TimelineHoverPreview> {
                       ),
                     ),
                   ),
-                ],
+                ),
               ],
             );
           },

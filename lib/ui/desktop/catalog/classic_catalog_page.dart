@@ -1,6 +1,6 @@
 part of 'curtain_catalog_page.dart';
 
-/// The v1.2.0 category and search controls stay above the scrolling results.
+/// Classic category controls stay above the scrolling browse results.
 Widget _buildClassicBrowse(BuildContext context, CurtainBrowsePage page) {
   final results = page.results;
   final count = page.categories.length;
@@ -112,80 +112,6 @@ Widget _buildClassicBrowse(BuildContext context, CurtainBrowsePage page) {
           ],
         ],
       ),
-    ),
-  );
-}
-
-Widget _buildClassicSearch(BuildContext context, CurtainSearchPage page) {
-  final results = page.results;
-  final p = context.palette;
-  return results._buildClassic(
-    context,
-    header: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if ((!results.loading &&
-                results.error == null &&
-                page.groups.isNotEmpty) ||
-            page.onStop != null) ...[
-          Row(
-            children: [
-              Expanded(
-                child: SearchSiteBar(
-                  key: ValueKey('search-sites-${page.generation}'),
-                  groups: page.groups,
-                  totalCount: page.totalResults,
-                  selectedKey: page.selectedSite,
-                  onSelected: page.onSite,
-                  progress: page.completed == null
-                      ? null
-                      : _ClassicSearchProgress(
-                          page.completed!,
-                          page.total ?? 0,
-                        ),
-                ),
-              ),
-              if (page.onStop case final stop?)
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  child: FocusOutline(
-                    child: IconButton(
-                      tooltip: '停止搜索',
-                      onPressed: stop,
-                      icon: const Icon(Icons.stop_circle_outlined, size: 19),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 10),
-        ],
-        if (page.notice case final notice? when results.items.isNotEmpty)
-          Padding(
-            key: const ValueKey('curtain-search-notice'),
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Semantics(
-                    liveRegion: true,
-                    child: Text(
-                      notice,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: p.danger,
-                        fontSize: ClassicTokens.body,
-                      ),
-                    ),
-                  ),
-                ),
-                if (page.onRetry case final retry?)
-                  TextButton(onPressed: retry, child: const Text('重试')),
-              ],
-            ),
-          ),
-      ],
     ),
   );
 }

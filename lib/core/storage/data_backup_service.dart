@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -5,10 +6,14 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
+import '../config/models/config_snapshot.dart';
+import '../history/search_history_repository.dart';
+import '../settings/models/config_import_preferences.dart';
 import '../config/windows_config_storage.dart';
 import '../live/live_direct_mode_memory.dart';
 import '../live/live_source_history.dart';
 import '../player/models/player_settings.dart';
+import '../player/track_selection_preference_store.dart';
 import '../settings/models/config_source_catalog.dart';
 import '../settings/models/source_categories.dart';
 import '../settings/models/history_preferences.dart';
@@ -18,6 +23,7 @@ import '../settings/models/play_skip_preferences.dart';
 import '../settings/models/search_preferences.dart';
 import '../settings/models/self_check_preferences.dart';
 import '../settings/models/startup_preferences.dart';
+import '../settings/models/appearance_preferences.dart';
 import 'app_data_files.dart';
 import 'models/data_backup.dart';
 
@@ -50,11 +56,20 @@ typedef BackupFileWriter = Future<void> Function(String path, String content);
 
 /// 数据备份与恢复服务（SET-10）。
 ///
-/// 格式：单文件 JSON 信封 v1，只存 13 个备份白名单文件的原文 + UTF-8 字节数
-/// + SHA-256；不含窗口状态、JRE/JAR、缓存、日志或备份自身。
+/// 格式：单文件 JSON 信封 v1，按注册表保存原文、UTF-8 字节数与 SHA-256。
+/// 聚合配置保留 v2 原文和全部来源上下文，不导出为扁平单仓配置。
 class DataBackupService {
-  static const int maxTotalBytes = 20 * 1024 * 1024;
+  static const int maxTotalBytes = 160 * 1024 * 1024;
   static const int maxEntryBytes = 10 * 1024 * 1024;
+  // 32 MiB 正文、根文档可能重复保存、JSON 转义及来源元数据。
+  static const int maxConfigSnapshotBytes = 129 * 1024 * 1024;
+  // 文件原文在备份信封里再次转义；不能用原文总量限制信封长度。
+  static const int maxEncodedBackupBytes = 2 * maxTotalBytes + 1024 * 1024;
+
+  static int _entryLimit(String name) =>
+      name == 'current_config.json' || name == 'current_config_before_aggregate.json'
+          ? maxConfigSnapshotBytes
+          : maxEntryBytes;
   static const int maxCachedConfigBytes = 5 * 1024 * 1024;
   /// 备份条目上限 = 白名单长度：注册表扩容后不会出现「能导出、不能恢复」的备份。
   static int get maxFiles => backupAppDataFiles.length;
@@ -89,7 +104,7 @@ class DataBackupService {
         _flushTimeout = flushTimeout;
 
 
-  /// 读取当前 13 个数据文件并生成备份对象；不写盘。
+  /// 读取注册表中的备份文件并生成备份对象；不写盘。
   ///
   /// [allowInvalid] 为 true 时用于「恢复前自动备份」：即使当前数据为空 /
   /// 结构损坏 / 单文件不可读，也尽量保留原文，避免因坏数据而无法恢复。
@@ -127,11 +142,19 @@ class DataBackupService {
           }
         }
 
-        final content = _decodeUtf8(bytes, file.name);
+        var content = _decodeUtf8(bytes, file.name);
+        if (!allowInvalid && file.name == 'appearance_preferences.json') {
+          final appearance = AppearancePreferences.fromJson(jsonDecode(content));
+          if (appearance.themeWarning != null) {
+            throw DataBackupException(appearance.themeWarning!);
+          }
+          content = jsonEncode(_themeBackupFields(appearance));
+          bytes = Uint8List.fromList(utf8.encode(content));
+        }
         if (!allowInvalid) {
           _validateEntry(file.name, content);
         }
-        if (bytes.length > maxEntryBytes) {
+        if (bytes.length > _entryLimit(file.name)) {
           throw DataBackupException('${file.name} 超过单文件备份上限');
         }
         totalBytes += bytes.length;
@@ -184,8 +207,8 @@ class DataBackupService {
       throw const DataBackupException('备份文件不存在');
     }
     final length = await file.length();
-    if (length > maxTotalBytes) {
-      throw const DataBackupException('备份文件超过 20 MB 上限');
+    if (length > maxEncodedBackupBytes) {
+      throw const DataBackupException('备份文件超过编码大小上限');
     }
     final raw = await file.readAsBytes();
     final content = _decodeUtf8(raw, '备份文件');
@@ -220,12 +243,12 @@ class DataBackupService {
       if (sha256.convert(bytes).toString() != entry.sha256) {
         throw DataBackupException('${entry.name} 校验失败，备份可能损坏');
       }
-      if (entry.size > maxEntryBytes) {
+      if (entry.size > _entryLimit(entry.name)) {
         throw DataBackupException('${entry.name} 超过单文件上限');
       }
       total += entry.size;
       if (total > maxTotalBytes) {
-        throw const DataBackupException('备份内容超过 20 MB 上限');
+        throw const DataBackupException('备份内容超过 160 MiB 上限');
       }
       _validateEntry(entry.name, entry.content);
     }
@@ -255,7 +278,9 @@ class DataBackupService {
     for (final entry in backup.files.values) {
       try {
         final target = await _targetPath(directory, entry.name);
-        await _write(target, entry.content);
+        final content = entry.name == 'appearance_preferences.json'
+            ? await _mergeThemeBackup(target, entry.content) : entry.content;
+        await _write(target, content);
         applied.add(entry.name);
       } catch (error) {
         final rollbackFailures = await _rollback(applied, preRestore);
@@ -280,6 +305,30 @@ class DataBackupService {
       preRestoreSkipped: List.unmodifiable(skipped),
     );
   }
+  Map<String, dynamic> _themeBackupFields(AppearancePreferences value) => {
+    'version': AppearancePreferences.formatVersion,
+    'themeSelection': value.themeSelection.name,
+    if (value.customTheme != null) 'customTheme': value.customTheme!.toJson(),
+  };
+
+  Future<String> _mergeThemeBackup(String target, String content) async {
+    final theme = AppearancePreferences.fromJson(jsonDecode(content));
+    var current = <String, dynamic>{'version': AppearancePreferences.formatVersion};
+    if (await File(target).exists()) {
+      try {
+        final raw = _map(await File(target).readAsString(), 'appearance_preferences.json');
+        AppearancePreferences.fromJson(raw);
+        current = raw;
+      } on FormatException {
+        // The invalid original is already in the pre-restore safety copy.
+      }
+    }
+    current.remove('themeSelection');
+    current.remove('customTheme');
+    current.addAll(_themeBackupFields(theme));
+    return jsonEncode(current);
+  }
+
 
   Future<void> _flush() async {
     final flush = _flushPendingWrites;
@@ -437,6 +486,11 @@ class DataBackupService {
   void _validateEntry(String name, String content) {
     try {
       switch (name) {
+        case 'appearance_preferences.json':
+          final appearance = AppearancePreferences.fromJson(_map(content, name));
+          final warning = appearance.themeWarning;
+          if (warning != null) throw FormatException(warning);
+          break;
         case 'history.json':
           _validateList(content, name, maxItems: 10000);
           break;
@@ -488,20 +542,17 @@ class DataBackupService {
           }
           break;
         case 'current_config.json':
-          final map = _map(content, name);
-          if (map['version'] != 1 || map['rawContent'] is! String) {
-            throw const FormatException('当前配置快照格式无效');
-          }
-          final kind = map['sourceKind'];
-          if (kind != null && kind != 'url' && kind != 'file' && kind != 'paste') {
-            throw const FormatException('当前配置来源类型无效');
-          }
-          if (kind == 'url' || kind == 'file') {
-            final location = map['sourceLocation'];
-            if (location is! String || location.trim().isEmpty) {
-              throw const FormatException('当前配置来源位置缺失');
-            }
-          }
+        case 'current_config_before_aggregate.json':
+          ConfigSnapshot.fromJson(_map(content, name));
+          break;
+        case FileTrackSelectionPreferenceStore.fileName:
+          FileTrackSelectionPreferenceStore.decodeEntries(_map(content, name));
+          break;
+        case 'search_history.json':
+          SearchHistory.fromJson(_map(content, name));
+          break;
+        case 'config_import_preferences.json':
+          ConfigImportPreferences.fromJson(_map(content, name));
           break;
         case 'cached_vod_config.json':
           if (content.trim().isEmpty ||

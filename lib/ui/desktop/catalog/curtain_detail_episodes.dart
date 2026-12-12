@@ -568,7 +568,7 @@ class _DetailEpisodesState extends State<_DetailEpisodes> {
           }),
           style: TextButton.styleFrom(
             animationDuration: Duration.zero,
-            minimumSize: const Size(24, 28),
+            minimumSize: const Size(32, 32),
             padding: const EdgeInsets.symmetric(horizontal: 10),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             shape: RoundedRectangleBorder(

@@ -2,12 +2,15 @@ import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 
+import '../push/push_share_catalog.dart';
+import '../push/push_share_media.dart';
 import '../player/models/player_state.dart';
 import 'parse_engine.dart';
 import 'playback_parser_failure.dart';
 import 'playback_resolution.dart';
 import 'search_cancel_token.dart';
 import '../companion/companion_process_manager.dart';
+import '../companion/java_firewall_service.dart';
 import '../diagnostics/error_log.dart';
 import '../companion/companion_spider_api.dart';
 import '../config/models/vod_config.dart';
@@ -44,11 +47,20 @@ class SiteApi {
   final CompanionSpiderApi companionSpiderApi;
   final CompanionProcessManager companionManager;
 
+  /// A playback host may proxy the service owned by another process.
+  int? get playbackCompanionPort => companionManager.readyPort.value;
+
   /// 「站点自检」总开关读取器（由设置层注入）。
   ///
   /// 伴随服务是按需懒启动的：每次拉起后都必须把当前开关推给 Java 侧，
   /// 否则「设置里开着」与「进程内实际状态」会不一致（体检日志不出现、体检请求被拒）。
   final bool Function()? selfCheckEnabled;
+  final List<String> Function()? adDomains;
+
+  /// Inject the one application-owned recovery service. Ordinary API calls and
+  /// background prewarm never invoke it; wrap only an explicit UI request with
+  /// [runForegroundJavaRequest] so consent can replay that exact action once.
+  final JavaFirewallRecoveryCallback? javaFirewallRecovery;
 
   /// 首次启动预热状态的对外窗口（UI 顶部提示条监听它）。
   final ValueNotifier<PrewarmStatus> prewarm = ValueNotifier(PrewarmStatus.idle);
@@ -58,9 +70,84 @@ class SiteApi {
     CompanionSpiderApi? companionSpiderApi,
     CompanionProcessManager? companionManager,
     this.selfCheckEnabled,
+    this.adDomains,
+    this.javaFirewallRecovery,
   })  : cmsApi = cmsApi ?? CmsJsonApi(),
         companionManager = companionManager ?? CompanionProcessManager(),
         companionSpiderApi = companionSpiderApi ?? CompanionSpiderApi(processManager: companionManager);
+
+  /// The UI opts in at its actual load/retry/play entry point. Keep cancellation
+  /// and source generation checks alive while a prompt or UAC is pending.
+  /// Missing JREs, bad JARs, source errors and unclassified timeouts retain their
+  /// original error. A declined repair never prevents a later explicit request.
+  Future<T> runForegroundJavaRequest<T>(
+    Site site,
+    Future<T> Function() request, {
+    required String operation,
+    bool Function()? isCancelled,
+  }) async {
+    final recovery = javaFirewallRecovery;
+    if (!site.usesCompanion || recovery == null) return request();
+    final generation = _scriptGeneration;
+    final beforeRevision = companionManager.javaLaunchRevision;
+    final beforeTarget = companionManager.firewallTarget;
+    final wasRunning = companionManager.isRunning;
+    try {
+      return await request();
+    } catch (error) {
+      final target = companionManager.firewallTarget;
+      if (target == null || companionManager.isClosed ||
+          (isCancelled?.call() ?? false) || generation != _scriptGeneration ||
+          (wasRunning && beforeTarget != null && !beforeTarget.sameExecution(target)) ||
+          (!wasRunning && companionManager.javaLaunchRevision > beforeRevision + 1)) {
+        rethrow;
+      }
+      var kind = _javaNetworkFailure(error);
+      if (kind == null && !companionManager.isRunning &&
+          companionManager.javaLaunchRevision > beforeRevision &&
+          companionManager.lastStartHadConnectionFailure &&
+          (error is UnsupportedError || error is SpiderCallException || error is FormatException)) {
+        kind = JavaFirewallFailureKind.connection;
+      }
+      if (kind == null) rethrow;
+      bool retry;
+      try {
+        retry = await recovery(JavaFirewallFailure(
+          target: target,
+          kind: kind,
+          explicitUserAction: true,
+          operation: operation,
+          isCancelled: () => (isCancelled?.call() ?? false) ||
+              generation != _scriptGeneration || companionManager.isClosed,
+        ));
+      } catch (_) {
+        retry = false;
+      }
+      if (!retry || (isCancelled?.call() ?? false) ||
+          generation != _scriptGeneration || companionManager.isClosed ||
+          !target.sameExecution(companionManager.firewallTarget)) rethrow;
+    }
+    // One replay after verified repair. Its failure propagates without another
+    // prompt inside this request; the next user action may ask again.
+    return request();
+  }
+
+  static JavaFirewallFailureKind? _javaNetworkFailure(Object error) {
+    if (error is! SpiderCallException) return null;
+    if (error.stage == 'transport' && error.httpStatus == null) {
+      return JavaFirewallFailureKind.connection;
+    }
+    // Loading can fail inside Java while local RPC stays healthy. Require a
+    // concrete socket/connect diagnostic, not just stage=download/init/timeout.
+    if (const {'download', 'init', 'call', 'timeout'}.contains(error.stage) &&
+        RegExp(r'java\.net\.(ConnectException|NoRouteToHostException)|'
+            r'ConnectTimeoutException|connect timed out|'
+            r'java\.net\.SocketException:.*(Permission denied|access permissions)',
+            caseSensitive: false).hasMatch(error.detail ?? '')) {
+      return JavaFirewallFailureKind.networkLoad;
+    }
+    return null;
+  }
 
   /// 预热诊断跟随当前站源服务目录，
   /// 便于在虚拟机/用户机上直接把文件回传（不依赖界面能否打开）。
@@ -314,6 +401,7 @@ class SiteApi {
     if (cancelToken?.isCancelled ?? false) return const VodPageResult.empty();
     if (site.usesCompanion) {
       final ready = await _ensureCompanionReady(site);
+      if (cancelToken?.isCancelled ?? false) return const VodPageResult.empty();
       if (ready) {
         return companionSpiderApi.fetchCategory(site,
             categoryId: categoryId,
@@ -331,6 +419,12 @@ class SiteApi {
 
   /// 获取视频详情
   Future<VodDetail?> fetchDetail(Site site, {required String vodId}) async {
+    final share = historyPushShare(vodId);
+    if (share != null) {
+      if (!supportsPushShare(site, share)) throw const PushShareFailure('原推送站已不可用，请重新选择推送站');
+      final id = shareDetailId(vodId);
+      return PushShareCatalog.fromDetail(site, share, await fetchDetail(site, vodId: id), detailId: id).detail;
+    }
     if (site.usesCompanion) {
       final ready = await _ensureCompanionReady(site);
       if (ready) {
@@ -434,6 +528,8 @@ class SiteApi {
     String? preferredQualityName,
     PlaybackResolveRequest? request,
   }) async {
+    parses = site?.sourceContext?.parses ?? parses;
+    final adDomains = site?.sourceContext?.ads ?? this.adDomains?.call() ?? const <String>[];
     request?.check();
     if (site == null || (site.type != 4 && !site.usesCompanion)) {
       final prefix = site?.playUrl?.trim() ?? '';
@@ -442,26 +538,34 @@ class SiteApi {
             requestHeaders: site?.header, cancelToken: request?.dioCancelToken);
         return MediaPlaySpec(
           url: resolved.url,
+          adDomains: adDomains,
           headers: _mergePlaybackHeaders([site?.header, resolved.headers]),
         );
       }
       final resolved = await parseEngine.parse(id,
           flag: flag, parses: parses, cancelToken: request?.dioCancelToken);
-      return MediaPlaySpec(url: resolved.url, headers: resolved.headers ?? site?.header);
+      return MediaPlaySpec(url: resolved.url, headers: resolved.headers ?? site?.header, adDomains: adDomains);
     }
     final SpiderPlayResult result;
     if (site.type == 4) {
       result = await cmsApi.fetchPlayResult(site,
           flag: flag, id: id, cancelToken: request?.dioCancelToken);
     } else {
+      final file = isShareSpider(site) ? pushFile(id) : null;
       if (request?.background == true) await _waitForSpiderReset();
       final ready = request?.background == true
           ? companionManager.isRunning
           : await _ensureCompanionReady(site);
       request?.check();
       if (!ready) throw const FormatException('Companion 服务不可用');
-      result = await companionSpiderApi.fetchPlayResult(site,
-          flag: flag, id: id, request: request);
+      try {
+        result = await companionSpiderApi.fetchPlayResult(site,
+            flag: flag, id: file?.handle ?? id, request: request);
+      } catch (error) {
+        final failure = file == null ? null : PushShareFailure.fromMessage('$error');
+        if (failure != null) throw failure;
+        rethrow;
+      }
     }
     request?.check();
     final hasQualities = result.qualities.length > 1;
@@ -492,8 +596,9 @@ class SiteApi {
       request: request,
     );
     qualities[index] = selected;
-    return MediaPlaySpec(
+    final spec = MediaPlaySpec(
       url: selected.url,
+      adDomains: adDomains,
       headers: selected.headers.isEmpty ? null : selected.headers,
       qualities: hasQualities ? List<PlaybackQuality>.unmodifiable(qualities) : const [],
       qualityIndex: index,
@@ -504,6 +609,11 @@ class SiteApi {
           ? PlaybackModeSource.defaultMode : PlaybackModeSource.defaultLive,
       startPosition: result.liveDanmakuSources.isEmpty ? null : Duration.zero,
     );
+    if (isShareSpider(site) && pushFile(id) != null) {
+      await checkPushMedia(spec, request);
+      request?.check();
+    }
+    return spec;
   }
 
   /// 仅解析所选档，不重新请求 playerContent；失败时原 [spec] 保持不变。

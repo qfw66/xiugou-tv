@@ -24,9 +24,13 @@ class MpvEpisodePreload {
   late final Player _player;
   late final VideoController _video;
   late final String _uri;
+  late final Media _media;
+  HlsPlaybackFile? _hlsFile;
+  HlsAdReport? _adReport;
   bool _ready = false;
   bool _taken = false;
   Future<void>? _closing, _opening;
+  (int, String?)? _proxyAtOpen;
 
   bool get ready => _ready && _closing == null && !_taken &&
       !_player.state.completed && _player.state.buffer > _player.state.position;
@@ -50,17 +54,46 @@ class MpvEpisodePreload {
         'demuxer-max-back-bytes': '0',
         'network-timeout': '10',
         'stream-lavf-o': mpvVodManifestStreamOptions(spec.url),
+        'curl-enabled': mpvVodManifestStreamOptions(spec.url).isEmpty ? 'yes' : 'no',
       };
       for (final entry in properties.entries) {
         if (!active()) return;
         await native.setProperty(entry.key, entry.value);
       }
       if (!active()) return;
-      await _setMpvMediaProxy(native, spec.url);
+      final proxy = _proxyAtOpen = _mpvProxyIdentity(spec.url);
+      await _setMpvMediaProxy(native, proxy.$2,
+          strict: HttpClientFactory.hasExplicitOutboundProxy);
       if (!active()) return;
       await native.setVolume(0, synchronized: false);
       if (!active()) return;
-      final media = _mpvMedia(spec, browserHeaders: _settings.browserHeaders);
+      if (proxy != _mpvProxyIdentity(spec.url)) throw StateError('Preload proxy changed');
+      var media = _mpvMedia(spec, browserHeaders: _settings.browserHeaders);
+      if (_settings.hlsAdMode == HlsAdMode.autoSkip && isHlsProbeCandidate(spec.url)) {
+        final report = await const HlsAdAnalyzer().analyze(
+          Uri.parse(spec.url), media.httpHeaders ?? const {},
+          directOnly: proxy.$2 == '', adDomains: spec.adDomains,
+          cancelled: () => !active(),
+        );
+        if (!active()) return;
+        if (report.splice case final plan?) {
+          final file = await HlsPlaybackFile.create(plan.playlist);
+          if (!active()) {
+            await file.close();
+            return;
+          }
+          _hlsFile = file;
+          media = Media(file.path, httpHeaders: media.httpHeaders, start: media.start);
+          // The manifest is now local. Keep native random access for its TS URLs.
+          await native.setProperty('stream-lavf-o', '');
+          if (!active()) return;
+          await native.setProperty('curl-enabled', 'yes');
+          if (!active()) return;
+        }
+        if (report.failure == null) _adReport = report;
+      }
+      if (proxy != _mpvProxyIdentity(spec.url)) throw StateError('Preload proxy changed');
+      _media = media;
       _uri = media.uri;
       // The private player must not queue foreground controls behind its open.
       final opening = _opening = native.open(media, play: false, synchronized: false);
@@ -94,12 +127,15 @@ class MpvEpisodePreload {
 
   bool _matches(MediaPlaySpec source, MediaPlaySpec target, PlayerSettings settings) =>
       ready &&
+      _proxyAtOpen == _mpvProxyIdentity(target.url) &&
       identical(_from, source) &&
       _settings == settings &&
       !target.isLive &&
       target.url == spec.url &&
       target.startPosition == spec.startPosition &&
+      listEquals(target.adDomains, spec.adDomains) &&
       target.subtitleGroupKey == spec.subtitleGroupKey &&
+      target.trackPreferenceKey == spec.trackPreferenceKey &&
       mapEquals(target.headers, spec.headers);
 
   Future<void> _close() {
@@ -114,6 +150,7 @@ class MpvEpisodePreload {
       // A rejected open still owns a native handle.
     }
     await _disposeInactivePlayer(_player);
+    await _hlsFile?.close();
   }
 }
 
@@ -145,27 +182,31 @@ Media _mpvMedia(MediaPlaySpec spec, {
   );
 }
 
-Future<bool> _setMpvMediaProxy(
-  NativePlayer player,
-  String url, {
+String? _mpvProxyFor(String url, {
   bool forceDirect = false,
   String? Function() systemProxy = DanmakuApi.systemProxy,
-}) async {
-  if (forceDirect) {
-    await player.setProperty('http-proxy', '');
-    return false;
-  }
-  final host = Uri.tryParse(url)?.host ?? '';
-  final loopback = host.isEmpty || host == 'localhost' || host == '::1' ||
-      host.startsWith('127.');
-  final proxy = loopback ? '' : systemProxy();
-  if (proxy == null || (!loopback && proxy.isEmpty)) return false;
+}) {
+  final uri = Uri.tryParse(url);
+  if (forceDirect || uri == null || !uri.isScheme('http') && !uri.isScheme('https')) return '';
+  return HttpClientFactory.mediaProxyFor(uri,
+      legacyProxy: () => systemProxy() ?? MpvProxyEnvironment.legacyProxy(uri));
+}
+
+(int, String?) _mpvProxyIdentity(String url) =>
+    (HttpClientFactory.outboundProxyRevision, _mpvProxyFor(url));
+
+Future<bool> _setMpvMediaProxy(NativePlayer player, String? proxy,
+    {required bool strict}) async {
+  if (proxy == null) return false;
   final value = proxy.isEmpty || proxy.contains('://') ? proxy : 'http://$proxy';
   try {
     await player.setProperty('http-proxy', value);
-    return !loopback && proxy.isNotEmpty;
+    if (strict && await player.getProperty('http-proxy') != value) {
+      throw StateError('mpv did not accept its outbound proxy policy');
+    }
+    return proxy.isNotEmpty;
   } catch (_) {
-    // Optional on some builds; keep the same fallback as a normal open.
+    if (strict || proxy.isEmpty) rethrow;
     return false;
   }
 }
@@ -180,9 +221,13 @@ extension _MpvEpisodePreloadHandoff on MpvPlayerEngine {
       _retireEpisodePreload(warm);
       return;
     }
-    if (!warm.ready) throw StateError('Preloaded media is no longer ready');
+    if (!warm.ready || warm._proxyAtOpen != _mpvProxyIdentity(spec.url)) {
+      throw StateError('Preloaded media is no longer ready');
+    }
     final volume = _volume;
     warm._taken = true;
+    _hlsFile = warm._hlsFile;
+    warm._hlsFile = null;
     for (final subscription in _subscriptions) {
       subscription.cancel().ignore();
     }
@@ -191,6 +236,7 @@ extension _MpvEpisodePreloadHandoff on MpvPlayerEngine {
     // A warm handoff is a new media open too. Invalidate subtitle dialogs and
     // native reads that still carry the previous player's open identifier.
     _openEpoch++;
+    _clearCacheEvidence();
     _player = warm._player;
     _videoController = warm._video;
     _bindNativeStreams();
@@ -224,12 +270,21 @@ extension _MpvEpisodePreloadHandoff on MpvPlayerEngine {
     if (!_isCurrentSession(epoch)) return;
 
     final state = _player.state;
+    if (warm._adReport case final report?) {
+      hlsAds.adoptReport(report, directOnly: warm._proxyAtOpen?.$2 == '');
+      hlsAds.useSplice(report.splice);
+    } else {
+      unawaited(hlsAds.prepareSplice());
+    }
     _openedMediaUri = warm._uri;
+    _timelineMedia = warm._media;
+    unawaited(_publishTimelineThumbnail(warm._media, epoch, _openEpoch));
     _openingMedia = false;
     _publishDuration(state.duration);
     _publishPosition(state.position);
     _buffer = state.buffer;
     _bufferController.add(_buffer);
+    _startCacheEvidence();
     _dimensions = VideoDimensions(width: state.width ?? 0, height: state.height ?? 0);
     _dimensionsController.add(_dimensions);
     _publishNativeTracks(state.tracks);

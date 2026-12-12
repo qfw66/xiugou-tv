@@ -21,6 +21,7 @@ import '../catalog/poster_image.dart';
 import '../components/curtain_panels.dart';
 import '../dialogs/history_sections.dart' show formatPlaybackTime;
 import '../widgets/focus_ring.dart';
+import '../widgets/playing_marker.dart';
 
 part 'curtain_home_artwork.dart';
 part 'curtain_home_hero.dart';
@@ -66,6 +67,8 @@ class NetflixHomeView extends StatelessWidget {
     this.onViewHistory,
     this.error,
     this.onRetry,
+    this.onHeroArtworkFrame,
+    this.onTitleBarArtwork,
   });
 
   final Map<String, List<VodItem>> categoryItemsMap;
@@ -93,6 +96,9 @@ class NetflixHomeView extends StatelessWidget {
   final ValueChanged<HistoryRecord>? onResume;
   final String? siteName;
   final VoidCallback? onBrowse, onRetry, onViewHistory;
+  final void Function(ImageInfo? frame, Size viewport)? onHeroArtworkFrame;
+  final void Function(ImageInfo?, Size, Alignment, List<Gradient>)?
+  onTitleBarArtwork;
   final String? error;
 
   static const double topBarExtent = 52;
@@ -270,6 +276,7 @@ class NetflixHomeView extends StatelessWidget {
               return _HomeCard(
                 key: ValueKey(r.id),
                 title: r.vodName,
+                titleLeading: PlayingMarker(configIdentity: r.configIdentity, siteKey: r.siteKey, vodId: r.vodId),
                 subtitle: meta,
                 artwork: _resumeArtwork(r, fromFeed, decode),
                 action: '继续观看',
@@ -298,6 +305,8 @@ class NetflixHomeView extends StatelessWidget {
                   stillUrlFor: stillUrlFor,
                   synopsisFor: synopsisFor,
                   imageProviderFor: imageProviderFor,
+                  onArtworkFrame: onHeroArtworkFrame,
+                  onTitleBarArtwork: onTitleBarArtwork,
                 );
           final view = CustomScrollView(
             controller: scrollController,

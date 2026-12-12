@@ -43,24 +43,35 @@ class _DetailSectionHeading extends StatelessWidget {
           Flexible(
             child: Semantics(
               header: true,
-              child: Text(title, style: TextStyle(
-                fontSize: AppType.h2, height: 1.35, fontWeight: FontWeight.w600,
-                color: context.palette.t1,
-              )),
+              child: Text(
+                title,
+                style: TextStyle(
+                  fontSize: AppType.h2,
+                  height: 1.35,
+                  fontWeight: FontWeight.w600,
+                  color: context.palette.t1,
+                ),
+              ),
             ),
           ),
           if (caption case final text?)
             Flexible(
               flex: 5,
-              child: Text(text, style: TextStyle(
-                fontSize: AppType.caption, height: 1.5, color: context.palette.t3,
-              )),
+              child: Text(
+                text,
+                style: TextStyle(
+                  fontSize: AppType.caption,
+                  height: 1.5,
+                  color: context.palette.t3,
+                ),
+              ),
             ),
         ],
       ),
     ),
   );
 }
+
 /// The page owns one vertical scroll position. The tab strip starts below the
 /// hero and sticks below the native caption bar, not on top of its drag zone.
 class _DetailNavigation extends StatefulWidget {
@@ -282,55 +293,59 @@ class _DetailNavigationState extends State<_DetailNavigation> {
   );
 
   Widget _buildViewport(BuildContext context) => Stack(
-      key: _viewKey,
-      fit: StackFit.expand,
-      children: [
-        NotificationListener<ScrollEndNotification>(
-          onNotification: _onScrollEnd,
-          child: _pageScroll(context, Column(
-              children: [
-                FocusTraversalOrder(
-                  order: const NumericFocusOrder(1),
-                  child: NotificationListener<SizeChangedLayoutNotification>(
-                    onNotification: (_) {
-                      _measureHero();
-                      return false;
-                    },
-                    child: SizeChangedLayoutNotifier(
-                      key: _heroKey,
-                      child: widget.hero,
-                    ),
+    key: _viewKey,
+    fit: StackFit.expand,
+    children: [
+      NotificationListener<ScrollEndNotification>(
+        onNotification: _onScrollEnd,
+        child: _pageScroll(
+          context,
+          Column(
+            children: [
+              FocusTraversalOrder(
+                order: const NumericFocusOrder(1),
+                child: NotificationListener<SizeChangedLayoutNotification>(
+                  onNotification: (_) {
+                    _measureHero();
+                    return false;
+                  },
+                  child: SizeChangedLayoutNotifier(
+                    key: _heroKey,
+                    child: widget.hero,
                   ),
                 ),
-                SizedBox(height: _tabHeight),
-                Padding(
-                  padding: widget.insets.copyWith(bottom: AppSpacing.page),
-                  child: _DetailContent(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        for (final entry in widget.sections.entries)
-                          FocusTraversalOrder(
-                            order: NumericFocusOrder(3.0 + entry.key.index),
-                            child: Padding(
-                              key: _anchors[entry.key],
-                              padding: const EdgeInsets.only(top: 20),
-                              child: KeyedSubtree(
-                                key: ValueKey(
-                                  'curtain-detail-section-${entry.key.name}',
-                                ),
-                                child: entry.value,
+              ),
+              SizedBox(height: _tabHeight),
+              Padding(
+                padding: widget.insets.copyWith(bottom: AppSpacing.page),
+                child: _DetailContent(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (final entry in widget.sections.entries)
+                        FocusTraversalOrder(
+                          order: NumericFocusOrder(3.0 + entry.key.index),
+                          child: Padding(
+                            key: _anchors[entry.key],
+                            padding: const EdgeInsets.only(top: 20),
+                            child: KeyedSubtree(
+                              key: ValueKey(
+                                'curtain-detail-section-${entry.key.name}',
                               ),
+                              child: entry.value,
                             ),
                           ),
-                      ],
-                    ),
+                        ),
+                    ],
                   ),
                 ),
-              ],
-          )),
+              ),
+            ],
+          ),
         ),
-        if (!widget.windowBack) Positioned(
+      ),
+      if (!widget.windowBack)
+        Positioned(
           top: 0,
           left: 0,
           right: 0,
@@ -347,48 +362,50 @@ class _DetailNavigationState extends State<_DetailNavigation> {
             ),
           ),
         ),
-        ListenableBuilder(
-          listenable: _scroll,
-          child: FocusTraversalOrder(
-            order: const NumericFocusOrder(2),
-            child: Listener(onPointerSignal: _scrollOverTabs, child: _tabs()),
-          ),
-          builder: (context, child) => Positioned(
-            top: math.max(_chromeHeight, (_heroHeight ?? 360) - _offset),
-            left: 0,
-            right: 0,
-            height: _tabHeight,
-            child: child!,
-          ),
+      ListenableBuilder(
+        listenable: _scroll,
+        child: FocusTraversalOrder(
+          order: const NumericFocusOrder(2),
+          child: Listener(onPointerSignal: _scrollOverTabs, child: _tabs()),
         ),
-        if (!widget.windowBack)
-          Positioned(
-            top: (_chromeHeight - 36) / 2,
-            left: 12,
-            child: FocusTraversalOrder(
-              order: const NumericFocusOrder(0),
-              child: FocusOutline(
-                radius: AppRadii.pill,
-                child: ListenableBuilder(
-                  listenable: _scroll,
-                  builder: (context, _) => IconButton(
-                    style: IconButton.styleFrom(
-                      fixedSize: const Size.square(36),
-                      visualDensity: VisualDensity.standard,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      animationDuration: Duration.zero,
-                      foregroundColor: _overArtwork ? AppOverlay.foreground : context.palette.t1,
-                    ),
-                    icon: const Icon(Icons.arrow_back_rounded, size: 18),
+        builder: (context, child) => Positioned(
+          top: math.max(_chromeHeight, (_heroHeight ?? 360) - _offset),
+          left: 0,
+          right: 0,
+          height: _tabHeight,
+          child: child!,
+        ),
+      ),
+      if (!widget.windowBack)
+        Positioned(
+          top: (_chromeHeight - 36) / 2,
+          left: 12,
+          child: FocusTraversalOrder(
+            order: const NumericFocusOrder(0),
+            child: FocusOutline(
+              radius: AppRadii.pill,
+              child: ListenableBuilder(
+                listenable: _scroll,
+                builder: (context, _) => IconButton(
+                  style: IconButton.styleFrom(
+                    fixedSize: const Size.square(36),
+                    visualDensity: VisualDensity.standard,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    animationDuration: Duration.zero,
+                    foregroundColor: _overArtwork
+                        ? AppOverlay.foreground
+                        : context.palette.t1,
+                  ),
+                  icon: const Icon(Icons.arrow_back_rounded, size: 18),
                   tooltip: '返回',
                   onPressed: () => Navigator.of(context).pop(),
-                  ),
                 ),
               ),
             ),
           ),
-      ],
-    );
+        ),
+    ],
+  );
 
   Widget _pageScroll(BuildContext context, Widget child) {
     final behavior = ScrollConfiguration.of(context);
@@ -417,9 +434,14 @@ class _DetailNavigationState extends State<_DetailNavigation> {
             fit: StackFit.expand,
             children: [
               Positioned(
-                bottom: 0, left: 0, right: 0,
-                child: ColoredBox(key: const ValueKey('curtain-detail-tab-line'),
-                  color: p.line, child: const SizedBox(height: 1)),
+                bottom: 0,
+                left: 0,
+                right: 0,
+                child: ColoredBox(
+                  key: const ValueKey('curtain-detail-tab-line'),
+                  color: p.line,
+                  child: const SizedBox(height: 1),
+                ),
               ),
               HorizontalScrollArea(
                 controller: _tabsScroll,
@@ -455,28 +477,41 @@ class _DetailNavigationState extends State<_DetailNavigation> {
             child: TextButton(
               key: ValueKey('curtain-detail-anchor-${section.name}'),
               onPressed: () => _jumpTo(section),
-              style: TextButton.styleFrom(
-                animationDuration: Duration.zero,
-                visualDensity: VisualDensity.standard,
-                padding: EdgeInsets.zero,
-                overlayColor: Colors.transparent,
-                minimumSize: Size(24, _tabHeight - 1),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                textStyle: const TextStyle(fontSize: AppType.body, fontWeight: FontWeight.w600, height: 1.5),
-              ).copyWith(
-                foregroundColor: WidgetStateProperty.fromMap({
-                  WidgetState.hovered: p.t1,
-                  WidgetState.any: active ? p.t1 : p.t2,
-                }),
-              ),
+              style:
+                  TextButton.styleFrom(
+                    animationDuration: Duration.zero,
+                    visualDensity: VisualDensity.standard,
+                    padding: EdgeInsets.zero,
+                    overlayColor: Colors.transparent,
+                    minimumSize: Size(32, _tabHeight - 1),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    textStyle: const TextStyle(
+                      fontSize: AppType.body,
+                      fontWeight: FontWeight.w600,
+                      height: 1.5,
+                    ),
+                  ).copyWith(
+                    foregroundColor: WidgetStateProperty.fromMap({
+                      WidgetState.hovered: p.t1,
+                      WidgetState.any: active ? p.t1 : p.t2,
+                    }),
+                  ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 spacing: 6,
                 children: [
                   Text(section.label),
                   if (section == _DetailSection.sites && widget.siteCount > 0)
-                    Text('${widget.siteCount}', key: const ValueKey('curtain-detail-site-count'),
-                      style: TextStyle(color: p.t3, fontSize: AppType.caption, fontWeight: FontWeight.w500, fontFeatures: AppType.numbers)),
+                    Text(
+                      '${widget.siteCount}',
+                      key: const ValueKey('curtain-detail-site-count'),
+                      style: TextStyle(
+                        color: p.t3,
+                        fontSize: AppType.caption,
+                        fontWeight: FontWeight.w500,
+                        fontFeatures: AppType.numbers,
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -489,9 +524,12 @@ class _DetailNavigationState extends State<_DetailNavigation> {
                   key: const ValueKey('curtain-detail-tab-mark'),
                   width: 20,
                   height: 2,
-                  child: DecoratedBox(decoration: BoxDecoration(
-                    color: p.ink, borderRadius: BorderRadius.circular(AppRadii.hairline),
-                  )),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: p.ink,
+                      borderRadius: BorderRadius.circular(AppRadii.hairline),
+                    ),
+                  ),
                 ),
               ),
             ),

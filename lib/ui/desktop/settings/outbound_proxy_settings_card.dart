@@ -17,7 +17,8 @@ class _OutboundProxySettingsCardState extends State<OutboundProxySettingsCard> {
   late final _stream = widget.settingsRepository.networkPreferencesStream;
   final _form = GlobalKey<FormState>();
   final _addressFocus = FocusNode();
-  bool _manualDraft = false;
+  OutboundProxyMode? _selection;
+  int _edit = 0;
   bool _saving = false;
 
   static const _labels = {
@@ -35,11 +36,13 @@ class _OutboundProxySettingsCardState extends State<OutboundProxySettingsCard> {
 
   void _pick(OutboundProxyMode? mode) {
     final repository = widget.settingsRepository;
-    if (_saving || repository.networkReadFailed || mode == null) return;
+    if (repository.networkReadFailed || mode == null) return;
     if (mode == OutboundProxyMode.manual) {
-      if (repository.networkPreferences.proxyMode != mode) {
-        setState(() => _manualDraft = true);
-      }
+      setState(() {
+        _edit++;
+        _selection = mode;
+        _saving = false;
+      });
       return;
     }
     unawaited(_save(mode));
@@ -58,19 +61,28 @@ class _OutboundProxySettingsCardState extends State<OutboundProxySettingsCard> {
 
   Future<void> _save(OutboundProxyMode mode, {String? address}) async {
     final repository = widget.settingsRepository;
+    final edit = ++_edit;
     setState(() {
-      _manualDraft = false;
+      _selection = mode;
       _saving = true;
     });
     await _saveWithStatus(
       repository.updateNetworkPreferences(
-        repository.networkPreferences.copyWith(
+        repository.editableNetworkPreferences.copyWith(
           proxyMode: mode,
           customProxyAddress: address,
         ),
       ),
     );
-    if (mounted) setState(() => _saving = false);
+    if (mounted && edit == _edit) {
+      setState(() {
+        _saving = false;
+        // A failed manual apply keeps its editor available for the same-value retry.
+        if (mode != OutboundProxyMode.manual || repository.networkPreferences.proxyMode == mode) {
+          _selection = null;
+        }
+      });
+    }
   }
 
   @override
@@ -80,9 +92,7 @@ class _OutboundProxySettingsCardState extends State<OutboundProxySettingsCard> {
       final repository = widget.settingsRepository;
       final current = repository.networkPreferences;
       final readFailed = repository.networkReadFailed;
-      final selected = _manualDraft && !readFailed
-          ? OutboundProxyMode.manual
-          : current.proxyMode;
+      final selected = _selection ?? current.proxyMode;
       return SettingsRow(
         title: '应用内 HTTP 代理',
         controlWidth: 240,
@@ -91,7 +101,7 @@ class _OutboundProxySettingsCardState extends State<OutboundProxySettingsCard> {
           label: '代理模式',
           value: selected,
           options: _labels,
-          onChanged: readFailed || _saving ? null : _pick,
+          onChanged: readFailed ? null : _pick,
         ),
         description: readFailed ? '网络偏好读取失败，原文件已保留。' : '',
         descriptionColor: readFailed ? context.palette.warning : null,
@@ -126,7 +136,7 @@ class _OutboundProxySettingsCardState extends State<OutboundProxySettingsCard> {
             hintText: '127.0.0.1:8080',
             prefixIcon: const Icon(Icons.dns_outlined, size: 16),
             prefixIconConstraints: const BoxConstraints(minWidth: 36),
-            helperText: _manualDraft
+            helperText: current.proxyMode != OutboundProxyMode.manual
                 ? '未应用'
                 : current.manualProxyEndpoint == null
                 ? '自定义代理地址无效'

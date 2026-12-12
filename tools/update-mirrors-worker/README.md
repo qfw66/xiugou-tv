@@ -14,7 +14,8 @@ The HTTP response is cacheable for one hour regardless of the storage choice. A 
 
 - [src/index.js](./src/index.js): Worker, validation, deterministic JSON and SHA-256 ETags.
 - [migrations/0001_schema.sql](./migrations/0001_schema.sql): tables, constraints, automatic revision triggers.
-- [migrations/0002_seed.sql](./migrations/0002_seed.sql): the eight supplied starting candidates.
+- [migrations/0002_seed.sql](./migrations/0002_seed.sql) provides seven initial mirrors.
+- [migrations/0003_retire_mirror.sql](./migrations/0003_retire_mirror.sql) removes the retired host from existing databases and advances the revision for fresh installations.
 - [wrangler.toml.example](./wrangler.toml.example): Worker and D1 binding configuration.
 - [test/worker.test.js](./test/worker.test.js): Node built-in tests running the actual SQL against built-in SQLite, including the Worker query.
 
@@ -37,7 +38,7 @@ Tests cover the seed and order, SQL revision enforcement, enable/disable/reorder
 ```json
 {
   "version": 1,
-  "revision": 9,
+  "revision": 10,
   "ttlSeconds": 3600,
   "mirrors": [
     {
@@ -50,7 +51,7 @@ Tests cover the seed and order, SQL revision enforcement, enable/disable/reorder
 }
 ```
 
-This shortened example shows one entry; the seed produces eight. Revision starts at 1 for an empty schema and becomes 9 after the eight seed inserts. Treat revisions as increasing positive safe integers, not consecutive document numbers.
+This example shows one entry. A fresh database has seven mirrors at revision 10 after all migrations. Existing databases keep their other rows, priorities and enabled states. Revisions increase monotonically and may skip values.
 
 | Field or behavior | Rule |
 | --- | --- |
@@ -86,7 +87,7 @@ cp wrangler.toml.example wrangler.toml
 
 In the copied configuration, replace `REPLACE_WITH_D1_DATABASE_ID` with the returned database ID. Keep the binding name `DB`. Choose a different Worker/database name if those names are already in use, keeping CLI commands and configuration consistent. The local configuration and Wrangler state are ignored by the included [.gitignore](./.gitignore).
 
-Apply both ordered migrations to a local database, then optionally start a local Worker:
+Apply the ordered migrations to a local database, then optionally start a local Worker. For an existing database, apply only pending migrations. Do not reinsert the seed rows.
 
 ```sh
 wrangler d1 migrations apply xiugou-update-mirrors --local
@@ -193,7 +194,6 @@ The seed preserves this supplied order:
 | 20 | `https://gh-proxy.com/` | true |
 | 30 | `https://tvv.tw/` | false |
 | 40 | `https://fastgit.cc/` | false |
-| 50 | `https://ghproxy.imciel.com/` | false |
 | 60 | `https://ghproxy.felicity.land/` | false |
 | 70 | `https://gg.z321.cc.cd/` | false |
 | 80 | `https://xsadwsd.kdns.fr/` | false |

@@ -42,7 +42,6 @@ param(
     [switch]$SkipZip,
     [switch]$SkipInstaller,
     [switch]$AllowMachineInstallCoexistence,
-    [Alias('LocalMdkPreview')][switch]$IncludeMdk,
     [string]$BuildConfigFile
 )
 
@@ -198,7 +197,7 @@ function Get-NormalizedVersion([string]$Raw) {
 }
 
 # Required entries are shared with the staging seam, including bundled Python and licenses.
-function Get-RequiredEntries { Get-PackageRequiredEntries -IncludeMdk:$IncludeMdk }
+function Get-RequiredEntries { Get-PackageRequiredEntries }
 
 function Test-PackageLayout([string]$Scope, [string]$Root, [switch]$Installed) {
     Invoke-Check $Scope '内置 TMDB、弹幕、共享片段配置' {
@@ -206,7 +205,7 @@ function Test-PackageLayout([string]$Scope, [string]$Root, [switch]$Installed) {
         "已核对 $($clientConfig.Count) 个构建值（不输出内容）"
     }
     try {
-        $count = Assert-PackageMatchesStage -StageDir $StagedAppDir -PackageDir $Root -Installed:$Installed -IncludeMdk:$IncludeMdk
+        $count = Assert-PackageMatchesStage -StageDir $StagedAppDir -PackageDir $Root -Installed:$Installed
         Add-Result $Scope 'Clean stage file set and SHA256' $true "$count application files match; no packaged profile/cache/log"
     } catch {
         Add-Result $Scope 'Clean stage file set and SHA256' $false $_.Exception.Message
@@ -466,12 +465,11 @@ $savedEnvironment = @{}
 $locationPushed = $false
 try {
     if (-not $StagedAppDir) {
-        $reference = New-StagedApplicationTree -SourceDir (Join-Path $ProjectRoot 'build/windows/x64/runner/Release') -StageDir (Join-Path $SmokeRoot 'reference') -IncludeMdk:$IncludeMdk
+        $reference = New-StagedApplicationTree -SourceDir (Join-Path $ProjectRoot 'build/windows/x64/runner/Release') -StageDir (Join-Path $SmokeRoot 'reference')
         $StagedAppDir = $reference.Root
     }
     $cleanReference = Get-PackageSelection -SourceDir $StagedAppDir -RejectExcluded
-    $IncludeMdk = Test-PackageRequiresMdk $cleanReference -IncludeMdk:$IncludeMdk
-    Assert-PackageRuntimeFiles $cleanReference -IncludeMdk:$IncludeMdk
+    Assert-PackageRuntimeFiles $cleanReference
     $StagedAppDir = $cleanReference.Root
     $testEnvironment = New-ReleaseTestEnvironment -TestRoot (Join-Path $SmokeRoot 'environment')
     foreach ($name in $testEnvironment.Keys) {

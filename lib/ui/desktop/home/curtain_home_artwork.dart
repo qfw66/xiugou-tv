@@ -131,8 +131,11 @@ ImageProvider? _homePoster(
       urlOverride: overrideUrl,
     ),
   );
-  if (custom == null && overrideUrl != null &&
-      TmdbImageEndpoint.values.any((route) => overrideUrl.startsWith(route.baseUrl))) {
+  if (custom == null &&
+      overrideUrl != null &&
+      TmdbImageEndpoint.values.any(
+        (route) => overrideUrl.startsWith(route.baseUrl),
+      )) {
     return _TmdbHomeBackdrop(Uri.parse(overrideUrl), size);
   }
   final source = custom ?? posterImageProvider(overrideUrl ?? item.pic);
@@ -158,8 +161,8 @@ class _SizedHomePoster extends ImageProvider<(Object, _HomeDecode)> {
     key.$1,
     (buffer, {getTargetSize}) => decode(
       buffer,
-      getTargetSize: (w, h) => _homeTargetSize(w, h, size,
-          originalLimit: getTargetSize?.call(w, h)),
+      getTargetSize: (w, h) =>
+          _homeTargetSize(w, h, size, originalLimit: getTargetSize?.call(w, h)),
     ),
   );
 
@@ -191,6 +194,7 @@ class _Artwork extends StatelessWidget {
     this.preferredImage,
     this.resumeCovers,
     this.hero = false,
+    this.onHeroFrame,
     this.waitingForPreferred = false,
   });
 
@@ -202,8 +206,10 @@ class _Artwork extends StatelessWidget {
     String? feed,
     _HomeDecode decode,
     Future<String?> Function()? load,
-  })? resumeCovers;
+  })?
+  resumeCovers;
   final bool hero;
+  final void Function(ImageInfo?, Alignment)? onHeroFrame;
   final bool waitingForPreferred;
 
   @override
@@ -244,6 +250,7 @@ class _Artwork extends StatelessWidget {
     if (hero) {
       Widget fallback() => _HeroFirstFrame(
         provider: image,
+        onFrame: (frame) => onHeroFrame?.call(frame, const Alignment(0, -.28)),
         builder: (frame, _) => frame == null
             ? placeholder
             : _heroImage(frame, alignment: const Alignment(0, -.28)),
@@ -251,6 +258,8 @@ class _Artwork extends StatelessWidget {
       final still = preferredImage;
       if (still == null) return waitingForPreferred ? placeholder : fallback();
       return _HeroFirstFrame(
+        onFrame: (frame) => onHeroFrame?.call(frame, Alignment.center),
+        acceptFrame: (frame) => frame.image.width > frame.image.height,
         provider: still,
         builder: (frame, settled) {
           if (frame != null && frame.image.width > frame.image.height) {
@@ -265,7 +274,9 @@ class _Artwork extends StatelessWidget {
       return ColoredBox(
         color: p.s2,
         child: _imageWithFallback(
-          image, placeholder, alignment: const Alignment(0, -.28),
+          image,
+          placeholder,
+          alignment: const Alignment(0, -.28),
         ),
       );
     }
@@ -286,19 +297,21 @@ class _Artwork extends StatelessWidget {
     }
 
     final load = covers.load;
-    final detail = load == null ? placeholder : Builder(
-      builder: (_) => FutureBuilder<String?>(
-        future: load(),
-        builder: (_, result) {
-          final pic = result.connectionState == ConnectionState.done
-              ? result.data?.trim()
-              : null;
-          return pic == covers.saved || pic == covers.feed
-              ? placeholder
-              : poster(pic, placeholder);
-        },
-      ),
-    );
+    final detail = load == null
+        ? placeholder
+        : Builder(
+            builder: (_) => FutureBuilder<String?>(
+              future: load(),
+              builder: (_, result) {
+                final pic = result.connectionState == ConnectionState.done
+                    ? result.data?.trim()
+                    : null;
+                return pic == covers.saved || pic == covers.feed
+                    ? placeholder
+                    : poster(pic, placeholder);
+              },
+            ),
+          );
     return ColoredBox(
       color: p.s2,
       child: _imageWithFallback(
@@ -342,10 +355,17 @@ Widget _heroImage(ImageInfo frame, {Alignment alignment = Alignment.center}) =>
 
 /// Uses the same cached decode for checking the dimensions and painting.
 class _HeroFirstFrame extends StatefulWidget {
-  const _HeroFirstFrame({required this.provider, required this.builder});
+  const _HeroFirstFrame({
+    required this.provider,
+    required this.builder,
+    this.onFrame,
+    this.acceptFrame,
+  });
 
   final ImageProvider? provider;
   final Widget Function(ImageInfo?, bool settled) builder;
+  final ValueChanged<ImageInfo?>? onFrame;
+  final bool Function(ImageInfo)? acceptFrame;
 
   @override
   State<_HeroFirstFrame> createState() => _HeroFirstFrameState();
@@ -359,10 +379,17 @@ class _HeroFirstFrameState extends State<_HeroFirstFrame> {
   late final _listener = ImageStreamListener(
     (frame, _) {
       _stopListening();
-      setState(() { _settled = true; _replaceFrame(frame); });
+      widget.onFrame?.call(
+        widget.acceptFrame == null || widget.acceptFrame!(frame) ? frame : null,
+      );
+      setState(() {
+        _settled = true;
+        _replaceFrame(frame);
+      });
     },
     onError: (_, _) {
       _stopListening();
+      if (_frame == null) widget.onFrame?.call(null);
       setState(() => _settled = true);
     },
   );
@@ -376,7 +403,17 @@ class _HeroFirstFrameState extends State<_HeroFirstFrame> {
   @override
   void didUpdateWidget(_HeroFirstFrame oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.provider != oldWidget.provider) _resolve();
+    if (widget.provider != oldWidget.provider) {
+      _resolve();
+    } else if (widget.onFrame != oldWidget.onFrame) {
+      final frame = _frame;
+      widget.onFrame?.call(
+        frame != null &&
+                (widget.acceptFrame == null || widget.acceptFrame!(frame))
+            ? frame
+            : null,
+      );
+    }
   }
 
   void _resolve() {
@@ -388,6 +425,7 @@ class _HeroFirstFrameState extends State<_HeroFirstFrame> {
     _stream = next;
     _settled = next == null;
     if (next == null) {
+      widget.onFrame?.call(null);
       _replaceFrame(null);
     } else {
       // Within the same slide, keep its frame while a new decode size loads.

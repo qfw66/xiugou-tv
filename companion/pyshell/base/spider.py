@@ -26,6 +26,7 @@ import zlib
 from .cache import ScriptCache
 from .local import RuntimeLocal
 from .net import RuntimeNet
+from .outbound_proxy import urllib_proxy_handler
 
 
 def _normalize_url(url):
@@ -155,7 +156,13 @@ class Spider(object):
             ctx.check_hostname = False
             ctx.verify_mode = ssl.CERT_NONE
         try:
-            with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
+            proxy = urllib_proxy_handler()
+            if proxy is None:
+                response = urllib.request.urlopen(req, timeout=timeout, context=ctx)
+            else:
+                opener = urllib.request.build_opener(proxy, urllib.request.HTTPSHandler(context=ctx))
+                response = opener.open(req, timeout=timeout)
+            with response as r:
                 raw = _decompress(r.read(), r.headers.get("Content-Encoding"))
                 return Response(url, r.status, raw, dict(r.headers))
         except urllib.error.HTTPError as e:

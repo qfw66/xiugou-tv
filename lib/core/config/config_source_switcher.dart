@@ -123,7 +123,7 @@ class ConfigSourceSwitcher {
       }
 
       final name = entry.displayName;
-      if (previousRuntime == null) {
+      if (previousRuntime == null || configRepository.currentImportIsAggregate) {
         return ConfigSwitchResult(
           configChanged: true,
           message: '已切换至「$name」',

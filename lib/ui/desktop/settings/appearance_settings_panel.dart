@@ -6,6 +6,11 @@ class AppearancePanel extends StatefulWidget {
   final WallpaperStore wallpaperStore;
   final Future<String?> Function()? pickWallpaperPath;
   final Future<void> Function()? onRestart;
+  final MdblistApiKeyAccount? mdblistApiKeyAccount;
+  final Future<bool> Function()? checkMdblistAuthorization;
+  final Future<void> Function()? onMdblistAuthorize;
+  final ValueListenable<SettingsSection>? activeSection;
+  final Future<void> Function()? onMdblistDisconnect;
 
   const AppearancePanel({
     super.key,
@@ -13,6 +18,11 @@ class AppearancePanel extends StatefulWidget {
     required this.wallpaperStore,
     this.pickWallpaperPath,
     this.onRestart,
+    this.mdblistApiKeyAccount,
+    this.checkMdblistAuthorization,
+    this.onMdblistAuthorize,
+    this.activeSection,
+    this.onMdblistDisconnect,
   });
 
   @override
@@ -134,6 +144,7 @@ class _AppearancePanelState extends State<AppearancePanel> {
                   value: preferences.themeMode,
                   onChanged: _chooseTheme,
                 ),
+                CustomThemeSettingsCard(settingsRepository: widget.settingsRepository),
                 _WallpaperCard(
                   preferences: preferences,
                   store: widget.wallpaperStore,
@@ -151,6 +162,20 @@ class _AppearancePanelState extends State<AppearancePanel> {
                       repo.appearancePreferences.withTmdb(next),
                     );
                   },
+                ),
+                MdblistSettingsCard(
+                  preferences: preferences.mdblist,
+                  onSave: (next) {
+                    final repo = widget.settingsRepository;
+                    return repo.updateAppearancePreferences(
+                      repo.appearancePreferences.withMdblist(next),
+                    );
+                  },
+                  apiKeyAccount: widget.mdblistApiKeyAccount,
+                  checkAuthorization: widget.checkMdblistAuthorization,
+                  authorize: widget.onMdblistAuthorize,
+                  activeSection: widget.activeSection,
+                  disconnect: widget.onMdblistDisconnect,
                 ),
                 const SizedBox(height: 16),
                 DecoratedBox(
@@ -257,7 +282,8 @@ class _AppearanceProfileControlState extends State<AppearanceProfileControl> {
     final requested = _requestedProfile;
     final restart = widget.onRestart;
     final repo = widget.settingsRepository;
-    if (!mounted || requested == null ||
+    if (!mounted ||
+        requested == null ||
         repo.appearancePreferences.profile != requested ||
         !repo.appearanceProfileSaved) {
       return;
@@ -267,16 +293,22 @@ class _AppearanceProfileControlState extends State<AppearanceProfileControl> {
     appMessageKey.currentState?.showConfirmation(
       message: '已保存${requested.label}。是否立即重启？',
       deferLabel: '稍后',
-      action: AppMessageAction(label: '立即重启', onPressed: () {
-        if (repo.appearanceProfileSaved && repo.appearanceRestartRequired &&
-            repo.appearancePreferences.profile == requested) {
-          unawaited(_restartWithMessage(restart));
-        }
-      }),
+      action: AppMessageAction(
+        label: '立即重启',
+        onPressed: () {
+          if (repo.appearanceProfileSaved &&
+              repo.appearanceRestartRequired &&
+              repo.appearancePreferences.profile == requested) {
+            unawaited(_restartWithMessage(restart));
+          }
+        },
+      ),
     );
   }
 
-  static Future<void> _restartWithMessage(Future<void> Function() restart) async {
+  static Future<void> _restartWithMessage(
+    Future<void> Function() restart,
+  ) async {
     try {
       await restart();
     } catch (_) {
@@ -288,7 +320,8 @@ class _AppearanceProfileControlState extends State<AppearanceProfileControl> {
     final repo = widget.settingsRepository;
     if (_saving || profile == repo.appearancePreferences.profile) return;
     _requestedProfile = profile;
-    if (widget.onRestart != null) appMessageKey.currentState?.dismissConfirmation();
+    if (widget.onRestart != null)
+      appMessageKey.currentState?.dismissConfirmation();
     setState(() {
       _saving = true;
       _restoreError = null;
@@ -327,8 +360,12 @@ class _AppearanceProfileControlState extends State<AppearanceProfileControl> {
                 profile.label,
                 key: ValueKey('appearance-profile-${profile.name}'),
                 style: TextStyle(
-                  color: selected == profile ? context.palette.t1 : context.palette.t3,
-                  fontWeight: selected == profile ? FontWeight.w600 : FontWeight.normal,
+                  color: selected == profile
+                      ? context.palette.t1
+                      : context.palette.t3,
+                  fontWeight: selected == profile
+                      ? FontWeight.w600
+                      : FontWeight.normal,
                 ),
               ),
             ),
@@ -355,9 +392,15 @@ class _AppearanceProfileControlState extends State<AppearanceProfileControl> {
                         child: Switch.adaptive(
                           key: const ValueKey('appearance-profile-switch'),
                           value: selected == AppearanceProfile.popular,
-                          onChanged: !enabled ? null : (popular) => unawaited(_choose(
-                            popular ? AppearanceProfile.popular : AppearanceProfile.classic,
-                          )),
+                          onChanged: !enabled
+                              ? null
+                              : (popular) => unawaited(
+                                  _choose(
+                                    popular
+                                        ? AppearanceProfile.popular
+                                        : AppearanceProfile.classic,
+                                  ),
+                                ),
                         ),
                       ),
                     ),

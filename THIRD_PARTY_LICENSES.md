@@ -70,13 +70,13 @@
 | PHP 8.3.36 NTS x64（PHP 站源运行时） | `scripts/setup_php_runtime.ps1` 校验下载后随包放置在 `companion/dist/phpruntime` | PHP License 3.01；扩展与 redist 见随包 `license.txt`、`readme-redist-bins.txt` |
 | libudfread 1.2.0（夸克 UDF 镜像读取） | 编入独立的 Windows 进程 `companion/dist/udf/xiugou-udf.exe`，不链接到 Companion 或播放器 | LGPL-2.1-or-later；同目录含 `COPYING`、完整上游源码归档、适配源码和可重建脚本 |
 | Mozilla CA 证书集 | PHP HTTPS 使用随包 `cacert.pem`，由 curl 官方 CA 提取服务获取 | Mozilla CA 数据条款，来源 `https://curl.se/docs/caextract.html` |
-| MDK 0.40.1（可选 Windows 播放内核） | 入选时随包放在 `mdk/`，含 `mdk.dll` 与 SDK 通知 | MDK SDK 条款（见 §2.1）；本项目为 GPL-3.0 开源软件，按上游"opensource 免费"条款使用 |
-| MDK 的 `ffmpeg-9.dll` | 随 MDK 以独立 DLL 动态加载 | LGPL-2.1-or-later；对应源码按书面提供方式给出，见 §2.1 |
 | Windows Media Foundation | 使用 Windows 系统组件，包内只有本项目接口实现 | 系统组件由 Windows 提供，不将系统 DLL 随包再分发 |
 
 > §1 的 44 个 JAR 是构建/分发输入；§2 的运行时由构建工具获取并随 Windows 二进制包分发，是否进入源码仓库是另一回事。安装包与便携包均应保留对应许可文件。
 
-### 2.1 v1.2.0 可选原生播放器的分发边界
+### 2.1 历史版本的可选原生播放器
+
+以下许可说明和书面源码提供承诺适用于曾随包分发这些组件的版本。当前 Windows 内置播放使用 mpv 和系统 Media Foundation。
 
 - MDK SDK 0.40.1 的授权依据：上游通知原文「Free for opensource softwares, non-commercial softwares, flutter, QtAV donors and contributors.」，原文随包保留在 `mdk/Xiugou-MDK-SDK-notice.txt`。本项目以 GPL-3.0 开源发布，按该条款使用；本清单不把 SDK 重新声明为 GPL-3.0。
 - `ffmpeg-9.dll` 报告 LGPL version 2.1 or later，构建标识 `git-2026-10-25-464fc8c-avbuild`。**书面提供**：对应源码为 FFmpeg 提交 `464fc8c2ed53`（<https://github.com/FFmpeg/FFmpeg/tree/464fc8c2ed53>），Windows 构建脚本见 <https://github.com/wang-bin/avbuild>；自本版发布起三年内，向持有本发行版者提供上述源码副本（含所用构建配置），索取方式见仓库 Issue。许可全文随包在 `licenses/FFmpeg-COPYING.LGPLv2.1`。
@@ -144,3 +144,33 @@ companion/libs/bcprov-jdk18on-1.78.1.jar         → org/bouncycastle/LICENSE.cl
 1. 核对已提交候选时先读取其清单：`$m = git show HEAD:companion/deps.manifest.json | ConvertFrom-Json; $m.count`（本版候选为 43）。工作区未提交的依赖试验不是入包证据。
 2. 对 `$m.files` 中每个路径核对 `Get-Item` 的 `Length` 和 `Get-FileHash -Algorithm SHA256`；不能只核对文件名。
 3. 读取各 JAR 的 Maven 元数据与许可文件，并确认胖 JAR 合并后保留独立 `licenses/` 路径，外部 Node/Python/PHP/JRE 运行时也保留自己的许可。
+
+## 7. 安装向导简体中文翻译
+
+`scripts/ChineseSimplified.isl` 由 Zhenghan Yang（Kira）维护，适用于 Inno Setup 6.5.0+。
+译者[上游仓库](https://github.com/kira-96/Inno-Setup-Chinese-Simplified-Translation)以 MIT 许可分发。
+译文取自 [Inno Setup 官方翻译文件](https://github.com/jrsoftware/issrc/blob/main/Files/Languages/ChineseSimplified.isl)，下载源文件的 SHA-256 为 `E0B0B350E2245F3C5E65586DFE43D574F6E7F06F2261149ABA284954B3FC9A8D`；保留文件内原始署名，许可全文如下：
+
+```text
+MIT License
+
+Copyright (c) 2019 - 2020 kirakira
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

@@ -1,4 +1,5 @@
 import '../../net/site_icon_url.dart';
+import 'source_context.dart';
 
 enum ConfigSourceKind { url, file }
 
@@ -12,6 +13,8 @@ class ConfigSnapshot {
 
   /// 远程配置正文的解析基址，不用于标识或重新请求订阅。
   final String? contentBaseUrl;
+  final bool aggregate;
+  final List<ConfigLeaf> leaves;
 
   ConfigSnapshot({
     required this.rawContent,
@@ -20,10 +23,12 @@ class ConfigSnapshot {
     List<String> depotPath = const [],
     this.sourceIcon,
     this.contentBaseUrl,
-  }) : depotPath = List.unmodifiable(depotPath);
+    this.aggregate = false,
+    List<ConfigLeaf> leaves = const [],
+  }) : depotPath = List.unmodifiable(depotPath), leaves = List.unmodifiable(leaves);
 
   factory ConfigSnapshot.fromJson(Map<String, dynamic> json) {
-    if (json['version'] != 1 || json['rawContent'] is! String) {
+    if (![1, 2].contains(json['version']) || json['rawContent'] is! String) {
       throw const FormatException('当前配置快照格式无效');
     }
     final kind = switch (json['sourceKind']) {
@@ -36,12 +41,36 @@ class ConfigSnapshot {
     if (kind != null && (location is! String || location.trim().isEmpty)) {
       throw const FormatException('当前配置来源位置缺失');
     }
+    final path = json['depotPath'];
+    if ((path != null && (path is! List || path.any((entry) => entry is! String))) ||
+        (json['contentBaseUrl'] != null && json['contentBaseUrl'] is! String)) {
+      throw const FormatException('当前配置快照路径格式无效');
+    }
+    final aggregate = json['version'] == 2 && json['importMode'] == 'aggregate';
+    if (json['version'] == 2 && (!aggregate || json['leaves'] is! List || (json['leaves'] as List).isEmpty)) {
+      throw const FormatException('聚合配置快照格式无效');
+    }
+    final leaves = <ConfigLeaf>[];
+    if (aggregate) {
+      final identities = <String>{};
+      for (final entry in json['leaves'] as List) {
+        if (entry is! Map || entry.keys.any((key) => key is! String)) {
+          throw const FormatException('聚合配置文档格式无效');
+        }
+        final leaf = ConfigLeaf.fromJson(Map<String, dynamic>.from(entry));
+        if (!identities.add(leaf.identity) || leaves.length >= 256) {
+          throw const FormatException('聚合配置文档重复或超过上限');
+        }
+        leaves.add(leaf);
+      }
+    }
     return ConfigSnapshot(
       rawContent: json['rawContent'] as String,
+      aggregate: aggregate,
+      leaves: leaves,
       sourceKind: kind,
       sourceLocation: kind == null ? null : location as String,
-      depotPath:
-          (json['depotPath'] as List<dynamic>?)?.cast<String>() ?? const [],
+      depotPath: path == null ? const [] : (path as List).cast<String>(),
       sourceIcon: resolveSiteIconUrl(json['sourceIcon']),
       contentBaseUrl: switch (json['contentBaseUrl']) {
         final String url => url,
@@ -51,7 +80,9 @@ class ConfigSnapshot {
   }
 
   Map<String, dynamic> toJson() => {
-    'version': 1,
+    'version': aggregate ? 2 : 1,
+    if (aggregate) 'importMode': 'aggregate',
+    if (aggregate) 'leaves': leaves.map((leaf) => leaf.toJson()).toList(),
     'rawContent': rawContent,
     'sourceKind': sourceKind?.name ?? 'paste',
     if (sourceLocation != null) 'sourceLocation': sourceLocation,

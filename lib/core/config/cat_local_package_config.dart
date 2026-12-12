@@ -12,7 +12,9 @@ class _LocalPackageConfig {
   final String? jarRelative;
   final int siteCount;
 
-  static Future<_LocalPackageConfig> select(Map<String, File> files) async {
+  static Future<_LocalPackageConfig> select(
+    Map<String, File> files, Directory directory, String packageId,
+  ) async {
     final documents = <String, _PackageDocument>{};
     final names = files.keys.toList()..sort();
     for (final name in names) {
@@ -33,10 +35,7 @@ class _LocalPackageConfig {
       }
     }
     if (documents.isEmpty) {
-      throw const CatLocalPackageException(
-        '本地包缺少可识别的 JSON 配置入口（站点或多仓清单）。'
-        'JS、JAR 和 MD5 文件需要配套配置；服务端脚本包不能直接作为站点配置导入。',
-      );
+      return _scriptConfig(files, directory, packageId);
     }
 
     // 多仓的本地子配置是被引用的叶子，不与入口清单争夺优先级。
@@ -150,6 +149,54 @@ class _LocalPackageConfig {
       jarRelative: jars.isEmpty ? null : jars.first,
       siteCount: entry.sites.length,
     );
+  }
+
+  static const generatedEntry = 'xiugou-sites.json';
+
+  static Future<_LocalPackageConfig> _scriptConfig(
+    Map<String, File> files, Directory directory, String packageId,
+  ) async {
+    final scripts = <String>[];
+    for (final name in files.keys) {
+      final parts = name.split('/');
+      if (parts.any((part) => part.startsWith('.') ||
+          const {'__MACOSX', '__pycache__', 'node_modules'}.contains(part))) {
+        continue;
+      }
+      final file = parts.last.toLowerCase();
+      if (file == '__init__.py' || file.endsWith('.config.js')) continue;
+      if (file.endsWith('.py') || file.endsWith('.js')) scripts.add(name);
+    }
+    if (scripts.isEmpty) {
+      throw const CatLocalPackageException(
+        '本地包缺少可识别的 JSON 配置入口或 .py、.js 站点脚本。',
+      );
+    }
+    scripts.sort();
+    const entry = generatedEntry;
+    if (files.keys.any((name) => name.toLowerCase() == entry)) {
+      throw const CatLocalPackageException('本地包已有同名文件 xiugou-sites.json，无法生成配置');
+    }
+    final sites = <Map<String, Object>>[];
+    for (final name in scripts) {
+      final suffix = p.posix.extension(name).toLowerCase().substring(1);
+      final identity = sha256.convert(utf8.encode('$packageId/$name'));
+      // Store relative, escaped names so promotion out of staging keeps working.
+      sites.add({
+        'key': 'local-$suffix-$identity',
+        'name': p.posix.basenameWithoutExtension(name),
+        'type': 3,
+        'api': './${name.split('/').map(Uri.encodeComponent).join('/')}',
+        if (suffix == 'js')
+          'ext': {
+            'js': {'localSha256': (await sha256.bind(files[name]!.openRead()).first).toString()},
+          },
+      });
+    }
+    final output = File(p.join(directory.path, entry));
+    await output.create(exclusive: true);
+    await output.writeAsString(jsonEncode({'sites': sites}), flush: true);
+    return _LocalPackageConfig(configRelative: entry, jarRelative: null, siteCount: sites.length);
   }
 
   static bool _isHttp(String value) {

@@ -628,7 +628,7 @@ class _DataBackupCardState extends State<_DataBackupCard> {
   Widget build(BuildContext context) {
     const title = '数据备份与恢复';
     const description =
-        '备份历史、收藏、设置、配置源与直播源等 13 个数据文件；'
+        '备份播放与搜索历史、收藏、轨道偏好、设置、配置源和直播源等数据。'
         '不含窗口状态、JRE / JAR、缓存或日志。备份可能包含订阅地址与令牌，请妥善保管。';
     const exportLabel = '导出备份…';
     const restoreLabel = '从备份恢复…';

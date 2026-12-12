@@ -216,6 +216,24 @@ class _LiveDanmakuLayout extends ChangeNotifier {
         maxPerSecond == _maxPerSecond) {
       return;
     }
+    if (settings.blocklist != _settings.blocklist) {
+      _recent.removeWhere((_, entry) => settings.blocklist.blocks(entry.message.text));
+      _pending.removeWhere((entry) => settings.blocklist.blocks(entry.message.text));
+      if (size == _size && fontSize == _fontSize && fontFamily == _fontFamily &&
+          area == _area && maxPerSecond == _maxPerSecond &&
+          settings == _settings.copyWith(blocklist: settings.blocklist)) {
+        _settings = settings;
+        _active.removeWhere((flight) {
+          if (!settings.blocklist.blocks(flight.entry.message.text)) return false;
+          flight.painter.dispose();
+          return true;
+        });
+        _tails.fillRange(0, _tails.length, null);
+        for (final flight in _active) { _tails[flight.lane] = flight; }
+        notifyListeners();
+        return;
+      }
+    }
     final oldDuration = _settings.scrollDuration;
     final styleChanged = fontSize != _fontSize ||
         fontFamily != _fontFamily ||
@@ -253,7 +271,7 @@ class _LiveDanmakuLayout extends ChangeNotifier {
   }
 
   bool _accepted(LiveDanmakuMessage message) {
-    if (_settings.blockScroll) return false;
+    if (_settings.blockScroll || _settings.blocklist.blocks(message.text)) return false;
     if (_settings.blockColorful &&
         ((message.color & 0xFFFFFF) != 0xFFFFFF ||
             message.colors.take(8).any((color) => (color & 0xFFFFFF) != 0xFFFFFF))) {
@@ -268,11 +286,12 @@ class _LiveDanmakuLayout extends ChangeNotifier {
     // invariant: retained flights + pending entries never exceed 256; a flood
     // also has bounded per-callback work, including batches of filtered text.
     for (final incoming in messages.take(_capacity * 4)) {
-      if (!_accepted(incoming)) continue;
+      if (_settings.blocklist.blocks(incoming.text)) continue;
       final text = String.fromCharCodes(incoming.text.runes.take(_maxTextRunes)).replaceAll(RegExp(r'\s+'), ' ').trim();
       if (text.isEmpty) continue;
       final colors = incoming.colors.length >= 2 ? List<int>.unmodifiable(incoming.colors.take(8)) : const <int>[];
       final message = LiveDanmakuMessage(seq: incoming.seq, text: text, color: incoming.color, colors: colors);
+      if (!_accepted(message)) continue;
       final key = (text, message.color & 0xFFFFFF, colors.join(','));
       final existing = _settings.mergeDuplicates ? _recent[key] : null;
       if (existing != null) {

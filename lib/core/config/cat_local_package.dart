@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
@@ -24,11 +25,15 @@ class CatLocalPackageImporter {
   CatLocalPackageImporter({
     String? dataDirectory,
     CatPackageExtractor? extractor,
+    this.confirmScripts,
   }) : _dataRoot = dataDirectory,
        _unzip = extractor;
 
   /// 解压函数（默认系统 tar）：测试可注入，避免依赖本机 tar。
   final CatPackageExtractor? _unzip;
+
+  /// The file picker confirms script-only imports before publishing any files.
+  final Future<void> Function(int count, {required bool startsService})? confirmScripts;
 
   /// 数据目录根（其下的 `catvod/` 存本地包）；默认当前数据目录。
   final String? _dataRoot;
@@ -48,7 +53,7 @@ class CatLocalPackageImporter {
   /// 条目路径长度上限（Windows 路径限制内）。
   static const int maxPathLength = 200;
 
-  /// 导入压缩包，成功返回选中的 JSON 文件路径。
+  /// 返回可由配置仓库加载的 JSON 或 CatNode 校验入口。
   ///
   /// 失败抛 [CatLocalPackageException]，message 是给用户看的中文原因。
   Future<CatLocalPackageResult> import(String zipPath) async {
@@ -61,7 +66,7 @@ class CatLocalPackageImporter {
     }
     final bytes = await _readArchive(archive);
     final entries = _validatedEntries(bytes);
-    _LocalCatNodePackage.rejectIfPresent(bytes, entries);
+    final node = await _LocalCatNodePackage.read(bytes, entries);
 
     final root = Directory(p.join(_rootPath(), 'catvod'));
     await root.create(recursive: true);
@@ -69,8 +74,28 @@ class CatLocalPackageImporter {
     final staging = Directory(p.join(root.path, '.staging-$pid-${_stamp()}'));
     await staging.create(recursive: true);
     try {
+      if (node != null) {
+        await confirmScripts?.call(2, startsService: true);
+        // Publish only the verified bytes. Do not re-open the original ZIP.
+        for (final member in node.entries) {
+          await File(p.join(staging.path, member.key)).writeAsBytes(member.value, flush: true);
+        }
+        final target = Directory(p.join(root.path, id));
+        await _publish(staging, target);
+        return CatLocalPackageResult(
+          id: id,
+          directory: target.path,
+          configPath: p.join(target.path, 'index.js.md5'),
+          jarPath: '',
+          jarMd5: '',
+          siteCount: 0, // The service enumerates the sites on load.
+        );
+      }
       await (_unzip ?? extractWithSystemTar)(archive, staging);
-      final verified = await _verify(staging, entries: entries);
+      final verified = await _verify(staging, entries: entries, packageId: id);
+      if (verified.configRelative == _LocalPackageConfig.generatedEntry) {
+        await confirmScripts?.call(verified.siteCount, startsService: false);
+      }
       final target = Directory(p.join(root.path, id));
       await _publish(staging, target);
       return CatLocalPackageResult(
@@ -93,7 +118,7 @@ class CatLocalPackageImporter {
   /// Diagnose a directly selected ZIP without extracting or publishing anything.
   static Future<void> checkCatNodeArchive(File archive) async {
     final bytes = await _readArchive(archive);
-    _LocalCatNodePackage.rejectIfPresent(bytes, _validatedEntries(bytes));
+    await _LocalCatNodePackage.read(bytes, _validatedEntries(bytes));
   }
 
   static List<_ZipEntry> _validatedEntries(Uint8List bytes) {
@@ -247,6 +272,7 @@ class CatLocalPackageImporter {
   Future<_VerifiedPackage> _verify(
     Directory packageDir, {
     required List<_ZipEntry> entries,
+    required String packageId,
   }) async {
     final files = <String, File>{};
     await for (final entity in packageDir.list(
@@ -282,7 +308,7 @@ class CatLocalPackageImporter {
       );
     }
 
-    final selected = await _LocalPackageConfig.select(files);
+    final selected = await _LocalPackageConfig.select(files, packageDir, packageId);
     final jarKey = selected.jarRelative;
     return _VerifiedPackage(
       configRelative: selected.configRelative,

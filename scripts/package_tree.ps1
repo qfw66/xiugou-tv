@@ -14,9 +14,6 @@ function Assert-PackagePathIsNotLinked([string]$Path) {
     }
 }
 
-function Get-MdkEntries {
-    'mdk/mdk.dll', 'mdk/ffmpeg-9.dll', 'mdk/Xiugou-MDK-SDK-notice.txt'
-}
 
 function Get-UdfEntries {
     foreach ($file in @('xiugou-udf.exe', 'COPYING', 'libudfread_1.2.0.orig.tar.xz', 'udf_main.c', 'udf_msvc.h', 'build.ps1')) {
@@ -24,12 +21,8 @@ function Get-UdfEntries {
     }
 }
 
-function Test-PackageRequiresMdk($Selection, [switch]$IncludeMdk) {
-    # A non-MDK CMake install can leave an empty mdk/ directory behind.
-    return $IncludeMdk -or [bool]($Selection.Files -like 'mdk/*')
-}
 
-function Get-PackageRequiredEntries([Alias('LocalMdkPreview')][switch]$IncludeMdk) {
+function Get-PackageRequiredEntries {
     @(
         'xiugou_tv.exe', 'flutter_windows.dll', 'libmpv-2.dll',
         'libEGL.dll', 'libGLESv2.dll', 'd3dcompiler_47.dll',
@@ -50,7 +43,6 @@ function Get-PackageRequiredEntries([Alias('LocalMdkPreview')][switch]$IncludeMd
         'companion/dist/phpruntime/ext/php_pdo_sqlite.dll', 'companion/dist/phpruntime/ext/php_pdo_mysql.dll',
         'companion/dist/phpruntime/ext/php_mysqli.dll'
     )
-    if ($IncludeMdk) { Get-MdkEntries }
 }
 
 function Get-PackagePathDisposition([string]$RelativePath, [bool]$IsDirectory) {
@@ -70,13 +62,12 @@ function Get-PackagePathDisposition([string]$RelativePath, [bool]$IsDirectory) {
     if ($RelativePath -match '(^|/)(\.env(\.[^/]*)?|\.git|\.ssh|\.aws|id_rsa|id_ed25519)(/|$)') { return 'Unknown' }
     $license = '(LICENSES?|LICENCE|COPYING|COPYRIGHT|NOTICE|THIRD[_-]PARTY[_-]NOTICES)([._-][^/]+)?'
     if ($IsDirectory) {
-        if ($RelativePath -in @('mdk', 'companion/dist/udf')) { return 'Include' }
+        if ($RelativePath -ieq 'companion/dist/udf') { return 'Include' }
         if ($RelativePath -match '^(data|data/flutter_assets(/.*)?|companion|companion/dist|runtime|runtime/jre)$') { return 'Include' }
         if ($RelativePath -match '^companion/dist/(lib-unidbg|noderuntime|phpruntime|pyshell|pyruntime)(/.*)?$') { return 'Include' }
         if ($RelativePath -match '^runtime/jre/(bin|conf|legal|lib)(/.*)?$') { return 'Include' }
         if ($RelativePath -match '^(licenses|legal)(/.*)?$') { return 'Include' }
     } else {
-        if ($RelativePath -like 'mdk/*' -and $RelativePath -in (Get-MdkEntries)) { return 'Include' }
         if ($RelativePath -like 'companion/dist/udf/*' -and $RelativePath -in (Get-UdfEntries)) { return 'Include' }
         if ($RelativePath -match '^(xiugou_tv\.exe|[^/]+\.dll|native_assets\.json)$' -or $RelativePath -match "^$license$") { return 'Include' }
         if ($RelativePath -match '^data/(app\.so|icudtl\.dat|flutter_assets/.+)$') { return 'Include' }
@@ -108,6 +99,16 @@ function Get-PackageSelection {
             if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
                 throw "Package path is a symlink/junction/reparse point: $rel"
             }
+            if (-not $item.PSIsContainer -and $item.Name -match '^(mdk\.dll|ffmpeg-9\.dll|Xiugou-MDK-SDK-notice\.txt)$') {
+                throw "Unexpected MDK runtime artifact: $rel"
+            }
+            # Older CMake installs may leave this directory empty; never include non-empty MDK output.
+            if ($item.PSIsContainer -and $rel -ieq 'mdk') {
+                if (@(Get-ChildItem -LiteralPath $item.FullName -Force -ErrorAction Stop).Count -gt 0) {
+                    throw "Unexpected MDK runtime artifact: $rel"
+                }
+                continue
+            }
             # Inno creates these itself; they are never accepted as application inputs.
             if ($Installed -and -not $item.PSIsContainer -and $rel -match '^unins000\.(exe|dat|msg)$') { continue }
             $disposition = Get-PackagePathDisposition $rel $item.PSIsContainer
@@ -125,11 +126,10 @@ function Get-PackageSelection {
     [pscustomobject]@{ Root = $root; Files = $files.ToArray(); Excluded = $excluded.ToArray() }
 }
 
-function Assert-PackageRuntimeFiles($Selection, [Alias('LocalMdkPreview')][switch]$IncludeMdk) {
+function Assert-PackageRuntimeFiles($Selection) {
     $present = @{}
     foreach ($rel in $Selection.Files) { $present[$rel] = $true }
-    $requireMdk = Test-PackageRequiresMdk $Selection -IncludeMdk:$IncludeMdk
-    $required = @(Get-PackageRequiredEntries -IncludeMdk:$requireMdk)
+    $required = @(Get-PackageRequiredEntries)
     if ($Selection.Files -like 'companion/dist/udf/*') { $required += @(Get-UdfEntries) }
     foreach ($rel in $required) {
         if (-not $present.ContainsKey($rel)) { throw "Required package runtime missing: $rel" }
@@ -144,8 +144,7 @@ function New-StagedApplicationTree {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)][string]$SourceDir,
-        [Parameter(Mandatory = $true)][string]$StageDir,
-        [Alias('LocalMdkPreview')][switch]$IncludeMdk
+        [Parameter(Mandatory = $true)][string]$StageDir
     )
     $source = [System.IO.Path]::GetFullPath($SourceDir).TrimEnd('\', '/')
     $stage = [System.IO.Path]::GetFullPath($StageDir).TrimEnd('\', '/')
@@ -156,7 +155,7 @@ function New-StagedApplicationTree {
     Assert-PackagePathIsNotLinked $stage
     if (Test-Path -LiteralPath $stage) { throw "Application stage must be new (no cleanup/overwrite): $stage" }
     $selection = Get-PackageSelection -SourceDir $source
-    Assert-PackageRuntimeFiles $selection -IncludeMdk:$IncludeMdk
+    Assert-PackageRuntimeFiles $selection
     [void][System.IO.Directory]::CreateDirectory($stage)
     foreach ($rel in $selection.Files) {
         $destination = Join-Path $stage $rel
@@ -170,11 +169,10 @@ function Write-PackageInnoFileList {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)][string]$StageDir,
-        [Parameter(Mandatory = $true)][string]$DestinationPath,
-        [Alias('LocalMdkPreview')][switch]$IncludeMdk
+        [Parameter(Mandatory = $true)][string]$DestinationPath
     )
     $selection = Get-PackageSelection -SourceDir $StageDir -RejectExcluded
-    Assert-PackageRuntimeFiles $selection -IncludeMdk:$IncludeMdk
+    Assert-PackageRuntimeFiles $selection
     $destination = [System.IO.Path]::GetFullPath($DestinationPath)
     if ($destination.StartsWith($selection.Root + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Inno file list must be outside the application tree.' }
     if (Test-Path -LiteralPath $destination) { throw "Inno file list already exists: $destination" }
@@ -192,13 +190,12 @@ function Assert-PackageMatchesStage {
     param(
         [Parameter(Mandatory = $true)][string]$StageDir,
         [Parameter(Mandatory = $true)][string]$PackageDir,
-        [switch]$Installed,
-        [Alias('LocalMdkPreview')][switch]$IncludeMdk
+        [switch]$Installed
     )
     $expected = Get-PackageSelection -SourceDir $StageDir -RejectExcluded
     $actual = Get-PackageSelection -SourceDir $PackageDir -RejectExcluded -Installed:$Installed
-    Assert-PackageRuntimeFiles $expected -IncludeMdk:$IncludeMdk
-    Assert-PackageRuntimeFiles $actual -IncludeMdk:$IncludeMdk
+    Assert-PackageRuntimeFiles $expected
+    Assert-PackageRuntimeFiles $actual
     $difference = @(Compare-Object -ReferenceObject $expected.Files -DifferenceObject $actual.Files)
     if ($difference.Count -gt 0) { throw "Package file set differs from stage: $(($difference | Select-Object -First 8 | ForEach-Object { $_.InputObject }) -join ', ')" }
     foreach ($rel in $expected.Files) {

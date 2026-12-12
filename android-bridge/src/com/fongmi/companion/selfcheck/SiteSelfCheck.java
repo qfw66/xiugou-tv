@@ -62,6 +62,7 @@ public final class SiteSelfCheck {
 
         for (JSONObject site : sites) {
             String key = site.optString("key", "");
+            String originalKey = site.optString("originalKey", key);
             String api = site.optString("api", "");
             String ext = site.optString("ext", "");
             String jar = site.optString("jar", "");
@@ -83,7 +84,7 @@ public final class SiteSelfCheck {
                 future = PROBE_POOL.submit(() -> {
                     String previous = CallRegistry.bind(probeTag);
                     try {
-                        return probeSite(loader, key, api, ext, jar, maxCategories);
+                        return probeSite(loader, key, originalKey, api, ext, jar, maxCategories);
                     } finally {
                         CallRegistry.unbind(previous);
                     }
@@ -153,13 +154,13 @@ public final class SiteSelfCheck {
         String stage;
     }
 
-    private static Probe probeSite(DexSpiderLoader loader, String key, String api,
+    private static Probe probeSite(DexSpiderLoader loader, String key, String originalKey, String api,
                                    String ext, String jar, int maxCategories) {
         ParseStage.begin("selfcheck:" + key);
         Probe p = new Probe();
         Spider spider;
         try {
-            spider = loader.getSpider(key, api, ext, jar);
+            spider = loader.getSpider(key, originalKey, api, ext, jar);
         } catch (Throwable t) {
             p.stage = currentStage();
             p.error = t.getClass().getSimpleName() + ": " + trim(t.getMessage(), 120);

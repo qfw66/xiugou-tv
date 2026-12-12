@@ -21,31 +21,43 @@ import java.io.FileOutputStream;
 import java.io.InputStreamReader;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.Base64;
 
 /** 执行真实载荷注册的原生方法，unidbg 不进入主服务的类加载路径。 */
 public final class FishNativeMain {
     private static final String PACKAGE = "com.fongmi.android.tv";
+    private static final String FILES_DIR = "/data/user/0/" + PACKAGE + "/files";
 
     public static void main(String[] args) throws Exception {
-        if (args.length != 3) throw new IllegalArgumentException("FishNativeMain <payload> <sha256> <rootfs>");
+        boolean wuyi = args.length == 4 && "wuyi".equals(args[3]);
+        if (args.length != 3 && !wuyi) throw new IllegalArgumentException("FishNativeMain <payload> <sha256> <rootfs> [wuyi]");
         PrintStream protocol = new PrintStream(new FileOutputStream(FileDescriptor.out), true, "UTF-8");
         System.setOut(System.err);
         File payload = new File(args[0]);
-        var library = FishNativeService.verifiedLibrary(payload, args[1]);
-        File so = NativeCache.materialize("FishGuard-v8.so", new ByteArrayInputStream(library.bytes()));
-        if (!library.digest().equals(FishNativeService.sha256(so))) {
-            throw new IllegalStateException("Fish 原生缓存内容校验失败，请清除损坏的缓存后重新加载配置");
+        var library = wuyi ? WuyiNativeService.verifiedLibrary(payload, args[1])
+                : FishNativeService.verifiedLibrary(payload, args[1]);
+        File so = null;
+        File root = new File(args[2]);
+        if (wuyi) {
+            Files.createDirectories(root.toPath().resolve(FILES_DIR.substring(1)));
+        } else {
+            so = NativeCache.materialize("FishGuard-v8.so", new ByteArrayInputStream(library.bytes()));
+            if (!library.digest().equals(FishNativeService.sha256(so))) {
+                throw new IllegalStateException("Fish 原生缓存内容校验失败，请清除损坏的缓存后重新加载配置");
+            }
         }
-        try (AndroidEmulator emulator = AndroidEmulatorBuilder.for64Bit().setProcessName(PACKAGE).setRootDir(new File(args[2])).build()) {
+        try (AndroidEmulator emulator = AndroidEmulatorBuilder.for64Bit().setProcessName(PACKAGE).setRootDir(root).build()) {
             emulator.getMemory().setLibraryResolver(new AndroidResolver(23));
             VM vm = emulator.createDalvikVM(payload);
-            vm.setJni(new FishJni());
+            vm.setJni(new FishJni(wuyi));
             vm.setVerbose(false);
-            DalvikModule module = vm.loadLibrary(so, true);
+            // Wuyi 直接加载已校验的字节，不再从可替换的磁盘路径读取原生库。
+            DalvikModule module = wuyi ? vm.loadLibrary(WuyiNativeService.LIBRARY_NAME, library.bytes(), true)
+                    : vm.loadLibrary(so, true);
             module.callJNI_OnLoad(emulator);
-            DvmClass target = vm.resolveClass("com/github/catvod/utils/FishNative");
-            target.callStaticJniMethod(emulator, "register()V");
+            DvmClass target = vm.resolveClass(wuyi ? WuyiNativeService.NATIVE_CLASS.replace('.', '/') : "com/github/catvod/utils/FishNative");
+            if (!wuyi) target.callStaticJniMethod(emulator, "register()V");
             protocol.println(FishNativeService.FRAME + "READY");
             BufferedReader input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
             String line;
@@ -89,7 +101,8 @@ public final class FishNativeMain {
                     }
                     protocol.println(FishNativeService.FRAME + "OK\t" + result);
                 } catch (Exception invalid) {
-                    System.err.println("[FishNative] 原生调用失败: " + invalid.getClass().getName());
+                    if (wuyi) logWuyiFailure(invalid);
+                    else System.err.println("[FishNative] 原生调用失败: " + invalid.getClass().getName());
                     protocol.println(FishNativeService.FRAME + "ERR");
                 }
             }
@@ -98,7 +111,18 @@ public final class FishNativeMain {
 
     private static String b64(byte[] bytes) { return Base64.getEncoder().encodeToString(bytes); }
 
+    private static void logWuyiFailure(Exception error) {
+        // 未实现的 JNI 回调以签名作为异常消息。不要记录普通异常消息或调用参数。
+        String callback = error instanceof UnsupportedOperationException ? error.getMessage() : null;
+        String detail = callback != null && callback.matches("[\\w/$]+->[\\w/$;()<>:\\[]{1,512}") ? ": " + callback : "";
+        System.err.println("[WuyiNative] 原生调用失败: " + error.getClass().getName() + detail);
+    }
+
     private static final class FishJni extends AbstractJni {
+        private final boolean wuyi;
+
+        FishJni(boolean wuyi) { this.wuyi = wuyi; }
+
         @Override
         public DvmObject<?> callStaticObjectMethod(BaseVM vm, DvmClass owner, String signature, VarArg args) {
             if ("com/github/catvod/spider/Init->context()Landroid/app/Application;".equals(signature)) {
@@ -109,13 +133,14 @@ public final class FishNativeMain {
 
         @Override
         public DvmObject<?> callObjectMethod(BaseVM vm, DvmObject<?> receiver, String signature, VarArg args) {
-            if (signature.endsWith("->getFilesDir()Ljava/io/File;")) {
-                return vm.resolveClass("java/io/File").newObject("/data/user/0/" + PACKAGE + "/files");
+            if (wuyi ? "android/app/Application->getFilesDir()Ljava/io/File;".equals(signature)
+                    : signature.endsWith("->getFilesDir()Ljava/io/File;")) {
+                return vm.resolveClass("java/io/File").newObject(FILES_DIR);
             }
             if ("java/io/File->getAbsolutePath()Ljava/lang/String;".equals(signature)) {
                 return new StringObject(vm, String.valueOf(receiver.getValue()));
             }
-            if (signature.endsWith("->getPackageName()Ljava/lang/String;")) return new StringObject(vm, PACKAGE);
+            if (!wuyi && signature.endsWith("->getPackageName()Ljava/lang/String;")) return new StringObject(vm, PACKAGE);
             return super.callObjectMethod(vm, receiver, signature, args);
         }
     }

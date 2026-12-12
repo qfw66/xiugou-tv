@@ -53,7 +53,7 @@ class NetworkPreferences {
   /// 自定义 DoH 地址（仅 [dohProvider] 为 [custom] 时生效；切走后保留以便切回）
   final String customDohUrl;
 
-  /// [OutboundProxyMode.legacy] 保留各请求既有的代理策略，不等同于强制直连。
+  /// [OutboundProxyMode.legacy] 保留各请求既有的代理路径，不等同于强制系统代理或直连。
   final OutboundProxyMode proxyMode;
 
   /// 手动 HTTP 代理的 `host:port`；切换模式时保留有效地址。

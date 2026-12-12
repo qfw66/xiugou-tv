@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:path/path.dart' as p;
+import '../api/netdisk_public_share.dart';
 import '../player/models/player_state.dart';
 
 /// 将显式输入转换为可播放媒体，不自动读取剪贴板或保存数据。
@@ -15,6 +16,7 @@ class PushInputResolver {
     String input, {
     String? title,
     Map<String, String> headers = const {},
+    bool webDav = false,
   }) async {
     final value = _unquote(input.trim());
     if (value.isEmpty || value.contains(RegExp(r'[\x00-\x1f]'))) {
@@ -23,6 +25,9 @@ class PushInputResolver {
     final separator = value.indexOf('|');
     final address =
         (separator < 0 ? value : value.substring(0, separator)).trim();
+    if (!webDav && publicNetdiskShareAddress(address) != null) {
+      throw const FormatException('网盘分享需要通过推送站解析，请选择分享地址');
+    }
     final requestHeaders = <String, String>{};
     void addHeaders(Map<String, String> values) {
       for (final entry in values.entries) {
@@ -78,7 +83,8 @@ class PushInputResolver {
           segments.length < 2 ||
           segments.any((part) => part.contains(RegExp(r'[/\\\x00]')))) {
         throw const FormatException(
-            '请输入不含凭据的 smb://服务器/共享名/文件，先在 Windows 中登录共享');
+          '请输入不含凭据的 smb://服务器/共享名/文件，先在 Windows 中登录共享',
+        );
       }
       uri = Uri(scheme: 'file', host: uri.host, pathSegments: segments);
     }
@@ -100,7 +106,8 @@ class PushInputResolver {
         throw const FormatException('本地或共享文件不使用 HTTP 请求头');
       }
       if (!isMediaFileName(
-          uri.pathSegments.isEmpty ? '' : uri.pathSegments.last)) {
+        uri.pathSegments.isEmpty ? '' : uri.pathSegments.last,
+      )) {
         throw const FormatException('请选择视频或音频文件，不支持目录、快捷方式和程序文件');
       }
       try {
@@ -126,7 +133,7 @@ class PushInputResolver {
             'rtsp',
             'rtsps',
             'udp',
-            'rtp'
+            'rtp',
           }.contains(uri.scheme) ||
           uri.host.isEmpty ||
           (uri.hasPort && (uri.port < 1 || uri.port > 65535))) {
@@ -137,8 +144,10 @@ class PushInputResolver {
         final parts = uri.userInfo.split(':');
         final username = Uri.decodeComponent(parts.first);
         final password = Uri.decodeComponent(parts.skip(1).join(':'));
-        requestHeaders.putIfAbsent('Authorization',
-            () => 'Basic ${base64Encode(utf8.encode('$username:$password'))}');
+        requestHeaders.putIfAbsent(
+          'Authorization',
+          () => 'Basic ${base64Encode(utf8.encode('$username:$password'))}',
+        );
         uri = uri.replace(userInfo: '');
       }
     }
@@ -153,13 +162,37 @@ class PushInputResolver {
     );
   }
 
+  /// Pasted share notices may put the public extraction code on the next line.
+  /// Stop at the next candidate, so two shares never borrow each other's code.
+  static final _code = RegExp(
+    r'^\s*[，,。；;）)]*\s*(?:提取码|访问码|密码)\s*[:：]?\s*([a-zA-Z0-9_-]{1,12})(?![a-zA-Z0-9_-])',
+  );
+
+  NetdiskShareLink? selectedShare(String input) {
+    final value = _unquote(input.trim());
+    final direct = publicNetdiskShareAddress(value);
+    if (direct != null) return direct;
+    if (value.startsWith('{') || value.startsWith('[')) return null;
+    final firstToken = value.split(RegExp(r'[\s，。；]')).first;
+    if (Uri.tryParse(firstToken)?.hasScheme == true &&
+        publicNetdiskShareAddress(firstToken) == null) {
+      return null;
+    }
+    if (_windowsPath.hasMatch(value) || value.contains('|')) return null;
+    final candidates = extractCandidates(value);
+    return candidates.length == 1
+        ? publicNetdiskShareAddress(candidates.single)
+        : null;
+  }
+
   List<String> extractCandidates(String text) {
     final candidates = <String>{};
     final links = RegExp(
-      r'''(?:https?|rtmps?|rtsps?|udp|rtp|file|smb|magnet):[^\s<>"']+''',
+      r'''(?:https?|rtmps?|rtsps?|udp|rtp|file|smb|magnet):[^\s<>"'，。；！？、（）]+|(?<![\w./@?&=%-])(?:[a-z0-9-]+\.)+[a-z]+/[^\s<>"'，。；！？、（）]+''',
       caseSensitive: false,
     );
-    for (final rawLine in text.split(RegExp(r'\r?\n'))) {
+    final lines = text.split(RegExp(r'\r?\n'));
+    for (final (index, rawLine) in lines.indexed) {
       final line = _unquote(rawLine.trim());
       if (line.isEmpty) continue;
       if (_windowsPath.hasMatch(line) ||
@@ -176,6 +209,23 @@ class PushInputResolver {
         while (value.endsWith(']') &&
             ']'.allMatches(value).length > '['.allMatches(value).length) {
           value = value.substring(0, value.length - 1);
+        }
+        final share = publicNetdiskShareAddress(value);
+        if (share != null) {
+          final tail = '${line.substring(match.end)}\n${index + 1 < lines.length ? lines[index + 1] : ''}';
+          final code = _code.firstMatch(tail)?[1];
+          final uri = Uri.parse(share.url);
+          final hasCode = RegExp(
+            r'[?&](?:pwd|passcode|password|accessCode)=',
+          ).hasMatch(share.url);
+          if (code != null && !hasCode) {
+            value =
+                '${share.url}${(uri.hasFragment ? uri.fragment.contains('?') : uri.hasQuery) ? '&' : '?'}pwd=$code';
+          } else {
+            value = share.url;
+          }
+        } else if (!value.contains(':')) {
+          continue;
         }
         candidates.add(value);
       }
@@ -212,8 +262,9 @@ class PushInputResolver {
     'wma',
   };
 
-  static bool isMediaFileName(String name) => mediaExtensions
-      .contains(p.extension(name).toLowerCase().replaceFirst('.', ''));
+  static bool isMediaFileName(String name) => mediaExtensions.contains(
+        p.extension(name).toLowerCase().replaceFirst('.', ''),
+      );
 
   static final _windowsPath = RegExp(r'^(?:[A-Za-z]:[\\/]|\\\\|//)');
 

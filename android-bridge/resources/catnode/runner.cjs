@@ -30,6 +30,39 @@ let configurationGeneration = 0;
 let flushProfile = async () => {};
 const siteRevisions = new Map();
 const pendingRequests = new Set();
+// Node's environment flag covers default clients, not bundle-owned Agents.
+function applyOutboundProxy(transport) {
+  const Agent = transport.Agent;
+  const proxyEnv = {http_proxy: process.env.http_proxy, https_proxy: process.env.https_proxy,
+    no_proxy: process.env.no_proxy};
+  const withPolicy = options => ({...options, proxyEnv});
+  transport.Agent = new Proxy(Agent, {
+    construct(target, [options], newTarget) {
+      return Reflect.construct(target, [withPolicy(options)], newTarget);
+    },
+    apply(target, receiver, [options]) {
+      return Reflect.apply(target, receiver, [withPolicy(options)]);
+    },
+  });
+  const request = transport.request;
+  transport.request = function (...args) {
+    const first = args[0];
+    const index = typeof first === 'string' || first instanceof URL ? 1 : 0;
+    const options = args[index];
+    if (options?.agent === false) args[index] = {...options, agent: new transport.Agent()};
+    return request.apply(this, args);
+  };
+  transport.get = function (...args) {
+    const request = transport.request(...args);
+    request.end();
+    return request;
+  };
+}
+if (process.env.XIUGOU_OUTBOUND_PROXY_MODE) {
+  applyOutboundProxy(http);
+  applyOutboundProxy(require('node:https'));
+}
+
 // Bundles also reach the host callback through a loopback HTTP bridge. Carry
 // correlation only to that bridge; never send host request IDs to upstreams.
 const nativeRequest = http.request;
@@ -122,10 +155,35 @@ async function stop() {
   exit(failed ? 1 : 0);
 }
 
+// The pinned service unpacks an embedded IPTV module into writable state and reuses it on restart.
+// Check the actual module source, not the version marker or a separate pre-load read.
+function restrictLocalModules(bundle, config, state, pins) {
+  const {pathToFileURL} = require('node:url');
+  const approved = new Map([
+    [pathToFileURL(bundle).href, pins.script],
+    [pathToFileURL(config).href, pins.config],
+    [pathToFileURL(path.join(state, 'iptv-full', 'app', 'bundle.cjs')).href,
+      'fa16623d55ee1dba156407848e2a82ef1ab12c56b8ef25b6348247e0def4a15b'],
+  ]);
+  require('node:module').registerHooks({
+    load(url, context, next) {
+      if (url.startsWith('node:')) return next(url, context);
+      const expected = approved.get(url);
+      if (!expected) throw new Error('Unapproved local Cat module');
+      const result = next(url, context);
+      if (result.source == null || createHash('sha256').update(result.source).digest('hex') !== expected) {
+        throw new Error('Local Cat module checksum mismatch');
+      }
+      return result;
+    },
+  });
+}
+
 async function boot(input) {
   const state = path.resolve(input.state);
   const bundle = path.resolve(input.bundle);
   const configFile = path.resolve(input.config);
+  if (input.localPins) restrictLocalModules(bundle, configFile, state, input.localPins);
   profileAdapter = createHash('md5').update(fs.readFileSync(bundle)).digest('hex') ===
       'f0c67ae0db9c1310589065c6b473ded9';
   fs.mkdirSync(state, {recursive: true});

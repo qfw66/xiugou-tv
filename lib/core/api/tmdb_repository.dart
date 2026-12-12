@@ -495,6 +495,39 @@ class TmdbRepository {
     if (page > 1) 'page': '$page',
   }, cancel);
 
+  /// Search-as-you-type only needs titles from the first page.
+  Future<List<String>> suggestTitles(
+    String input,
+    TmdbPreferences settings, {
+    required CancelToken cancel,
+  }) async {
+    final query = input.trim();
+    if (!_searchableTitle(query) || cancel.isCancelled) return const [];
+    final keys = _keyFor(settings);
+    if (keys == null) throw StateError('TMDB 凭据不可用');
+    final api = await _apiFor(settings, null, cancel);
+    if (cancel.isCancelled) return const [];
+    if (api == null) throw StateError('TMDB 线路不可用');
+    final page = await _search(api, keys, query, 1, cancel);
+    if (cancel.isCancelled) return const [];
+    final results = page?['results'];
+    if (results is! List) throw const FormatException('TMDB 搜索响应无效');
+    final titles = <String>[];
+    final seen = <String>{};
+    for (final row in _rows(results)) {
+      final fields = switch (row['media_type']) {
+        'tv' => ('name', 'original_name'),
+        'movie' => ('title', 'original_title'),
+        _ => null,
+      };
+      if (fields == null) continue;
+      final localized = _text(row[fields.$1]);
+      final title = localized.isEmpty ? _text(row[fields.$2]) : localized;
+      if (title.isNotEmpty && seen.add(title.toLowerCase())) titles.add(title);
+    }
+    return titles;
+  }
+
   Future<TmdbMovie?> lookup(
     VodItem item,
     TmdbPreferences settings, {

@@ -15,21 +15,26 @@ import '../../../core/player/models/player_settings.dart';
 import '../../../core/player/models/player_state.dart';
 import '../../../core/player/models/track_info.dart';
 import '../../../core/player/mpv_player_engine.dart';
+import '../../../core/player/playback_cache.dart';
 import '../../../core/player/playback_intent.dart';
 import '../../../core/player/playback_commands.dart';
 import '../../../core/player/seek_recovery_controller.dart';
+import '../../../core/player/timeline_thumbnail.dart';
 import '../../../core/segments/segment_models.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
 import '../../theme/app_theme.dart';
 import '../keyboard/player_shortcuts.dart';
+import 'danmaku_blocklist_dialog.dart';
 import 'danmaku_layer.dart';
 import 'danmaku_search_dialog.dart';
 import 'danmaku_settings_panel.dart';
 import 'episode_drawer.dart';
+import 'hls_ad_panel.dart';
 import 'playback_preparing_overlay.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/horizontal_scroll_area.dart';
+import '../widgets/app_message.dart';
 import '../dialogs/app_dialog.dart';
 import '../widgets/live_indicator.dart';
 import '../window/desktop_window_manager.dart';
@@ -40,6 +45,7 @@ import 'player_focus_guard.dart';
 import 'playback_error_panel.dart';
 import 'playback_info_overlay.dart';
 import 'player_osd_overlay.dart';
+import 'player_corner_osd.dart';
 import 'player_video_brightness_control.dart';
 import 'live_source_picker.dart';
 import 'playback_mode_badge.dart';
@@ -49,6 +55,9 @@ import 'playback_source_nav.dart';
 import 'player_source_switch_actions.dart';
 import 'local_subtitle_picker.dart';
 import 'subtitle_scale_menu.dart';
+import 'player_mini_progress.dart';
+import 'skip_marker_action.dart';
+import 'timeline_thumbnail_preview.dart';
 
 export 'playback_source_nav.dart';
 
@@ -463,8 +472,12 @@ class DesktopVideoPlayer extends ConsumerStatefulWidget {
   /// §51 底栏隐藏后是否显示贴底细进度线（设置中心「播放页」开关，实时生效）。
   final bool showMiniProgress;
 
+  /// 是否显示 HLS 广告识别区间及悬停标签，实时生效。
+  final bool showHlsAdTimeline;
+
   /// 控制条显示时在左上角显示当前视频宽高。默认关闭。
   final bool showResolution;
+  final CornerOsdSettings cornerOsd;
 
   /// 主快进键长按时的临时倍速（`PlayerSettings.holdRate`，实时生效）。
   final double holdRate;
@@ -517,7 +530,9 @@ class DesktopVideoPlayer extends ConsumerStatefulWidget {
     required this.windowManager,
     this.hideWindowTitleBar = true,
     this.showMiniProgress = true,
+    this.showHlsAdTimeline = true,
     this.showResolution = false,
+    this.cornerOsd = CornerOsdSettings.defaults,
     this.holdRate = PlayerSettings.defaultHoldRate,
     this.onHoldBaseRateChanged,
     this.shortcuts = PlayerShortcutBindings.defaults,
@@ -577,6 +592,22 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
   late PlayerFocusGuard _focusGuard;
   late int _panelFocusRevision;
   final OsdController _osdController = OsdController();
+  StreamSubscription<Duration>? _adNotices;
+
+  void _listenForAdSkips() {
+    unawaited(_adNotices?.cancel());
+    try {
+      _adNotices = widget.playerEngine.hlsAds.skipped.listen((length) {
+        if (!mounted || widget.preparing != null) return;
+        final seconds = (length.inMilliseconds / 1000).toStringAsFixed(2)
+            .replaceFirst(RegExp(r'\.?0+$'), '');
+        _osdController.show(Icons.fast_forward_rounded, '已跳过广告 · $seconds 秒',
+            duration: const Duration(seconds: 3));
+      });
+    } on UnimplementedError {
+      // A video-only test adapter may omit the HLS session.
+    }
+  }
 
   bool _showControls = true;
   bool _showPlaybackInfo = false;
@@ -677,6 +708,7 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
 
   /// 进度条悬停态（B5：悬停加粗，200ms 过渡）。
   bool _progressHovered = false;
+  final _miniHover = ValueNotifier<double?>(null);
 
   /// 视轨菜单最近一次成功选择（`auto` / `no` / `video:<id>`），用于关闭态勾选。
   String? _videoSelectionOverride;
@@ -765,6 +797,7 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
   @override
   void initState() {
     super.initState();
+    _listenForAdSkips();
     _focusGuard = ref.read(desktopControlsProvider).focusGuard;
     _panelFocusRevision = _focusGuard.revision;
     _registeredBindings = ref.read(desktopControlsProvider).registeredBindings;
@@ -862,6 +895,7 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
   @override
   void didUpdateWidget(covariant DesktopVideoPlayer oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.playerEngine != widget.playerEngine) _listenForAdSkips();
     if (oldWidget.shortcuts != widget.shortcuts) _holdGesture.cancel();
     if (widget.episodeNav?.switching == true &&
         oldWidget.episodeNav?.switching != true) {
@@ -939,6 +973,7 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
 
   @override
   void dispose() {
+    unawaited(_adNotices?.cancel());
     _registeredBindings.removeListener(_onRegisteredBindingsChanged);
     _holdGesture.dispose();
     _lifecycleListener?.dispose();
@@ -960,6 +995,7 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
     _bottomBarFocusNode.dispose();
     _pillFocusNode.removeListener(_onChromeFocusChanged);
     _pillFocusNode.dispose();
+    _miniHover.dispose();
     _focusNode.dispose();
     _osdController.dispose();
     super.dispose();
@@ -1069,13 +1105,19 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
   /// §37：指针位置决定显隐 —— 只认顶 / 底热区，画面中部移动不再唤起。
   void _onChromeHover(Offset localPosition) {
     _onPointerMoved();
+    final size = context.size;
+    if (size == null) return;
+    // Preserve the passive mini track's hover as the bottom controls slide in.
+    _miniHover.value = widget.showMiniProgress &&
+        (!_chromeVisible || _miniHover.value != null) &&
+        localPosition.dy >= size.height - PlayerMiniProgressTrack.trackHeight && size.width > 0
+        ? (localPosition.dx / size.width).clamp(0.0, 1.0)
+        : null;
     // PiP 小窗保留旧口径：窗口只有 400×225，热区化会让整窗都是热区。
     if (widget.windowManager.isPipNotifier.value) {
       _onUserActivity();
       return;
     }
-    final size = context.size;
-    if (size == null) return;
     final inZone =
         _pointerOnPill ||
         localPosition.dy <= _topChromeZone ||
@@ -1095,6 +1137,7 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
 
   /// 指针离开播放器（例如移到窗口标题栏）时按「移走就隐藏」处理。
   void _onChromeExit() {
+    _miniHover.value = null;
     if (widget.windowManager.isPipNotifier.value) return;
     _pointerInChrome = false;
     if (_showControls) _scheduleHide(_chromeExitDelay);
@@ -1182,14 +1225,6 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
       unawaited(_requestPlayerFocus(revision: revision));
     }
     _scheduleHide(_chromeExitDelay);
-  }
-
-  void _toggleSkipPanel() {
-    if (_panelPage == _PlayerPage.skip) {
-      _closePanel(restoreFocus: true);
-    } else {
-      _openPanel(_PlayerPage.skip);
-    }
   }
 
   void _togglePanel() {
@@ -1343,6 +1378,57 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
     _onUserActivity();
   }
 
+  bool get _skipEditBusy =>
+      widget.preparing != null ||
+      _sourceBusy ||
+      widget.episodeNav?.switching == true ||
+      widget.refreshNav?.busy == true ||
+      widget.sourceSwitchNav?.busy == true;
+
+  SkipMarkerDecision _automaticSkipDecision() => assessSkipMarker(
+    positionMs: widget.playerEngine.position.inMilliseconds,
+    durationMs: widget.playerEngine.duration.inMilliseconds,
+    openingMs: widget.skipNav?.openingMs ?? 0,
+    endingMs: widget.skipNav?.endingMs ?? 0,
+    hasSession:
+        widget.skipNav != null && widget.playerEngine.currentSpec != null,
+    isLive: _isLiveMode,
+    busy: _skipEditBusy || _isDraggingSeek,
+  );
+
+  void _handleAutomaticSkip() {
+    // Read again at click time: tooltip data can predate a seek or a switch.
+    final decision = _automaticSkipDecision();
+    _onUserActivity();
+    if (!decision.allowed) {
+      showAppMessage(decision.message, type: AppMessageType.warning);
+      return;
+    }
+    final nav = widget.skipNav!;
+    if (decision.side == SkipMarkerSide.ending) {
+      nav.onSetEndingAt(decision.positionMs);
+    } else {
+      nav.onSetOpeningAt(decision.positionMs);
+    }
+  }
+
+  Widget _buildAutomaticSkipButton() => _withDuration(
+    (_) => StreamBuilder<Duration>(
+      key: ObjectKey(widget.playerEngine),
+      stream: widget.playerEngine.positionStream,
+      initialData: widget.playerEngine.position,
+      builder: (context, _) => _buildBottomControlTooltip(
+        iconOnly: true,
+        message: _automaticSkipDecision().message,
+        child: _ControlButton(
+          key: const ValueKey('player-bottom-skip'),
+          icon: Icons.flag_outlined,
+          onPressed: _handleAutomaticSkip,
+        ),
+      ),
+    ),
+  );
+
   void _handleOpeningSkip() {
     final nav = widget.skipNav;
     if (nav == null) return;
@@ -1491,7 +1577,7 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
     double fraction,
   ) async {
     final nav = widget.skipNav;
-    if (nav == null) return;
+    if (nav == null || _skipEditBusy) return;
     final focusRevision = _focusGuard.revision;
     final durMs = widget.playerEngine.duration.inMilliseconds;
     final blocked = durMs <= 0;
@@ -1537,7 +1623,7 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
         ),
       ],
     );
-    if (!mounted || choice == null) return;
+    if (!mounted || choice == null || _skipEditBusy) return;
     _onUserActivity(revision: focusRevision);
     if (choice == 0) {
       if (!blocked) nav.onSetOpeningAt(clickedMs);
@@ -1916,6 +2002,26 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
                           key: const ValueKey('player-danmaku-overlay'),
                           child: _buildDanmakuLayer(pip: pip),
                         ),
+                      if (widget.cornerOsd.enabled && widget.preparing == null)
+                        Positioned.fill(
+                          key: const ValueKey('player-corner-osd'),
+                          left: pip ? 6 : 12,
+                          right: _panelOpen ? 364 : (pip ? 6 : 12),
+                          top: !pip && _chromeVisible
+                              ? _topChromeZone + (widget.showResolution ? 30 : 0)
+                              : (pip ? 6 : 12),
+                          bottom: _chromeVisible
+                              ? _bottomChromeHeight
+                              : (pip ? 12 : 36),
+                          child: PlayerCornerOsd(
+                            settings: widget.cornerOsd,
+                            engine: widget.playerEngine,
+                            spec: widget.playerEngine.currentSpec,
+                            title: widget.playbackTitle,
+                            embedded: session != null,
+                            formatDuration: _formatDuration,
+                          ),
+                        ),
                       if (widget.preparing == null)
                         _buildPlaybackStatus(pip: pip),
                     ],
@@ -1935,7 +2041,9 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
                   left: 0,
                   right: 0,
                   child: AnimatedSlide(
-                    offset: _chromeVisible && !pip ? Offset.zero : const Offset(0, -1),
+                    offset: _chromeVisible && !pip
+                        ? Offset.zero
+                        : const Offset(0, -1),
                     duration: _chromeMotion(context, visible: _chromeVisible),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
@@ -1949,8 +2057,13 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
                             descendantsAreFocusable: !pip,
                             child: _PlayerTopBar(
                               key: const ValueKey('player-top-bar'),
-                              title: widget.playbackTitle ?? widget.playerEngine.currentSpec?.title ?? '',
-                              windowManager: _immersive ? widget.windowManager : null,
+                              title:
+                                  widget.playbackTitle ??
+                                  widget.playerEngine.currentSpec?.title ??
+                                  '',
+                              windowManager: _immersive
+                                  ? widget.windowManager
+                                  : null,
                               backKey: canCancelPrepare
                                   ? const ValueKey('player-back-cancel')
                                   : null,
@@ -1969,7 +2082,8 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
                                   ? null
                                   : _PlayerLiveSourceMenu(
                                       nav: widget.liveSourceNav!,
-                                      onMenuOpenChanged: _handleLiveSourceMenuOpen,
+                                      onMenuOpenChanged:
+                                          _handleLiveSourceMenuOpen,
                                     ),
                               facts: pip
                                   ? const SizedBox.shrink()
@@ -1977,23 +2091,22 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
                             ),
                           ),
                         ),
-                        if (!pip && widget.showResolution && !_showPlaybackInfo &&
+                        if (!pip &&
+                            widget.showResolution &&
+                            !_showPlaybackInfo &&
                             widget.preparing == null)
                           Padding(
-                            padding: const EdgeInsets.only(left: 16, top: _topChromeZone - _PlayerTopBar.height),
-                            child: IgnorePointer(child: _buildResolutionBadge()),
+                            padding: const EdgeInsets.only(
+                              left: 16,
+                              top: _topChromeZone - _PlayerTopBar.height,
+                            ),
+                            child: IgnorePointer(
+                              child: _buildResolutionBadge(),
+                            ),
                           ),
                       ],
                     ),
                   ),
-                ),
-
-                // 5. 底栏隐藏时的常驻细进度线（贴窗口底、不可点击；无时长时不可见）
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  child: _buildMiniProgressLine(context),
                 ),
 
                 // 6. 底部播放控制面板
@@ -2059,9 +2172,12 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
                                                     '下一集 (${_shortcutLabel(PlayerShortcutAction.nextEpisode)})',
                                                 onPressed: _handleNextEpisode,
                                               ),
-                                            if (widget.refreshNav case final nav?)
+                                            if (widget.refreshNav
+                                                case final nav?)
                                               _buildEpisodeButton(
-                                                enabled: !nav.busy && widget.preparing == null,
+                                                enabled:
+                                                    !nav.busy &&
+                                                    widget.preparing == null,
                                                 icon: Icons.refresh_rounded,
                                                 tooltip: '刷新播放',
                                                 onPressed: _handleRefresh,
@@ -2090,25 +2206,8 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
                                                 ),
                                               ),
                                             if (!_isLiveMode &&
-                                                (widget.skipNav != null ||
-                                                    widget.segmentsNav != null))
-                                              _buildBottomControlTooltip(
-                                                iconOnly: true,
-                                                message: '片头片尾',
-                                                child: _ControlButton(
-                                                  key: const ValueKey(
-                                                    'player-bottom-skip',
-                                                  ),
-                                                  icon: Icons.flag_outlined,
-                                                  selected:
-                                                      _panelPage ==
-                                                      _PlayerPage.skip,
-                                                  onPressed:
-                                                      widget.preparing == null
-                                                      ? _toggleSkipPanel
-                                                      : null,
-                                                ),
-                                              ),
+                                                widget.skipNav != null)
+                                              _buildAutomaticSkipButton(),
                                             if (!_isLiveMode && session == null)
                                               _buildSpeedSelector(),
                                             if (_hasQualityChoices)
@@ -2126,6 +2225,13 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
                             ),
                     ),
                   ),
+                ),
+                // Passive mini rail and its hover label stay above sliding chrome.
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: _buildMiniProgressLine(context),
                 ),
                 if (!_isLiveMode &&
                     (widget.segmentsNav != null || widget.skipNav != null))
@@ -2292,18 +2398,26 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
     );
   }
 
-  Widget _withBufferedPosition(Widget Function(Duration?) builder) {
-    if (_usingEmbedded) return builder(null);
-    final engine = widget.playerEngine;
+  Widget _withCachedRanges(Widget Function(List<PlaybackCacheRange>) builder) {
+    if (_usingEmbedded ||
+        _skipEditBusy ||
+        widget.playerEngine.currentSpec == null) {
+      return builder(const []);
+    }
+    final Object engine = widget.playerEngine;
+    if (engine is! PlaybackCacheRanges) return builder(const []);
     try {
-      return StreamBuilder<Duration>(
-        key: ObjectKey(engine),
-        stream: engine.bufferStream,
-        initialData: engine.buffer,
-        builder: (_, snapshot) => builder(snapshot.data),
+      return StreamBuilder<List<PlaybackCacheRange>>(
+        key: ValueKey((engine, widget.playerEngine.currentSpec)),
+        stream: engine.cachedRangesStream,
+        initialData: engine.cachedRanges,
+        // A seek can clear the synchronous evidence before the stream delivers
+        // its next event. Draw the current snapshot, not a queued older one.
+        builder: (_, snapshot) =>
+            builder(snapshot.hasError ? const [] : engine.cachedRanges),
       );
     } on UnimplementedError {
-      return builder(null);
+      return builder(const []);
     }
   }
 
@@ -2321,6 +2435,30 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
       initialData: engine.duration,
       builder: (_, snapshot) => builder(snapshot.data ?? Duration.zero),
     );
+  }
+
+  Widget _withAdTimeline(Widget Function(Duration, List<AdTimelineRange>) builder) {
+    final engine = widget.playerEngine;
+    return _withDuration((duration) {
+      try {
+        final ads = engine.hlsAds;
+        return ListenableBuilder(
+          listenable: ads,
+          builder: (_, _) {
+            final report = ads.report;
+            final ranges = widget.showHlsAdTimeline &&
+                    report != null &&
+                    ads.timelineMatches &&
+                    engine.duration == duration
+                ? adTimelineRanges(report.intervals, duration, splice: ads.activeSplice)
+                : const <AdTimelineRange>[];
+            return builder(duration, ranges);
+          },
+        );
+      } on UnimplementedError {
+        return builder(duration, const []);
+      }
+    });
   }
 
   List<SegmentMark> _localSkipMarks(double durationMs) {
@@ -2345,9 +2483,9 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
     // D4：真直播隐藏进度条（不是只禁用）——Slider 的 max 依赖 duration，
     // 直播下常为 1 或滑动窗口长度，位置显示会失真，且会诱导用户拖动。
     if (_isLiveMode) return _buildLiveProgressIndicator();
-    return _withDuration(
-      (duration) => _withBufferedPosition(
-        (buffer) => _withSegmentState(
+    return _withAdTimeline(
+      (duration, adRanges) => _withCachedRanges(
+        (ranges) => _withSegmentState(
           (segments) => StreamBuilder<Duration>(
             key: ObjectKey(widget.playerEngine),
             stream: widget.playerEngine.positionStream,
@@ -2355,13 +2493,23 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
             builder: (context, snapshot) {
               final durMs = duration.inMilliseconds.toDouble();
               final hasDuration = durMs > 0;
-              final positionMs = (snapshot.data ?? Duration.zero).inMilliseconds
-                  .toDouble();
+              final position = snapshot.data ?? Duration.zero;
+              final positionMs = position.inMilliseconds.toDouble();
               final posMs =
                   (_dragSeekPositionMs >= 0 ? _dragSeekPositionMs : positionMs)
                       .clamp(0.0, hasDuration ? durMs : 0.0);
-              final bufferedMs = (buffer?.inMilliseconds.toDouble() ?? 0.0)
-                  .clamp(0.0, hasDuration ? durMs : 0.0);
+              // A dragged thumb may be across a gap from the real playhead.
+              // The slider cannot paint disjoint secondary ranges.
+              final bufferedMs = _isDraggingSeek
+                  ? null
+                  : contiguousPlaybackCacheEnd(
+                      ranges,
+                      position: position,
+                      duration: duration,
+                      completed:
+                          widget.playerEngine.status ==
+                          PlaybackStatus.completed,
+                    )?.inMilliseconds.toDouble();
               final localMarks = _chromeVisible
                   ? _localSkipMarks(durMs)
                   : const <SegmentMark>[];
@@ -2383,7 +2531,7 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
                       trackShape: SegmentTrackShape([
                         ...segmentMarks,
                         ...localMarks,
-                      ]),
+                      ], adRanges: adRanges),
                       thumbShape: const RoundSliderThumbShape(
                         enabledThumbRadius: 7,
                       ),
@@ -2398,18 +2546,17 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
                     ),
                     child: _TimelineHoverPreview(
                       duration: duration,
+                      thumbnailSource: timelineThumbnailSourceFor(widget.playerEngine),
                       formatLabel: _formatDuration,
                       skipMarks: localMarks,
+                      adRanges: adRanges,
                       visible: _chromeVisible,
                       onContextMenu: pip ? null : _showTimelineMenu,
                       child: Slider(
                         key: const ValueKey('player-timeline'),
                         value: posMs,
                         secondaryTrackValue:
-                            bufferedMs > posMs &&
-                                bufferedMs > positionMs &&
-                                widget.playerEngine.status !=
-                                    PlaybackStatus.completed
+                            bufferedMs != null && bufferedMs > posMs
                             ? bufferedMs
                             : null,
                         semanticFormatterCallback: (value) =>
@@ -2473,38 +2620,34 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
 
   Widget _buildMiniProgressLine(BuildContext context) {
     if (_isLiveMode) return const SizedBox.shrink();
-    return _withDuration(
-      (duration) => StreamBuilder<Duration>(
-        key: ObjectKey(widget.playerEngine),
-        stream: widget.playerEngine.positionStream,
-        initialData: widget.playerEngine.position,
-        builder: (context, snapshot) {
-          final durMs = duration.inMilliseconds;
-          if (durMs <= 0) return const SizedBox.shrink();
-          final visible = widget.showMiniProgress && !_chromeVisible;
-          final fraction =
-              (snapshot.data?.inMilliseconds ?? 0).clamp(0, durMs) / durMs;
-          return IgnorePointer(
-            child: TweenAnimationBuilder<double>(
+    return _withAdTimeline(
+      (duration, adRanges) => _withCachedRanges(
+        (ranges) => StreamBuilder<Duration>(
+          key: ValueKey((widget.playerEngine, widget.playerEngine.currentSpec)),
+          stream: widget.playerEngine.positionStream,
+          initialData: widget.playerEngine.position,
+          builder: (context, snapshot) {
+            if (duration <= Duration.zero) return const SizedBox.shrink();
+            final visible = widget.showMiniProgress && !_chromeVisible;
+            return TweenAnimationBuilder<double>(
               key: const ValueKey('player-mini-progress'),
               tween: Tween<double>(end: visible ? 1.0 : 0.0),
               duration: _chromeMotion(context, visible: visible),
-              builder: (context, alpha, _) => SizedBox(
-                height: 3,
-                child: ColoredBox(
-                  color: AppPalette.dark.lineStrong.withValues(alpha: alpha),
-                  child: FractionallySizedBox(
-                    alignment: AlignmentDirectional.centerStart,
-                    widthFactor: fraction,
-                    child: ColoredBox(
-                      color: AppPalette.dark.ink.withValues(alpha: alpha),
-                    ),
-                  ),
+              builder: (context, alpha, _) => ValueListenableBuilder<double?>(
+                valueListenable: _miniHover,
+                builder: (_, fraction, _) => PlayerMiniProgressTrack(
+                  hoverFraction: widget.showMiniProgress ? fraction : null,
+                  position: snapshot.data ?? Duration.zero,
+                  duration: duration,
+                  cachedRanges: ranges,
+                  adRanges: adRanges,
+                  completed: widget.playerEngine.status == PlaybackStatus.completed,
+                  alpha: alpha,
                 ),
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
     );
   }
@@ -2572,7 +2715,7 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
   );
 
   /// 直播没有「总时长」概念：改为「直播 · 已播 mm:ss」，不显示 `pos / dur`。
-  Widget _buildTimeLabel() {
+  Widget _buildTimeLabel({bool wrap = false}) {
     return StreamBuilder<Duration>(
       stream: widget.playerEngine.positionStream,
       initialData: widget.playerEngine.position,
@@ -2587,9 +2730,9 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
             _isLiveMode
                 ? '直播 · 已播 ${_formatDuration(pos)}'
                 : '${_formatDuration(pos)} / ${_formatDuration(dur)}',
-            maxLines: 1,
+            maxLines: wrap ? 2 : 1,
             overflow: TextOverflow.fade,
-            softWrap: false,
+            softWrap: wrap,
             style: const TextStyle(
               color: _chromeInk,
               fontSize: AppType.label,
@@ -2748,6 +2891,7 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
     await showDanmakuSearchDialog(
       context: context,
       controller: controller,
+      settings: ref.read(settingsRepositoryProvider),
       onSourceChanged: widget.danmakuNav?.onSettingsChanged == null
           ? null
           : (source) {
@@ -2921,18 +3065,34 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Overlay.wrap(
-                  alwaysSizeToContent: true,
-                  clipBehavior: Clip.none,
-                  child: _buildProgressBar(pip: true),
-                ),
-              ),
-              const SizedBox(width: 10),
-              _buildTimeLabel(),
-            ],
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final progress = Overlay.wrap(
+                alwaysSizeToContent: true,
+                clipBehavior: Clip.none,
+                child: _buildProgressBar(pip: true),
+              );
+              if (constraints.maxWidth < 420 ||
+                  MediaQuery.textScalerOf(context).scale(AppType.label) > 18) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    progress,
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: _buildTimeLabel(wrap: true),
+                    ),
+                  ],
+                );
+              }
+              return Row(
+                children: [
+                  Expanded(child: progress),
+                  const SizedBox(width: 10),
+                  Flexible(child: _buildTimeLabel()),
+                ],
+              );
+            },
           ),
           const SizedBox(height: 2),
           SizedBox(
@@ -3329,12 +3489,18 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
   /// 面板行尾清除按钮（仅片头 / 片尾已设时出现）。
   Widget _buildPanelClearButton({
     required String tooltip,
-    required VoidCallback onPressed,
+    required VoidCallback? onPressed,
   }) {
     return FocusOutline(
       radius: AppRadii.pill,
       child: IconButton(
-        icon: Icon(Icons.close_rounded, size: 16, color: AppPalette.dark.t2),
+        icon: Icon(
+          Icons.close_rounded,
+          size: 16,
+          color: AppPalette.dark.t2.withValues(
+            alpha: onPressed == null ? .4 : 1,
+          ),
+        ),
         tooltip: tooltip,
         padding: EdgeInsets.zero,
         constraints: const BoxConstraints.tightFor(width: 32, height: 32),
@@ -3867,7 +4033,7 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
         inset: const EdgeInsets.symmetric(horizontal: 8),
         child: PopupMenuButton<String>(
           tooltip: '',
-          color: context.palette.raised,
+          color: AppPalette.dark.pop,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(AppRadii.md),
           ),

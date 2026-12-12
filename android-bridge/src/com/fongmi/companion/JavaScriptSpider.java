@@ -5,6 +5,14 @@ import org.graalvm.polyglot.HostAccess;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
 
+import java.io.IOException;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -94,13 +102,21 @@ public final class JavaScriptSpider extends com.github.catvod.crawler.Spider {
 
     public JavaScriptSpider(String api, String extraJson) {
         this.api = api == null ? "" : api;
+        boolean local = this.api.regionMatches(true, 0, "file:", 0, 5);
         this.context = Context.newBuilder("js")
-                .allowAllAccess(true)
-                .allowHostAccess(HostAccess.ALL)
+                .allowAllAccess(!local)
+                .allowHostAccess(local ? HostAccess.NONE : HostAccess.ALL)
                 .option("engine.WarnInterpreterOnly", "false")
                 .build();
         try {
-            context.getBindings("js").putMember("__http", new HttpBridge());
+            HttpBridge http = new HttpBridge();
+            if (local) {
+                context.getBindings("js").putMember("__request", (ProxyExecutable) args ->
+                        http.request(args[0].asString(), args[1].asString()));
+                context.eval("js", "globalThis.__http = {request: __request}");
+            } else {
+                context.getBindings("js").putMember("__http", http);
+            }
             context.getBindings("js").putMember("__htmlSelect", (ProxyExecutable) args ->
                     HtmlKit.select(args[0].asString(), args[1].asString()));
             context.getBindings("js").putMember("__htmlFind", (ProxyExecutable) args ->
@@ -115,14 +131,44 @@ public final class JavaScriptSpider extends com.github.catvod.crawler.Spider {
         }
     }
 
+    private String localModule(String digest) {
+        final int limit = 8 * 1024 * 1024;
+        try {
+            URI uri = URI.create(api);
+            if (!"file".equalsIgnoreCase(uri.getScheme()) || uri.getRawAuthority() != null
+                    || uri.getPath() == null || uri.getPath().startsWith("//")
+                    || !uri.getPath().toLowerCase(java.util.Locale.ROOT).endsWith(".js")) {
+                throw new IOException();
+            }
+            Path file = Path.of(uri);
+            if (!file.isAbsolute() || !file.normalize().equals(file)
+                    || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) throw new IOException();
+            Path dir = file.getParent();
+            while (dir != null && dir.getParent() != null && !dir.getParent().endsWith("catvod")) {
+                dir = dir.getParent();
+            }
+            if (dir == null || dir.getParent() == null || !dir.getFileName().toString().matches("[A-Za-z0-9_-]{1,40}-[a-f0-9]{10}")
+                    || !file.toRealPath().startsWith(dir.toRealPath())) throw new IOException();
+            try (var input = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+                byte[] bytes = input.readNBytes(limit + 1);
+                if (bytes.length == 0 || bytes.length > limit || !digest.equals(
+                        HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)))) throw new IOException();
+                return new String(bytes, StandardCharsets.UTF_8);
+            }
+        } catch (Exception error) {
+            throw new IllegalArgumentException("无法读取本地 JS 脚本或校验失败，请重新导入原包");
+        }
+    }
+
     @SuppressWarnings("unchecked")
     private void initialize(String extraJson) {
         Map<String, Object> extra = JsonCodec.parseObject(extraJson);
         Object jsValue = extra.get("js");
         Map<String, Object> js = jsValue instanceof Map ? (Map<String, Object>) jsValue : extra;
+        String module = js.get("localSha256") instanceof String digest ? localModule(digest) : null;
         for (String name : List.of("home", "category", "detail", "search",
                 "play", "parseIframe", "live", "action")) {
-            Object script = js.get(name);
+            Object script = module == null ? js.get(name) : module;
             if (script != null && !String.valueOf(script).isBlank()) scripts.put(name, String.valueOf(script));
         }
         if (scripts.isEmpty()) throw new IllegalArgumentException("extra.js contains no supported scripts");

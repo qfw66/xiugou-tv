@@ -3,11 +3,13 @@ part of 'settings_page.dart';
 class LiveSourcesPanel extends StatefulWidget {
   final LiveRepository liveRepository;
   final Future<String?> Function()? pickImportPath;
+  final ValueListenable<SettingsSection>? activeSection;
 
   const LiveSourcesPanel({
     super.key,
     required this.liveRepository,
     this.pickImportPath,
+    this.activeSection,
   });
 
   @override
@@ -28,36 +30,59 @@ class _LiveSourcesPanelState extends State<LiveSourcesPanel> {
     categories: () => _repo.sourceCategories,
   );
   StreamSubscription<void>? _historyChanges;
+  StreamSubscription<void>? _sourceChanges;
+  bool _activated = false;
+
   void _categoryChanged() {
     if (mounted) setState(() {});
   }
 
   LiveRepository get _repo => widget.liveRepository;
 
-  /// 别处（直播频道列表「自定义源」菜单、播放器抽屉）改了直播源时同步刷新。
-  StreamSubscription<void>? _sourceChanges;
-
   @override
   void initState() {
     super.initState();
     _categories.addListener(_categoryChanged);
-    _listenSourceChanges();
-    unawaited(_loadHistory());
+    widget.activeSection?.addListener(_activate);
+    _activate();
   }
 
   @override
   void didUpdateWidget(covariant LiveSourcesPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.activeSection != widget.activeSection) {
+      oldWidget.activeSection?.removeListener(_activate);
+      widget.activeSection?.addListener(_activate);
+      _activate();
+    }
     if (oldWidget.liveRepository != widget.liveRepository) {
       _categories.clear();
       _categoryFilter = null;
-      unawaited(_loadHistory());
-      _listenSourceChanges();
+      if (_activated) {
+        unawaited(_loadHistory());
+        _listenSourceChanges();
+      } else {
+        _activate();
+      }
     }
+  }
+
+  void _activate() {
+    final activeSection = widget.activeSection;
+    if (_activated ||
+        activeSection != null &&
+            activeSection.value != SettingsSection.liveSources) {
+      return;
+    }
+    _activated = true;
+    activeSection?.removeListener(_activate);
+    _listenSourceChanges();
+    unawaited(_loadHistory());
   }
 
   @override
   void dispose() {
+    widget.activeSection?.removeListener(_activate);
     unawaited(_sourceChanges?.cancel());
     unawaited(_historyChanges?.cancel());
     _categories.dispose();
@@ -150,7 +175,8 @@ class _LiveSourcesPanelState extends State<LiveSourcesPanel> {
     final repository = _repo;
     try {
       final input = _input.text.trim();
-      if (LocalLiveServices.isSupported && PreparedLiveService.isScriptLocation(input)) {
+      if (LocalLiveServices.isSupported &&
+          PreparedLiveService.isScriptLocation(input)) {
         await _manageServices(input);
         return;
       }
@@ -208,7 +234,8 @@ class _LiveSourcesPanelState extends State<LiveSourcesPanel> {
       final path = await (widget.pickImportPath ?? _defaultPickImportPath)();
       if (path == null || !mounted || !identical(repository, _repo)) return;
       setState(() => _inputError = null);
-      if (LocalLiveServices.isSupported && PreparedLiveService.isLocalScriptPath(path)) {
+      if (LocalLiveServices.isSupported &&
+          PreparedLiveService.isLocalScriptPath(path)) {
         await _manageServices(path);
         return;
       }
@@ -393,11 +420,14 @@ class _LiveSourcesPanelState extends State<LiveSourcesPanel> {
                         isCurrent: entry.location == history.active,
                         busy: _busyKey == entry.location,
                         disabled: _busyKey != null,
-                        serviceEnabled: entry.serviceId == null ? null :
-                            switch (_repo.serviceForEntry(entry)) {
-                              final service? => _repo.isServiceEnabled(service),
-                              _ => false,
-                            },
+                        serviceEnabled: entry.serviceId == null
+                            ? null
+                            : switch (_repo.serviceForEntry(entry)) {
+                                final service? => _repo.isServiceEnabled(
+                                  service,
+                                ),
+                                _ => false,
+                              },
                         onUse: () => unawaited(_use(entry)),
                         onNote: () => unawaited(_editNote(entry)),
                         onRemove: () => unawaited(_remove(entry)),
@@ -465,7 +495,9 @@ class _LiveSourcesPanelState extends State<LiveSourcesPanel> {
                   ),
                 ),
               ),
-              const _SourceGroupNote('部署后，本地订阅链接自动加入上方直播源历史，默认停用；点击“启用并使用”即可启动服务并应用订阅。'),
+              const _SourceGroupNote(
+                '部署后，本地订阅链接自动加入上方直播源历史，默认停用；点击“启用并使用”即可启动服务并应用订阅。',
+              ),
             ],
           ),
           const SizedBox(height: 24),
@@ -727,7 +759,11 @@ class _LiveSourceRow extends StatelessWidget {
     actions: [
       _SourceUseButton(
         key: ValueKey('live-source-use:${entry.location}'),
-        label: serviceEnabled == false ? '启用并使用' : isCurrent ? '重新加载' : '使用',
+        label: serviceEnabled == false
+            ? '启用并使用'
+            : isCurrent
+            ? '重新加载'
+            : '使用',
         busy: busy,
         onPressed: disabled ? null : onUse,
       ),

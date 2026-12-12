@@ -10,6 +10,7 @@ import '../storage/data_directory_manager.dart';
 import 'companion_log.dart';
 import 'companion_recovery.dart';
 import 'companion_stderr_filter.dart';
+import 'java_firewall_service.dart';
 import 'process_job.dart';
 
 /// 伴随服务运行状态枚举
@@ -104,7 +105,12 @@ class CompanionProcessManager implements CompanionRecoveryHost {
   /// companion 的孙进程（密码服务、python）都是首次用到站点时才派生，晚于这里的收养，因此全部在 Job 内。
   static Future<Process> _startAdopted(
       String executable, List<String> arguments) async {
-    final process = await Process.start(executable, arguments);
+    final process = await Process.start(executable, arguments, environment: {
+      // Keep inherited legacy child settings even after libmpv isolates CRT variables.
+      for (final entry in Platform.environment.entries)
+        if (const {'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy'}
+            .contains(entry.key.toLowerCase())) entry.key: entry.value,
+    });
     final adopted = await ProcessJob.adopt(process.pid);
     if (!adopted) {
       debugPrint('[companion] 未能加入进程 Job（pid=${process.pid}），退出兜底仅依赖看门狗');
@@ -112,10 +118,64 @@ class CompanionProcessManager implements CompanionRecoveryHost {
     return process;
   }
 
-  /// §59 每次拉起 companion 时读取的回退代理（`host:port`）；返回非空时传
-  /// `--fallback-proxy`，让站源「直连失败再走代理」。默认不设（行为与以前一致），
-  /// 由 main.dart 接到 Windows 系统代理。
+  /// Legacy fallback endpoint. Explicit routing never calls this reader.
   String? Function()? fallbackProxy;
+
+  Map<String, String> _desiredProxyPolicy() {
+    String? fallback;
+    if (!HttpClientFactory.hasExplicitOutboundProxy) {
+      try {
+        fallback = fallbackProxy?.call();
+      } catch (_) {
+        // Legacy Windows settings are best-effort.
+      }
+    }
+    return HttpClientFactory.companionProxyPolicy(legacyProxy: fallback);
+  }
+
+  Map<String, String>? _acknowledgedProxy;
+  Future<bool>? _synchronizingProxy;
+  int _proxyRequestRevision = 0;
+
+  /// Apply policy in place; never restart a healthy JVM or interrupt a stream.
+  Future<bool> synchronizeOutboundProxy() => !isRunning
+      ? Future.value(false)
+      : _synchronizeOutboundProxy(_process!, _port!);
+
+  Future<bool> _synchronizeOutboundProxy(Process process, int port) =>
+      _synchronizingProxy ??= _sendProxyPolicy(process, port).whenComplete(() {
+        _synchronizingProxy = null;
+      });
+
+  Future<bool> _sendProxyPolicy(Process process, int port) async {
+    try {
+      while (!_stopRequested && identical(_process, process) && _port == port) {
+        final policy = _desiredProxyPolicy();
+        if (mapEquals(policy, _acknowledgedProxy)) return true;
+        final revision = ++_proxyRequestRevision;
+        // A lost ACK could mean the remote already changed. Do not trust the
+        // previous policy even if the user toggles back to it during retry.
+        _acknowledgedProxy = null;
+        final response = await _dio.post<dynamic>(
+          'http://127.0.0.1:$port/config/proxy',
+          data: {...policy, 'revision': revision},
+          options: Options(followRedirects: false),
+        );
+        if (!identical(_process, process) || _port != port) return false;
+        final body = response.data;
+        if (body is! Map || body['generation'] is! int ||
+            body['revision'] != revision ||
+            policy.entries.any((entry) => body[entry.key] != entry.value)) {
+          throw const FormatException('Invalid outbound proxy acknowledgement');
+        }
+        _acknowledgedProxy = policy;
+        // A setting change while waiting for the ACK must win before RPCs run.
+      }
+    } catch (_) {
+      _log.write('[proxy] 未收到代理策略确认');
+    }
+    return false;
+  }
 
   final String _applicationDirectory;
   final String? _systemUserHome;
@@ -152,6 +212,25 @@ class CompanionProcessManager implements CompanionRecoveryHost {
   CompanionStatus _status = CompanionStatus.stopped;
   String _lastError = '';
   String? _resolvedJavaPath;
+  String? _launchedJavaPath;
+  int _javaLaunchRevision = 0;
+  bool _lastStartHadConnectionFailure = false;
+  bool _lastHealthConnectionFailure = false;
+
+  int get javaLaunchRevision => _javaLaunchRevision;
+  bool get lastStartHadConnectionFailure => _lastStartHadConnectionFailure;
+
+  /// The executable of this launch, not a later availability probe or PATH name.
+  /// Keep the failed launch's path after cleanup so a foreground retry can repair
+  /// its confirmed rules; a new launch or shutdown invalidates old consent.
+  JavaFirewallTarget? get firewallTarget {
+    final path = _launchedJavaPath;
+    if (_closed || path == null || normalizedJavaFirewallPath(path) == null) {
+      return null;
+    }
+    return JavaFirewallTarget(javaPath: path,
+        launchRevision: _javaLaunchRevision, processId: _process?.pid);
+  }
 
   CompanionStatus get status => _status;
   int? get port => _port;
@@ -260,7 +339,9 @@ class CompanionProcessManager implements CompanionRecoveryHost {
   /// 5. 系统 PATH: java
   /// 所有候选都要过 [minimumJavaMajorVersion] 版本闸门。
   Future<String?> resolveJavaExecutable() async {
-    if (_javaResolver != null) return _javaResolver();
+    if (_javaResolver != null) {
+      return _resolvedJavaPath = await _javaResolver();
+    }
     final isWindows = Platform.isWindows;
     final javaExe = isWindows ? 'java.exe' : 'java';
 
@@ -273,23 +354,51 @@ class CompanionProcessManager implements CompanionRecoveryHost {
     );
     final probed = <String>{};
     for (final candidate in candidates) {
-      final absolutePath = p.normalize(candidate);
+      final absolutePath = p.normalize(p.absolute(candidate));
       if (!probed.add(absolutePath)) continue;
       if (!File(absolutePath).existsSync()) continue;
       final major = await _probeJavaMajorVersion(absolutePath);
       if (major == null || major < minimumJavaMajorVersion) continue;
-      _resolvedJavaPath = absolutePath;
+      _resolvedJavaPath = await _canonicalExecutable(absolutePath);
       return _resolvedJavaPath;
     }
 
-    final pathMajor = await _probeJavaMajorVersion('java');
-    if (pathMajor != null && pathMajor >= minimumJavaMajorVersion) {
-      _resolvedJavaPath = 'java';
-      return 'java';
+    if (isWindows) {
+      // Resolve PATH to the actual file before launching or querying firewall
+      // rules. A bare "java" is never an acceptable firewall repair target.
+      try {
+        final root = Platform.environment['SystemRoot'] ?? r'C:\Windows';
+        final result = await Process.run(p.join(root, 'System32', 'where.exe'),
+            ['java.exe']);
+        if (result.exitCode == 0) {
+          for (final line in const LineSplitter().convert('${result.stdout}')) {
+            final candidate = line.trim();
+            if (!p.isAbsolute(candidate) || !File(candidate).existsSync()) continue;
+            final major = await _probeJavaMajorVersion(candidate);
+            if (major == null || major < minimumJavaMajorVersion) continue;
+            return _resolvedJavaPath = await _canonicalExecutable(candidate);
+          }
+        }
+      } catch (_) {
+        // Keep the ordinary missing-JRE failure; do not offer firewall repair.
+      }
+    } else {
+      final pathMajor = await _probeJavaMajorVersion('java');
+      if (pathMajor != null && pathMajor >= minimumJavaMajorVersion) {
+        return _resolvedJavaPath = 'java';
+      }
     }
 
     _resolvedJavaPath = null;
     return null;
+  }
+
+  Future<String> _canonicalExecutable(String path) async {
+    try {
+      return await File(path).resolveSymbolicLinks();
+    } catch (_) {
+      return p.normalize(p.absolute(path));
+    }
   }
 
   /// 检查系统或内嵌环境是否安装 Java 运行时
@@ -313,7 +422,7 @@ class CompanionProcessManager implements CompanionRecoveryHost {
       }
     }
     if (_closed) return false;
-    if (isRunning) return true;
+    if (isRunning) return synchronizeOutboundProxy();
     if (_starting != null) return _starting!;
     // 清理失败仍保留进程所有权，不允许新进程覆盖旧引用。
     if (_process != null) return false;
@@ -343,6 +452,9 @@ class CompanionProcessManager implements CompanionRecoveryHost {
   Future<bool> _start(String? jarPath, int targetPort) async {
     _status = CompanionStatus.starting;
     _lastError = '';
+    _javaLaunchRevision++;
+    _launchedJavaPath = null;
+    _lastStartHadConnectionFailure = false;
     try {
       final workingDirectory = Directory.current.path;
       final resolvedJar = jarPath == null
@@ -366,12 +478,9 @@ class CompanionProcessManager implements CompanionRecoveryHost {
         debugPrint('[companion] runtime java=$javaCmd jar=$resolvedJar');
       }
       final ready = Completer<int?>();
-      String? fallback;
-      try {
-        fallback = fallbackProxy?.call();
-      } catch (_) {
-        fallback = null; // 读代理失败按无代理处理，不影响启动
-      }
+      final policyAtLaunch = _desiredProxyPolicy();
+      final legacy = policyAtLaunch['mode'] == 'legacy';
+      final fallback = policyAtLaunch['http']!;
       final state = stateDirectory;
       final active = DataDirectoryManager.status?.activePath;
       final local =
@@ -406,9 +515,24 @@ class CompanionProcessManager implements CompanionRecoveryHost {
         // PATH 上的 java 可能是「再 exec 一个真 JVM」的包装器，或有进程继承了管道句柄，
         // 那些情况下 EOF 可能永远不来。
         '--parent-pid=$pid',
-        if (fallback != null && fallback.isNotEmpty) '--fallback-proxy=$fallback',
+        if (legacy && fallback.isNotEmpty) '--fallback-proxy=$fallback',
+        if (!legacy) ...[
+          '--proxy-mode=${policyAtLaunch['mode']}',
+          '--http-proxy=${policyAtLaunch['http']}',
+          '--https-proxy=${policyAtLaunch['https']}',
+        ],
       ]);
       _process = process;
+      _launchedJavaPath = javaCmd;
+      if (Platform.isWindows) {
+        final actual = await MethodChannelJavaFirewallPlatform()
+            .resolveProcessJava(process.pid);
+        if (identical(_process, process) && actual != null) {
+          _launchedJavaPath = actual;
+          _resolvedJavaPath = actual;
+        }
+      }
+      _acknowledgedProxy = legacy ? policyAtLaunch : null;
       _log.write('[start] pid=${process.pid}');
       _stdoutSubscription = process.stdout
           .transform(const Utf8Decoder(allowMalformed: true))
@@ -486,7 +610,14 @@ class CompanionProcessManager implements CompanionRecoveryHost {
       ]);
       if (_stopRequested) return false;
       if (!healthy || !identical(_process, process)) {
+        _lastStartHadConnectionFailure = !healthy &&
+            identical(_process, process) && _lastHealthConnectionFailure;
         throw StateError('Health check failed after start');
+      }
+      final policyReady = await _synchronizeOutboundProxy(process, port);
+      if (_stopRequested) return false;
+      if (!policyReady || !identical(_process, process)) {
+        throw StateError('Companion outbound proxy acknowledgement failed');
       }
       _status = CompanionStatus.running;
       _readyPort.value = port;
@@ -513,6 +644,7 @@ class CompanionProcessManager implements CompanionRecoveryHost {
   /// 发送健康检查
   @override
   Future<bool> checkHealth() async {
+    _lastHealthConnectionFailure = false;
     if (_port == null) return false;
     try {
       final res = await _dio.get<dynamic>('http://127.0.0.1:$_port/health');
@@ -524,7 +656,10 @@ class CompanionProcessManager implements CompanionRecoveryHost {
         }
       }
       return false;
-    } catch (_) {
+    } catch (error) {
+      _lastHealthConnectionFailure = error is DioException &&
+          const {DioExceptionType.connectionError, DioExceptionType.connectionTimeout}
+              .contains(error.type);
       return false;
     }
   }

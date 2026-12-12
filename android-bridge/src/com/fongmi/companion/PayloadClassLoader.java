@@ -1,5 +1,7 @@
 package com.fongmi.companion;
 
+import com.fongmi.companion.hardshell.FishNativeService;
+import com.fongmi.companion.hardshell.WuyiNativeService;
 import java.io.DataInputStream;
 import java.io.File;
 import java.io.IOException;
@@ -129,13 +131,14 @@ final class PayloadClassLoader extends URLClassLoader {
 
     @Override
     protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
-        if ("com.github.catvod.utils.FishNative".equals(name)) {
+        boolean fish = "com.github.catvod.utils.FishNative".equals(name);
+        if (fish || WuyiNativeService.NATIVE_CLASS.equals(name)) {
             synchronized (getClassLoadingLock(name)) {
                 Class<?> loaded = findLoadedClass(name);
                 if (loaded == null) {
                     // 仅已验证原生库的载荷使用宿主代调，未知修订保持自己的类定义。
-                    loaded = com.fongmi.companion.hardshell.FishNativeService.supports(this)
-                            ? getParent().loadClass(name) : findClass(name);
+                    boolean supported = fish ? FishNativeService.supports(this) : WuyiNativeService.supports(this);
+                    loaded = supported ? getParent().loadClass(name) : findClass(name);
                 }
                 if (resolve) resolveClass(loaded);
                 return loaded;

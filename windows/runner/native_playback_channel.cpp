@@ -26,7 +26,6 @@ constexpr UINT kFrameIntervalMs = 16;
 constexpr ULONGLONG kLoadTimeoutMs = 30000;
 
 struct Request {
-  bool mf;
   std::wstring source;
   int64_t position;
   double volume;
@@ -141,7 +140,7 @@ std::optional<Request> Parse(const Value* args) {
   const auto* paused = Field<bool>(*map, "paused");
   const auto pos = map->find(Value("positionMs"));
   const auto ms = pos != map->end() ? pos->second.TryGetLongValue() : std::nullopt;
-  if (!backend || (*backend != "mf" && *backend != "mdk") || !source ||
+  if (!backend || *backend != "mf" || !source ||
       source->empty() || source->size() > 4 * 32767 || !ms || *ms < 0 ||
       !volume || !std::isfinite(*volume) || *volume < 0 || *volume > 1 ||
       !paused) return {};
@@ -156,7 +155,7 @@ std::optional<Request> Parse(const Value* args) {
     if (c < 32 || (c >= 0x7f && c <= 0x9f) || c == 0x2028 || c == 0x2029) return {};
   }
   if (!IsLocalPath(wide) && !IsHttpUri(wide)) return {};
-  return Request{*backend == "mf", std::move(wide), *ms, *volume, *paused};
+  return Request{std::move(wide), *ms, *volume, *paused};
 }
 
 std::optional<int64_t> Integer(const Map& map, const char* key) {
@@ -197,7 +196,7 @@ struct Session {
       opening.reset();
       if (!video->CreateDevice(adapter)) return Fail();
       if (closed) return;
-      backend = request.mf ? MakeMf() : MakeMdk();
+      backend = MakeMf();
       if (closed) return;
       if (!backend || !backend->Open(*video, request.source, request.position, request.volume,
                                      request.paused)) return Fail();
@@ -304,8 +303,7 @@ struct PlaybackChannel::State {
     const auto& method = call.method_name();
     if (method == "availability") {
       const bool gpu = textures && adapter;
-      result->Success(Value(Map{{Value("mf"), Value(gpu && MfAvailable())},
-                                {Value("mdk"), Value(gpu && MdkAvailable())}}));
+      result->Success(Value(Map{{Value("mf"), Value(gpu && MfAvailable())}}));
       return;
     }
     if (method == "open") { Open(call.arguments(), std::move(result)); return; }

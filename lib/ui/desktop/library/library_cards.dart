@@ -36,6 +36,7 @@ Widget _historyCard(
   return _MediaCard(
     key: ValueKey((record.id, record.siteKey, record.siteName)),
     title: record.vodName,
+    titleLeading: PlayingMarker(configIdentity: record.configIdentity, siteKey: record.siteKey, vodId: record.vodId),
     pic: record.vodPic,
     byline: (site: site, time: time),
     subtitle: [?_nonBlank(record.episodeName), ?position].join(' · '),
@@ -68,10 +69,12 @@ class _MediaCard extends StatefulWidget {
     this.byline,
     this.progress,
     this.score,
+    this.titleLeading,
   });
   final String title, pic, subtitle, actionLabel, removeLabel;
   final ({String? site, String time})? byline;
   final String? score;
+  final Widget? titleLeading;
   final double aspect;
   final double? progress;
   final IconData actionIcon, removeIcon;
@@ -292,7 +295,15 @@ class _MediaCardState extends State<_MediaCard> {
                           ),
                         ),
                         const SizedBox(height: AppSpacing.sm),
-                        caption(widget.title, text.labelLarge!),
+                        Row(
+                          children: [
+                            if (widget.titleLeading case final leading?)
+                              leading,
+                            Expanded(
+                              child: caption(widget.title, text.labelLarge!),
+                            ),
+                          ],
+                        ),
                         if (widget.subtitle.isNotEmpty)
                           caption(widget.subtitle, text.bodySmall!),
                         if (byline != null)
@@ -303,11 +314,11 @@ class _MediaCardState extends State<_MediaCard> {
                                 const SizedBox(width: AppSpacing.xs),
                                 Flexible(child: caption(site, text.bodySmall!)),
                               ],
-                              caption(
-                                site == null
-                                    ? byline.time
-                                    : ' · ${byline.time}',
-                                text.bodySmall!,
+                              Flexible(
+                                child: caption(
+                                  site == null ? byline.time : ' · ${byline.time}',
+                                  text.bodySmall!,
+                                ),
                               ),
                             ],
                           ),
@@ -387,7 +398,7 @@ class _IconAction extends StatelessWidget {
         icon: Icon(icon, size: 16),
         style: ButtonStyle(
           animationDuration: Duration.zero,
-          minimumSize: const WidgetStatePropertyAll(Size.square(28)),
+          minimumSize: const WidgetStatePropertyAll(Size.square(32)),
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           padding: const WidgetStatePropertyAll(EdgeInsets.all(5)),
           foregroundColor: WidgetStateProperty.fromMap({
