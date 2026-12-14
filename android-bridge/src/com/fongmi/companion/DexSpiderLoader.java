@@ -205,7 +205,7 @@ public class DexSpiderLoader {
         // GM's Android WebView jar cannot execute in desktop shims; preserve its userScript/template contract.
         factories.register("gm", 190, r -> GmSpider.create(r.cleanApi(), r.ext()));
         factories.register("js", 200,
-                r -> r.ext() != null && r.ext().contains("\"js\"") ? new JavaScriptSpider(r.api(), r.ext()) : null);
+                r -> JavaScriptSpider.supports(r.ext()) ? new JavaScriptSpider(r.api(), r.ext()) : null);
         // drpy2 引擎：api 指向 drpy2(.min).js，ext 是规则；ES 模块图由 DrpySpider 下载改写后求值
         factories.register("drpy", 205, r -> DrpySpider.create(r.api(), r.ext(), cacheDir));
         // XPTV / NowShowTime：ext 是脚本 .js 地址（api 为 csp_xxx 占位），脚本内容符合契约才接管
@@ -379,21 +379,17 @@ public class DexSpiderLoader {
         }
     }
 
-    /** 识别原红果配置的本地入口，只用于拒绝诊断，不读取脚本、不授予执行权限。 */
-    private static boolean isHongguoModule(String siteKey, String api) {
-        if (!"紅果".equals(siteKey) || api == null) return false;
-        String entry = api.trim();
-        if ("./vod/hongguo.js".equals(entry)) return true;
+    // 未声明可执行契约的本地脚本不能落入继承的全局 JAR 工厂。
+    private static boolean unsupportedLocalScript(String api, String ext) {
+        if (api == null || DrpySpider.isDrpyApi(api) || JavaScriptSpider.supports(ext)) return false;
         try {
-            URI uri = URI.create(entry);
-            if (!"file".equalsIgnoreCase(uri.getScheme()) || uri.getAuthority() != null
-                    || uri.getQuery() != null || uri.getFragment() != null) return false;
-            String path = uri.getPath();
-            return path != null && path.startsWith("/") && !path.startsWith("//")
-                    && path.endsWith("/vod/hongguo.js");
-        } catch (IllegalArgumentException ignored) {
-            return false;
-        }
+            URI entry = URI.create(api.trim());
+            if (entry.getRawAuthority() != null || (entry.isAbsolute() && !"file".equalsIgnoreCase(entry.getScheme()))) return false;
+            String path = entry.getPath();
+            if (path == null) return false;
+            String lower = path.toLowerCase(Locale.ROOT);
+            return lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".cjs");
+        } catch (IllegalArgumentException ignored) { return false; }
     }
 
     public Spider getSpider(String siteKey, String api, String ext, String jar) {
@@ -403,8 +399,8 @@ public class DexSpiderLoader {
     /** Routing/caches use the scope; script semantics and compatibility guards use the original key. */
     public Spider getSpider(String siteKey, String originalKey, String api, String ext, String jar) {
         // 不落入其它 JS 或继承的全局 jar 工厂；失败不缓存。
-        if (isHongguoModule(originalKey, api)) {
-            ParseStage.fail(ParseStage.RESOLVE, "红果包需要 TVBox ES 模块宿主（catvod SDK、assets://js/vendor/crypto-js.js 和包内 gzip）；桌面端没有兼容宿主，未执行脚本");
+        if (unsupportedLocalScript(api, ext)) {
+            ParseStage.fail(ParseStage.RUNTIME_UNSUPPORTED, "本地脚本缺少支持的模块入口或扩展声明，未执行脚本");
             return new SpiderNull();
         }
         final long generation;

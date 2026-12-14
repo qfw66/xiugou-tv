@@ -174,7 +174,9 @@ class _PlayerCornerOsdState extends State<PlayerCornerOsd> {
     return IgnorePointer(
       child: LayoutBuilder(
         builder: (context, box) {
-          final scaled = MediaQuery.textScalerOf(context).scale(13);
+          final scaled = MediaQuery.textScalerOf(context).scale(
+            widget.settings.fontSize.toDouble(),
+          );
           return Stack(
             children: [
               for (final MapEntry(:key, :value) in groups.entries)
@@ -210,10 +212,6 @@ class _PlayerCornerOsdState extends State<PlayerCornerOsd> {
       child: Container(
         key: ValueKey('osd-corner-${corner.name}'),
         constraints: BoxConstraints(maxWidth: box.maxWidth * .47),
-        decoration: BoxDecoration(
-          color: const Color(0x99000000),
-          borderRadius: BorderRadius.circular(4),
-        ),
         padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -230,6 +228,10 @@ class _PlayerCornerOsdState extends State<PlayerCornerOsd> {
                 textScaler: TextScaler.noScaling,
                 style: TextStyle(
                   color: Colors.white,
+                  shadows: const [
+                    Shadow(color: Colors.black, blurRadius: 2),
+                    Shadow(color: Colors.black87, offset: Offset(0, 1), blurRadius: 3),
+                  ],
                   fontSize: scaledFont.clamp(0, maxFontSize),
                   height: 1.15,
                   fontFeatures: const [FontFeature.tabularFigures()],

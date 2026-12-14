@@ -607,20 +607,10 @@ class VodConfig {
         'name': name.isNotEmpty ? name : id,
         'type': 3,
         'api': 'csp_$id',
-        'ext': _relocateNowShowTime(jsUrl),
+        'ext': jsUrl,
       });
     }
     return result;
-  }
-
-  /// WayneDuan/nowshowtimejs 已把根目录脚本整体迁入 `v1/`，旧订阅里的根路径全部 404。
-  static final RegExp _nowShowTimeRoot = RegExp(
-    r'^(https://raw\.githubusercontent\.com/WayneDuan/nowshowtimejs/(?:refs/heads/)?main/)([^/]+\.js)$',
-  );
-
-  static String _relocateNowShowTime(String url) {
-    final match = _nowShowTimeRoot.firstMatch(url);
-    return match == null ? url : '${match[1]}v1/${match[2]}';
   }
 
   static List<Live> _parseLives(List<dynamic> list) {

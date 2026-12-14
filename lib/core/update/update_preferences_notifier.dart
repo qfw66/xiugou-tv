@@ -10,24 +10,36 @@ import 'update_preferences_store.dart';
 /// 这样旧写入不会覆盖已确认的镜像配置，失败配置也不会混入后续开关写入。
 class UpdatePreferencesNotifier extends StateNotifier<UpdatePreferences> {
   final UpdatePreferencesStore _store;
-  bool _loading = false;
-  bool _dirty = false;
+  late final Future<void> _initialLoad = _read();
+  int _autoCheckRevision = 0;
   Future<void> _writes = Future<void>.value();
 
   UpdatePreferencesNotifier(this._store) : super(UpdatePreferences.defaults);
 
   /// 读取磁盘偏好；只会发生一次（首帧后由关于页或启动检查触发）。
-  Future<void> load() async {
-    if (_loading) return;
-    _loading = true;
+  Future<void> load() => _initialLoad;
+
+  Future<void> _read() async {
     final loaded = await _store.read();
-    // 用户在读取完成前已经改过偏好：以内存为准，避免被旧文件覆盖。
-    if (!mounted || _dirty) return;
-    state = loaded;
+    if (mounted && !dataRestorePendingRestart) state = loaded;
   }
 
-  Future<void> setAutoCheck(bool value) =>
-      _apply((current) => current.copyWith(autoCheck: value));
+  /// 等待启动时已排队的偏好写入；关闭再开启也不恢复已失效的请求。
+  Future<int?> beginAutoCheck() async {
+    final revision = _autoCheckRevision;
+    await load();
+    await _writes;
+    return allowsAutoCheck(revision) ? revision : null;
+  }
+
+  bool allowsAutoCheck(int revision) =>
+      mounted && !dataRestorePendingRestart &&
+      revision == _autoCheckRevision && state.autoCheck;
+
+  Future<void> setAutoCheck(bool value) {
+    if (!value) _autoCheckRevision++;
+    return _apply((current) => current.copyWith(autoCheck: value), strict: true);
+  }
 
   Future<void> setSource(String source) =>
       _apply((current) => current.copyWith(source: source.trim()));
@@ -62,8 +74,8 @@ class UpdatePreferencesNotifier extends StateNotifier<UpdatePreferences> {
     if (dataRestorePendingRestart) {
       throw const DataRestorePendingRestartException();
     }
-    _dirty = true;
     final pending = _writes.then((_) async {
+      await load();
       if (!mounted) return;
       if (dataRestorePendingRestart) {
         throw const DataRestorePendingRestartException();

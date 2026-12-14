@@ -574,12 +574,7 @@ class SiteApi {
         : [PlaybackQuality(name: '默认', url: result.url, needsParse: result.needsParse)];
     final qualities = [
       for (final quality in sourceQualities)
-        PlaybackQuality(
-          name: quality.name,
-          url: quality.url,
-          headers: _mergePlaybackHeaders([site.header, result.headers, quality.headers]),
-          needsParse: quality.needsParse,
-        ),
+        _spiderQuality(quality, site.header, result.headers),
     ];
     final preferredIndex = preferredQualityName == null
         ? -1
@@ -675,6 +670,23 @@ class SiteApi {
     );
   }
 
+  static PlaybackQuality _spiderQuality(PlaybackQuality quality,
+      Map<String, String>? siteHeaders, Map<String, String> sourceHeaders) {
+    final direct = SpiderPlayResult.recoverJoinedUrl(quality.url);
+    final headers = _mergePlaybackHeaders([siteHeaders, sourceHeaders, quality.headers]);
+    // 恢复出的直链可能指向第三方 CDN，不向它转发原站的登录信息。
+    const mediaHeaders = {'user-agent', 'accept', 'accept-language'};
+    return PlaybackQuality(
+      name: quality.name,
+      url: direct ?? quality.url,
+      headers: direct == null ? headers : Map.unmodifiable({
+        for (final entry in headers.entries)
+          if (mediaHeaders.contains(entry.key.toLowerCase())) entry.key: entry.value,
+      }),
+      needsParse: quality.needsParse,
+    );
+  }
+
   static Map<String, String> _mergePlaybackHeaders(
       Iterable<Map<String, String>?> layers) {
     final headers = <String, String>{};
@@ -700,7 +712,7 @@ class SiteApi {
   /// 仅获取地址的兼容入口，不用于应用选集播放。
   Future<String> fetchPlayUrl(Site site, {required String flag, required String id}) async {
     if (site.type == 4) {
-      return (await cmsApi.fetchPlayResult(site, flag: flag, id: id)).url;
+      return (await cmsApi.fetchPlayResult(site, flag: flag, id: id)).playbackUrl;
     }
     if (!site.usesCompanion) return id;
     if (!await _ensureCompanionReady(site)) {

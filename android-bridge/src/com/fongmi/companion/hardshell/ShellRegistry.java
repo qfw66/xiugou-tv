@@ -50,10 +50,7 @@ public final class ShellRegistry {
                 .shellMarkers("assets/woshinidie.bin")
                 // 解密载荷：native 解完会带这两个 so 之一
                 .payloadMarkers("assets/awenc-v8.so", "assets/awenc-v7.so")
-                // 索引地址留空 → 由 dex 字面量 + 资产名自动发现；
-                // 下面两个是实测已知的主/备源，写死可省一次发现，且容错更稳。
-                .indexUrls("https://9763.kstore.vip/woshinidie",
-                        "http://xn--nsr30bl8nb2kyt7a8vs.top/files/woshinidie")
+                // 索引域名和相对路径由当前容器声明，跟随上游更新。
                 .soNames("awdm-v8.so", "awdm-v7.so")
                 // 该载荷特有的 dex2jar 坍塌（构造器归属/补帧），由修补链按 id 分派
                 .repairIds("ctor-inline")

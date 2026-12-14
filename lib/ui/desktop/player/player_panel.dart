@@ -4,6 +4,7 @@ enum _PlayerPage {
   episodes('选集'),
   danmaku('弹幕'),
   picture('画面与音轨'),
+  osd('屏显'),
   skip('跳过'),
   info('信息');
 
@@ -160,7 +161,7 @@ class _PlayerPanelState extends State<_PlayerPanel> {
                                   controller: _tabScroll,
                                   scrollDirection: Axis.horizontal,
                                   child: Row(
-                                    spacing: 14,
+                                    spacing: 10,
                                     children: [
                                       for (final page in _PlayerPage.values)
                                         _tab(page),
@@ -294,10 +295,100 @@ Widget _buildPanelPage(_DesktopVideoPlayerState player) =>
       _PlayerPage.episodes => _buildSelectionPage(player),
       _PlayerPage.danmaku => _buildDanmakuPage(player),
       _PlayerPage.picture => player._buildPicturePage(),
+      _PlayerPage.osd => player._buildOsdPage(),
       _PlayerPage.skip => _buildSkipPage(player),
       _PlayerPage.info => _buildInfoPage(player),
       null => const SizedBox.shrink(),
     };
+
+extension _PlayerOsdPanel on _DesktopVideoPlayerState {
+  CornerOsdSettings get _previewOsd {
+    final size = _osdPreviewSize;
+    return size == null || _panelPage != _PlayerPage.osd
+        ? widget.cornerOsd
+        : widget.cornerOsd.withFontSize(size);
+  }
+
+  Future<void> _changeOsd(
+    CornerOsdSettings Function(CornerOsdSettings) change,
+  ) async {
+    final repository = ref.read(settingsRepositoryProvider);
+    final current = repository.playerSettings;
+    try {
+      await repository.updatePlayerSettings(
+        current.copyWith(cornerOsd: change(current.cornerOsd)),
+      );
+    } catch (_) {
+      if (mounted) showAppMessage('屏显设置保存失败', type: AppMessageType.warning);
+    }
+  }
+
+  Widget _buildOsdPage() {
+    final osd = _previewOsd;
+    return _scrollPanel([
+      SwitchListTile(
+        key: const ValueKey('player-osd-enabled'),
+        dense: true,
+        title: const Text('四角屏显'),
+        value: osd.enabled,
+        onChanged: (value) => _changeOsd((s) => s.withEnabled(value)),
+      ),
+      if (osd.enabled) ...[
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          child: Row(
+            children: [
+              const Expanded(child: Text('屏显字号')),
+              Text('${osd.fontSize}'),
+              IconButton(
+                tooltip: '重置屏显字号',
+                onPressed: () => _changeOsd(
+                  (s) => s.withFontSize(CornerOsdSettings.defaults.fontSize),
+                ),
+                icon: const Icon(Icons.restart_alt_rounded),
+              ),
+            ],
+          ),
+        ),
+        Semantics(
+          label: '屏显字号',
+          child: Slider(
+            key: const ValueKey('player-osd-size'),
+            min: CornerOsdSettings.minFontSize.toDouble(),
+            max: CornerOsdSettings.maxFontSize.toDouble(),
+            divisions: CornerOsdSettings.maxFontSize - CornerOsdSettings.minFontSize,
+            value: osd.fontSize.toDouble(),
+            semanticFormatterCallback: (v) => '${v.round()}',
+            onChanged: (value) => _previewOsdSize(value.round()),
+            onChangeEnd: (value) {
+              _previewOsdSize(null);
+              unawaited(_changeOsd((s) => s.withFontSize(value.round())));
+            },
+          ),
+        ),
+        const Divider(height: 1),
+        _panelSection('显示位置'),
+        for (final field in OsdField.values)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+            child: Row(
+              children: [
+                Expanded(child: Text(field.label, style: const TextStyle(fontSize: AppType.label))),
+                SettingsSelect<OsdCorner>(
+                  controlKey: ValueKey('player-osd-${field.name}'),
+                  label: field.label,
+                  width: 112,
+                  value: osd.cornerOf(field),
+                  options: {for (final corner in OsdCorner.values) corner: corner.label},
+                  onChanged: (corner) => _changeOsd((s) => s.withCorner(field, corner)),
+                ),
+              ],
+            ),
+          ),
+      ],
+    ], key: const ValueKey('player-osd-panel'));
+  }
+}
 
 String? _currentLine(DesktopVideoPlayer widget) {
   for (final line

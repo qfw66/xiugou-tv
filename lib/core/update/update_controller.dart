@@ -107,12 +107,16 @@ class UpdateController extends StateNotifier<UpdateUiState> {
         current.mirrorsUrl == captured.mirrorsUrl;
   }
 
-  Future<UpdateCheckResult?> check() async {
-    if (_checking || state.busy) return null;
+  Future<UpdateCheckResult?> check({int? autoCheckRevision}) async {
+    bool allowed() => autoCheckRevision == null ||
+        _preferences.allowsAutoCheck(autoCheckRevision);
+    if (_checking || state.busy || !allowed()) return null;
     _checking = true;
     final token = CancelToken();
     _checkToken = token;
     final preferences = _preferences.state;
+    bool current() => mounted && !token.isCancelled && allowed() &&
+        _hasCurrentRouting(preferences);
     state = UpdateUiState(phase: UpdatePhase.checking, result: state.result);
     try {
       final mirrors = await _mirrorCatalog.resolve(
@@ -120,13 +124,9 @@ class UpdateController extends StateNotifier<UpdateUiState> {
         enabled: preferences.useMirror,
         cancelToken: token,
       );
-      if (!mounted || token.isCancelled || !_hasCurrentRouting(preferences)) {
-        return null;
-      }
+      if (!current()) return null;
       final health = await _mirrorHealth.load();
-      if (!mounted || token.isCancelled || !_hasCurrentRouting(preferences)) {
-        return null;
-      }
+      if (!current()) return null;
       final result = await _service.check(
         localVersion: _versionLabel() ?? '',
         preferences: preferences,
@@ -135,9 +135,7 @@ class UpdateController extends StateNotifier<UpdateUiState> {
         coolingDownMirrors: health.coolingDownIds(),
         onMirrorResult: _recordMirrorCheck,
       );
-      if (!mounted || token.isCancelled || !_hasCurrentRouting(preferences)) {
-        return null;
-      }
+      if (!current()) return null;
       state = UpdateUiState(phase: UpdatePhase.idle, result: result);
       return result;
     } on DioException catch (error) {

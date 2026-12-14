@@ -641,7 +641,7 @@ class CmsJsonApi {
       throw FormatException('type:4 播放接口失败：${playResultHint(decoded) ?? '源站返回错误'}');
     }
     final result = SpiderPlayResult.fromJson(decoded, sourceLabel: 'type:4');
-    final uri = Uri.tryParse(result.url);
+    final uri = Uri.tryParse(result.playbackUrl);
     if (uri == null || !['http', 'https', 'rtmp', 'rtsp', 'file'].contains(uri.scheme) ||
         (uri.scheme != 'file' && uri.host.isEmpty)) {
       throw const FormatException('type:4 未返回有效媒体地址');

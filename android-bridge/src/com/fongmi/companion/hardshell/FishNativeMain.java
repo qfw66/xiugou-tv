@@ -26,7 +26,7 @@ import java.util.Base64;
 
 /** 执行真实载荷注册的原生方法，unidbg 不进入主服务的类加载路径。 */
 public final class FishNativeMain {
-    private static final String PACKAGE = "com.fongmi.android.tv";
+    static final String PACKAGE = "com.fongmi.android.tv";
     private static final String FILES_DIR = "/data/user/0/" + PACKAGE + "/files";
 
     public static void main(String[] args) throws Exception {
@@ -118,7 +118,7 @@ public final class FishNativeMain {
         System.err.println("[WuyiNative] 原生调用失败: " + error.getClass().getName() + detail);
     }
 
-    private static final class FishJni extends AbstractJni {
+    static final class FishJni extends AbstractJni {
         private final boolean wuyi;
 
         FishJni(boolean wuyi) { this.wuyi = wuyi; }

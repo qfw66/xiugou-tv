@@ -264,24 +264,25 @@ class CompanionSpiderApi {
       params: {'id': vodId},
     )).trimLeft();
     if (rawDetail.isEmpty) return null;
-    if (isShareSpider(site) && rawDetail.startsWith('<')) throw PushShareFailure.html;
+    final isPush = isShareSpider(site);
     Object? decoded = rawDetail;
-    // Wogg 有原始 HTML、JSON 字符串和 data 包装三种响应；只拆声明的容器。
-    // 不将 HTML 简介片段、任意脚本或响应字段递归当作详情。
-    for (var depth = 0; depth < (site.api == 'csp_Wogg' ? 6 : 1); depth++) {
+    // 只沿 JSON 字符串和显式 data/html 容器解包，遇到 list 即停止。
+    for (var depth = 0; depth < 6; depth++) {
       if (decoded is String) {
         final text = decoded.trim();
-        if (site.api == 'csp_Wogg' && text.startsWith('<')) {
-          throw SpiderDetailHtml(text);
+        if (text.startsWith('<')) {
+          if (isPush) throw PushShareFailure.html;
+          if (_isHtmlDocument(text)) throw SpiderDetailHtml(text);
+          throw const FormatException('站源详情响应格式无效');
         }
         try {
           decoded = jsonDecode(text);
         } on FormatException {
           throw const FormatException('站源详情响应格式无效');
         }
-      } else if (site.api == 'csp_Wogg' && decoded is Map &&
-          !decoded.containsKey('list') &&
+      } else if (decoded is Map && !decoded.containsKey('list') &&
           (decoded.containsKey('data') || decoded.containsKey('html'))) {
+        if (isPush) _checkPushDetailFailure(decoded);
         final code = decoded['code'];
         if (code != null && code.toString() != '0' && code.toString() != '200') {
           throw const FormatException('站源详情响应格式无效');
@@ -295,41 +296,44 @@ class CompanionSpiderApi {
       for (final entry in decoded['list']) {
         if (entry is! Map<String, dynamic>) continue;
         final id = entry['vod_id'];
-        final htmlId = site.api == 'csp_Wogg' && id is String &&
-            id.trimLeft().startsWith('<');
         final body = entry['vod_content'];
-        final embeddedHtml = htmlId
-            ? id
-            : site.api == 'csp_Wogg' && body is String &&
-                    RegExp(r'^\s*(?:<!doctype\s+html|<html\b)', caseSensitive: false)
-                        .hasMatch(body)
-                ? body
-                : null;
+        final htmlId = id is String && _isHtmlDocument(id);
+        final htmlBody = body is String && _isHtmlDocument(body);
+        // 正文不能作为 ID 或简介交给普通字段的分享链接提取器。
         final detail = VodDetail.fromJson({
           ...entry,
           if (htmlId) 'vod_id': vodId,
+          if (htmlBody) 'vod_content': '',
           'site_key': site.key,
           'site_name': site.name,
         });
-        if (embeddedHtml != null && detail.sources.isEmpty) {
+        if ((htmlId || htmlBody) && detail.sources.isEmpty) {
+          if (isPush) throw PushShareFailure.html;
           if (!htmlId && id != null && id != vodId) {
             throw const FormatException('站源详情响应格式无效');
           }
-          throw SpiderDetailHtml(embeddedHtml,
-              item: htmlId ? detail.item : VodItem.fromJson({
-                ...entry, 'vod_content': '',
-                'site_key': site.key, 'site_name': site.name,
-              }));
+          throw SpiderDetailHtml(htmlId ? id : body, item: detail.item);
         }
         return detail;
       }
     }
-    if (isShareSpider(site) && decoded is Map) {
-      final failure = PushShareFailure.fromMessage(playResultHint(decoded) ?? '');
-      if (failure != null) throw failure;
-    }
+    if (isPush && decoded is Map) _checkPushDetailFailure(decoded);
     return null;
   }
+
+  static void _checkPushDetailFailure(Map<dynamic, dynamic> decoded) {
+    final failure = PushShareFailure.fromMessage(playResultHint(decoded) ?? '');
+    if (failure != null) throw failure;
+  }
+
+  static final _htmlStart = RegExp(
+    r'^\s*(?:<!doctype\s+html\b[^>]*>\s*)?<html(?:\s|>)',
+    caseSensitive: false,
+  );
+  static final _htmlEnd = RegExp(r'</html\s*>\s*$', caseSensitive: false);
+
+  static bool _isHtmlDocument(String text) =>
+      _htmlStart.hasMatch(text) && _htmlEnd.hasMatch(text);
 
   /// 保留直播目录的原始 JSON / M3U / TXT，由直播仓库解析频道。
   Future<String> fetchLiveContent(
@@ -416,9 +420,8 @@ class CompanionSpiderApi {
   /// 配置中心的设置项在这里弹出扫码 / 输入窗口，窗口经 [CompanionUiChannel] 呈现；
   /// 返回值是载荷的原始结果（通常为空或带 msg 的 JSON），失败返回空串。
   Future<String> performAction(Site site, String action) async {
-    final interactiveLogin = site.api == 'csp_PanConfig' &&
-        (action.endsWith('_scan') || action.endsWith('_import'));
-    if (!interactiveLogin) {
+    // 仅扫码和导入动作需要给用户留出操作时间，普通动作沿用默认预算。
+    if (!action.endsWith('_scan') && !action.endsWith('_import')) {
       return _callSpider(
         site: site,
         method: 'action',
@@ -428,7 +431,7 @@ class CompanionSpiderApi {
     // 扫码 / 导入可能挂几分钟：持租约期间不因空闲停用而重启 companion，
     // 否则登录态还没写回就被杀进程，用户看到的就是「扫完了但没保存」。
     // 测试替身没实现租约时按「无租约」处理，不影响主流程。
-    final lease = _tryAcquireLease('pan-login:$action');
+    final lease = _tryAcquireLease('interactive-action');
     try {
       return await _callSpider(
         site: site,
@@ -454,7 +457,7 @@ class CompanionSpiderApi {
   /// 仅获取地址的兼容入口；播放调用应使用完整结果以保留解析标志与请求头。
   Future<String> fetchPlayUrl(Site site,
           {required String flag, required String id}) async =>
-      (await fetchPlayResult(site, flag: flag, id: id)).url;
+      (await fetchPlayResult(site, flag: flag, id: id)).playbackUrl;
 
   /// 每次 RPC 的唯一序号，用于生成取消标签（见 CallRegistry 的 rpcId 口径）。
   static int _rpcSeq = 0;
@@ -974,6 +977,31 @@ class SpiderPlayResult {
     this.liveDanmakuSources = const [],
     this.subtitles = const [],
   });
+
+  String get playbackUrl => recoverJoinedUrl(url) ?? url;
+
+  // 部分 Emby 站源把服务器 origin 直接拼到绝对直链前面。只匹配主机或端口
+  // 紧接第二个协议头的情形，不拆代理路径、查询串或片段里的嵌套 URL。
+  static final _joinedOrigin = RegExp(
+    r'^https?://(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::[0-9]+)?(https?)(:?)//',
+    caseSensitive: false,
+  );
+
+  static String? recoverJoinedUrl(String raw) {
+    final match = _joinedOrigin.firstMatch(raw);
+    if (match == null) return null;
+    final target = '${match[2]}://${raw.substring(match.end)}';
+    final uri = Uri.tryParse(target);
+    if (uri == null || uri.host.isEmpty || uri.userInfo.isNotEmpty) return null;
+    // URI 规范化会丢掉空端口的冒号。此时也可能是合法的双斜线路径。
+    if (match[3]!.isEmpty &&
+        !match[1]!.toLowerCase().contains('emby') &&
+        !uri.host.endsWith('.115cdn.net')) {
+      return null;
+    }
+    // 只用 Uri 校验，重新序列化可能改变签名路径或查询参数的转义。
+    return target;
+  }
 
   /// 纯播放载荷解析，HTTP type:4 与 Spider 共用，不访问伴随服务状态。
   factory SpiderPlayResult.fromJson(Map<dynamic, dynamic> decoded, {

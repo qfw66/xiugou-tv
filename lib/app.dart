@@ -161,6 +161,7 @@ import 'ui/desktop/widgets/dialog_drag_strip.dart';
 import 'ui/desktop/widgets/home_search_bar_host.dart';
 import 'ui/desktop/widgets/tmdb_artwork_image.dart';
 import 'ui/desktop/widgets/tmdb_title_logo.dart';
+import 'ui/desktop/widgets/window_corner_mask.dart';
 import 'ui/desktop/window/desktop_controls_controller.dart';
 import 'ui/desktop/window/desktop_integration.dart';
 import 'ui/desktop/window/desktop_window_manager.dart';
@@ -3385,21 +3386,13 @@ class ConfigDialog extends StatefulWidget {
 }
 
 class _ConfigDialogState extends State<ConfigDialog> {
-  late final TextEditingController _controller;
+  final _controller = TextEditingController();
   bool _isLoading = false;
   bool _isPickingFile = false;
   bool _isHandingOff = false;
   String? _errorMessage;
 
   bool get _busy => _isLoading || _isPickingFile || _isHandingOff;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = TextEditingController(
-      text: widget.repository.currentWindowConfig.lastConfigUrl ?? '',
-    );
-  }
 
   @override
   void dispose() {
@@ -4070,8 +4063,15 @@ class AboutUpdateSectionHost extends ConsumerWidget {
         unawaited(controller.check());
         unawaited(showUpdateDialog(context));
       },
-      onAutoCheckChanged: (value) => unawaited(
-          ref.read(updatePreferencesProvider.notifier).setAutoCheck(value)),
+      onAutoCheckChanged: (value) async {
+        try {
+          await ref.read(updatePreferencesProvider.notifier).setAutoCheck(value);
+        } on DataRestorePendingRestartException catch (error) {
+          showAppMessage(error.message, type: AppMessageType.warning);
+        } catch (_) {
+          showAppMessage('自动检查设置保存失败，请重试', type: AppMessageType.error);
+        }
+      },
       onOpenResult: () => unawaited(showUpdateDialog(context)),
       onMirrorSettings: state.busy
           ? null
@@ -4144,7 +4144,10 @@ class _UpdateCheckHostState extends ConsumerState<UpdateCheckHost> {
   @override
   void initState() {
     super.initState();
-    _timer = Timer(widget.delay, _run);
+    // 独立播放进程只持有临时资料，启动检查由主窗口负责。
+    if (ref.read(detachedPlaybackClientProvider) == null) {
+      _timer = Timer(widget.delay, _run);
+    }
   }
 
   @override
@@ -4156,11 +4159,13 @@ class _UpdateCheckHostState extends ConsumerState<UpdateCheckHost> {
   Future<void> _run() async {
     if (_ran || !mounted) return;
     _ran = true;
-    if (!ref.read(updatePreferencesProvider).autoCheck) return;
+    final prefs = ref.read(updatePreferencesProvider.notifier);
+    final revision = await prefs.beginAutoCheck();
+    if (!mounted || revision == null) return;
 
     final controller = ref.read(updateControllerProvider.notifier);
-    final result = await controller.check();
-    if (!mounted || result == null) return;
+    final result = await controller.check(autoCheckRevision: revision);
+    if (!mounted || result == null || !prefs.allowsAutoCheck(revision)) return;
     if (result.status != UpdateCheckStatus.available || result.skipped) return;
 
     final playing = ref.read(activePlaySpecProvider) != null;
@@ -4523,6 +4528,9 @@ class XiugouTvApp extends ConsumerWidget {
             AggregateImportHost(repository: iconRepository),
           ],
         );
+        if (windowMgr.cornerRadius > 0) {
+          return WindowCornerMask(windowManager: windowMgr, child: shell);
+        }
         if (!Platform.isMacOS) return shell;
         return Consumer(
           child: shell,

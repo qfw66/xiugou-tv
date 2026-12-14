@@ -65,6 +65,13 @@ class DesktopWindowManager with WindowListener {
   static const MethodChannel fullScreenChannel = MethodChannel(
     'xiugou/window_fullscreen',
   );
+  static const _backgroundChannel = OptionalMethodChannel(
+    'xiugou/window_background',
+  );
+
+  // Only a host that negotiated per-pixel composition needs a Flutter mask.
+  double _cornerRadius = 0;
+  double get cornerRadius => _cornerRadius;
 
   DesktopWindowManager({
     required ConfigRepository configRepository,
@@ -99,11 +106,23 @@ class DesktopWindowManager with WindowListener {
       await _displayWorkAreas(),
     );
 
+    final region = await _setRegionBackground(backgroundColor);
+    if (region) {
+      try {
+        final radius = await _backgroundChannel.invokeMethod<int>(
+          'enableCornerAlpha',
+        );
+        _cornerRadius = radius?.toDouble() ?? 0;
+      } on PlatformException catch (error) {
+        debugPrint('[xiugou-tv] corner composition failed: ${error.code}');
+      }
+    }
+
     final windowOptions = WindowOptions(
       size: const Size(1280, 720),
       minimumSize: const Size(960, 540),
       center: true,
-      backgroundColor: backgroundColor,
+      backgroundColor: region ? null : backgroundColor,
       skipTaskbar: false,
       titleBarStyle: Platform.isMacOS
           ? TitleBarStyle.normal
@@ -178,11 +197,36 @@ class DesktopWindowManager with WindowListener {
     }
   }
 
-  /// 主题切换时更新原生窗口底色；失败不影响界面（最多是缩放时露旧色）。
+  // window_manager 在 Windows 上用渐变合成底色，会盖住 SetWindowRgn
+  // 裁掉的四角。由使用区域裁切的 runner 自行绘制，其他窗口沿用插件。
+  Future<bool> _setRegionBackground(Color color) async {
+    if (!Platform.isWindows) return false;
+    try {
+      final handled = await _backgroundChannel.invokeMethod<bool>(
+        'setRegionBackground',
+        color.toARGB32() & 0xffffff,
+      );
+      return handled ?? false;
+    } on PlatformException catch (error) {
+      debugPrint('[xiugou-tv] native window background failed: ${error.code}');
+      return false;
+    }
+  }
+
   void applyBackgroundColor(Color color) {
-    unawaited(
-      windowManager.setBackgroundColor(color).catchError((Object _) {}),
-    );
+    unawaited(_updateBackground(color));
+  }
+
+  Future<void> _updateBackground(Color color) async {
+    try {
+      if (!await _setRegionBackground(color)) {
+        await windowManager.setBackgroundColor(color);
+      }
+    } on PlatformException catch (error) {
+      debugPrint('[xiugou-tv] window background update failed: ${error.code}');
+    } on MissingPluginException {
+      // 窗口关闭时插件可能已卸载。
+    }
   }
 
   /// 主题切换时更新任务栏 / 窗口图标；文件缺失时静默保留旧图标。

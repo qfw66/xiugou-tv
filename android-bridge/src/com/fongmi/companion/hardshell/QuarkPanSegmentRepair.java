@@ -6,15 +6,11 @@ import org.objectweb.asm.tree.*;
 
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
-import java.util.HexFormat;
 import java.util.function.Predicate;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -22,9 +18,8 @@ import java.util.zip.ZipOutputStream;
 
 import static org.objectweb.asm.Opcodes.*;
 
+/** 传输钩子依赖特定队列与字段布局，只接受旧版兼容层核对过的原始归档。 */
 final class QuarkPanSegmentRepair {
-    private static final long SOURCE_SIZE = 1704212;
-    private static final String SOURCE_SHA256 = "35493abcb2817a2e2c1eeb78f9b7c97af084293bd40f331506deff082fb12b12";
     private static final String SEGMENT_SUFFIX = "$a";
     private static final String DL = "com/github/catvod/spider/merge/m/f";
     private static final String ENTRY = DL + ".class";
@@ -37,10 +32,8 @@ final class QuarkPanSegmentRepair {
 
     private QuarkPanSegmentRepair() { }
 
-    static String stamp(File source) { return matches(source) ? "-quark-segment-v3" : ""; }
-
-    static boolean repair(File converted, File source) {
-        if (!matches(source)) return false;
+    static boolean repair(File converted, LegacyPayloadRepairs verified) {
+        if (verified.revision != LegacyPayloadRepairs.Revision.SEGMENTS) return false;
         Path pending = converted.toPath().resolveSibling(converted.getName() + ".quark.tmp");
         try {
             try (var zip = new ZipFile(converted)) {
@@ -229,7 +222,9 @@ final class QuarkPanSegmentRepair {
     }
 
     private static MethodNode method(ClassNode clazz, String name, String desc) {
-        return clazz.methods.stream().filter(m -> m.name.equals(name) && m.desc.equals(desc)).findFirst().orElseThrow();
+        var matches = clazz.methods.stream().filter(m -> m.name.equals(name) && m.desc.equals(desc)).toList();
+        require(matches.size() == 1);
+        return matches.get(0);
     }
 
     private static AbstractInsnNode one(MethodNode method, Predicate<AbstractInsnNode> test) {
@@ -240,22 +235,5 @@ final class QuarkPanSegmentRepair {
 
     private static void require(boolean expected) {
         if (!expected) throw new IllegalStateException("Unexpected verified Quark downloader bytecode");
-    }
-
-    private static boolean matches(File source) {
-        if (source == null || !source.isFile() || source.length() != SOURCE_SIZE) return false;
-        try (InputStream in = Files.newInputStream(source.toPath())) {
-            var digest = digest();
-            byte[] buffer = new byte[16384];
-            for (int size; (size = in.read(buffer)) != -1;) digest.update(buffer, 0, size);
-            return SOURCE_SHA256.equals(HexFormat.of().formatHex(digest.digest()));
-        } catch (IOException e) {
-            throw new UncheckedIOException("Cannot fingerprint Quark downloader source", e);
-        }
-    }
-
-    private static MessageDigest digest() {
-        try { return MessageDigest.getInstance("SHA-256"); }
-        catch (NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
     }
 }

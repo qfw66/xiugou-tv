@@ -26,11 +26,6 @@ import org.json.JSONArray;
 /** Fish 载荷的原生调用边界；真实原生库在隔离子进程中执行，状态归属创建它的 loader。 */
 public final class FishNativeService {
     static final String LIBRARY = "assets/FishGuard-v8.so";
-    private static final String LEGACY_LIBRARY_SHA256 = "c5eb72e0cd59c1e61c40bee6ba8b323b57784b9b533dc4861bef00f86d9cbd20";
-    private static final String YOUHUN_PAYLOAD_SHA256 = "efb1ac16b48230b0fa6174764765e65158130433e4fe6f6a71e2131ac1365207";
-    private static final String YOUHUN_LIBRARY_SHA256 = "0663cedc07d46457e1e09741548083b5245aeb4429e594cc122a0a8b46e43e91";
-    private static final String MOYU_PAYLOAD_SHA256 = "b23bfe8d134289315b6e70b380bf2a91d8f75d1ca4ff1b8a9e3b5814155b97e9";
-    private static final String MOYU_LIBRARY_SHA256 = "2e255ead92db16eecc524fe1807a65296a12d63917d7fe2475ae65cdd83f9a5f";
     static final String FRAME = "\u0001FC\u0002";
     private static final int MAX_TEXT = 1024 * 1024;
     private static final Map<ClassLoader, Session> SESSIONS = new IdentityHashMap<>();
@@ -45,7 +40,7 @@ public final class FishNativeService {
         }
         String identity = sha256(payload);
         VerifiedLibrary library;
-        try { library = verifiedLibrary(payload, identity); }
+        try { library = verifiedLibrary(payload, identity, true); }
         catch (UnsupportedVersion unsupported) {
             Session previous;
             synchronized (SESSIONS) {
@@ -153,7 +148,7 @@ public final class FishNativeService {
         if (session != null) session.close();
     }
 
-    private static boolean encrypted(String value) {
+    static boolean encrypted(String value) {
         if (value == null) return false;
         String text = value.trim();
         if (text.length() < 24 || text.length() > MAX_TEXT || text.charAt(0) != 'A') return false;
@@ -166,6 +161,10 @@ public final class FishNativeService {
     record VerifiedLibrary(byte[] bytes, String digest) {}
 
     static VerifiedLibrary verifiedLibrary(File payload, String identity) throws IOException {
+        return verifiedLibrary(payload, identity, false);
+    }
+
+    static VerifiedLibrary verifiedLibrary(File payload, String identity, boolean prepare) throws IOException {
         if (!identity.equals(sha256(payload))) throw new IOException("Fish 载荷在加载后发生变化");
         try (ZipFile zip = new ZipFile(payload)) {
             var entry = zip.getEntry(LIBRARY);
@@ -174,10 +173,8 @@ public final class FishNativeService {
             byte[] bytes;
             try (InputStream input = zip.getInputStream(entry)) { bytes = input.readNBytes(2 * MAX_TEXT + 1); }
             String digest = hash(bytes, "SHA-256");
-            boolean supported = LEGACY_LIBRARY_SHA256.equals(digest)
-                    || (YOUHUN_PAYLOAD_SHA256.equals(identity) && YOUHUN_LIBRARY_SHA256.equals(digest))
-                    || (MOYU_PAYLOAD_SHA256.equals(identity) && MOYU_LIBRARY_SHA256.equals(digest));
-            if (bytes.length > 2 * MAX_TEXT || !supported) {
+            if (bytes.length > 2 * MAX_TEXT || !NativeCompatibility.approved(payload, identity, digest,
+                    NativeContract.CONFIG_V1, prepare)) {
                 throw new UnsupportedVersion();
             }
             java.util.Properties properties = new java.util.Properties();

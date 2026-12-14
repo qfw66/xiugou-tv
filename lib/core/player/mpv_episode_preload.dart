@@ -12,7 +12,7 @@ class MpvEpisodePreload {
       logLevel: MPVLogLevel.warn,
       protocolWhitelist: mpvProtocolWhitelist,
     ));
-    _video = VideoController(_player);
+    _video = _playbackVideoController(_player, _settings);
     unawaited(_prepare());
     SchedulerBinding.instance.ensureVisualUpdate();
   }

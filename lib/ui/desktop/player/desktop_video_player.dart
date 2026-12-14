@@ -25,6 +25,7 @@ import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
 import '../../theme/app_theme.dart';
 import '../keyboard/player_shortcuts.dart';
+import '../settings/settings_controls.dart' show SettingsSelect;
 import 'danmaku_blocklist_dialog.dart';
 import 'danmaku_layer.dart';
 import 'danmaku_search_dialog.dart';
@@ -641,6 +642,12 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
   bool _immersive = false;
 
   _PlayerPage? _panelPage;
+  int? _osdPreviewSize;
+
+  void _previewOsdSize(int? value) {
+    if (_osdPreviewSize != value) setState(() => _osdPreviewSize = value);
+  }
+
   bool _focusEpisodePage = false;
   bool _episodesDescending = false;
   FocusNode? _beforePanelFocus;
@@ -1199,6 +1206,7 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
     _panelFocusRevision = _focusGuard.revision;
     setState(() {
       _panelPage = page;
+      _osdPreviewSize = null;
       _focusEpisodePage = false;
     });
   }
@@ -1214,7 +1222,10 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
     final revision = _focusGuard.revision;
     final previous = _beforePanelFocus;
     _beforePanelFocus = null;
-    setState(() => _panelPage = null);
+    setState(() {
+      _panelPage = null;
+      _osdPreviewSize = null;
+    });
     if (restoreFocus &&
         previous != null &&
         previous.context != null &&
@@ -2014,7 +2025,7 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
                               ? _bottomChromeHeight
                               : (pip ? 12 : 36),
                           child: PlayerCornerOsd(
-                            settings: widget.cornerOsd,
+                            settings: _previewOsd,
                             engine: widget.playerEngine,
                             spec: widget.playerEngine.currentSpec,
                             title: widget.playbackTitle,
@@ -3089,7 +3100,7 @@ class _DesktopVideoPlayerState extends ConsumerState<DesktopVideoPlayer> {
                 children: [
                   Expanded(child: progress),
                   const SizedBox(width: 10),
-                  Flexible(child: _buildTimeLabel()),
+                  _buildTimeLabel(),
                 ],
               );
             },

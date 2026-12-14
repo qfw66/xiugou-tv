@@ -25,33 +25,46 @@ enum OsdField {
 }
 
 class CornerOsdSettings {
-  const CornerOsdSettings._(this.enabled, this._corners);
-  static const defaults = CornerOsdSettings._(false, {});
+  const CornerOsdSettings._(this.enabled, this._corners, this.fontSize);
+  static const minFontSize = 10;
+  static const maxFontSize = 32;
+  static const defaults = CornerOsdSettings._(false, {}, 13);
 
   final bool enabled;
+  final int fontSize;
   final Map<OsdField, OsdCorner> _corners;
 
   OsdCorner cornerOf(OsdField field) => _corners[field] ?? field.initialCorner;
 
   CornerOsdSettings withEnabled(bool enabled) =>
-      CornerOsdSettings._(enabled, _corners);
+      CornerOsdSettings._(enabled, _corners, fontSize);
+
+  CornerOsdSettings withFontSize(int size) => CornerOsdSettings._(
+    enabled,
+    _corners,
+    size.clamp(minFontSize, maxFontSize).toInt(),
+  );
 
   CornerOsdSettings withCorner(OsdField field, OsdCorner corner) =>
-      CornerOsdSettings._(enabled, {..._corners, field: corner});
+      CornerOsdSettings._(enabled, {..._corners, field: corner}, fontSize);
 
   factory CornerOsdSettings.fromJson(Object? raw) {
     if (raw is! Map) return defaults;
     final corners = raw['corners'];
+    final size = raw['fontSize'];
     return CornerOsdSettings._(raw['enabled'] == true, {
       if (corners is Map)
         for (final field in OsdField.values)
           for (final corner in OsdCorner.values)
             if (corners[field.name] == corner.name) field: corner,
-    });
+    }, size is num && size.isFinite
+        ? size.clamp(minFontSize, maxFontSize).round()
+        : defaults.fontSize);
   }
 
   Map<String, dynamic> toJson() => {
     'enabled': enabled,
+    'fontSize': fontSize,
     'corners': {
       for (final field in OsdField.values) field.name: cornerOf(field).name,
     },
@@ -61,11 +74,12 @@ class CornerOsdSettings {
   bool operator ==(Object other) =>
       other is CornerOsdSettings &&
       enabled == other.enabled &&
+      fontSize == other.fontSize &&
       OsdField.values.every(
         (field) => cornerOf(field) == other.cornerOf(field),
       );
 
   @override
   int get hashCode =>
-      Object.hash(enabled, Object.hashAll(OsdField.values.map(cornerOf)));
+      Object.hash(enabled, fontSize, Object.hashAll(OsdField.values.map(cornerOf)));
 }

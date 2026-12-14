@@ -160,14 +160,27 @@ public final class JavaScriptSpider extends com.github.catvod.crawler.Spider {
         }
     }
 
+    private static final List<String> OPERATIONS = List.of("home", "category", "detail", "search",
+            "play", "parseIframe", "live", "action");
+
+    static boolean supports(String ext) {
+        if (ext == null || !ext.stripLeading().startsWith("{") || !ext.contains("\"js\"")) return false;
+        try {
+            var extra = JsonCodec.parseObject(ext);
+            if (!extra.containsKey("js")) return false;
+            var scripts = extra.get("js") instanceof Map<?, ?> nested ? nested : extra;
+            return scripts.get("localSha256") instanceof String || OPERATIONS.stream().anyMatch(
+                    name -> scripts.get(name) instanceof String body && !body.isBlank());
+        } catch (IllegalArgumentException invalid) { return false; }
+    }
+
     @SuppressWarnings("unchecked")
     private void initialize(String extraJson) {
         Map<String, Object> extra = JsonCodec.parseObject(extraJson);
         Object jsValue = extra.get("js");
         Map<String, Object> js = jsValue instanceof Map ? (Map<String, Object>) jsValue : extra;
         String module = js.get("localSha256") instanceof String digest ? localModule(digest) : null;
-        for (String name : List.of("home", "category", "detail", "search",
-                "play", "parseIframe", "live", "action")) {
+        for (String name : OPERATIONS) {
             Object script = module == null ? js.get(name) : module;
             if (script != null && !String.valueOf(script).isBlank()) scripts.put(name, String.valueOf(script));
         }

@@ -160,7 +160,17 @@ class DetachedSettingsRepository extends SettingsRepository {
 
 PlayerSettings applyDetachedPlayerPatch(PlayerSettings current, Map<String, dynamic> patch) {
   final danmaku = playbackMap(patch['danmaku'])..remove('personalWords');
+  final osd = playbackMap(patch['cornerOsd']);
   return PlayerSettings.fromJson({...current.toJson(), ...patch,
+    if (osd.isNotEmpty) 'cornerOsd': {
+      ...current.cornerOsd.toJson(),
+      ...osd,
+      'corners': {
+        for (final field in OsdField.values)
+          field.name: current.cornerOsd.cornerOf(field).name,
+        ...playbackMap(osd['corners']),
+      },
+    },
     'danmaku': {...current.danmaku.toJson(), ...danmaku},
   });
 }
@@ -184,8 +194,22 @@ class DetachedSettingsStorage implements SettingsStorage {
     final oldDanmaku = playbackMap(old['danmaku']);
     final danmaku = {for (final entry in settings.danmaku.toJson().entries)
       if (entry.key != 'personalWords' && entry.value != oldDanmaku[entry.key]) entry.key: entry.value};
+    // 主窗口可能同时调整其他字段，独立窗口只回传本次修改的位置和偏好。
+    final before = CornerOsdSettings.fromJson(old['cornerOsd']);
+    final osd = settings.cornerOsd;
+    final corners = {
+      for (final field in OsdField.values)
+        if (before.cornerOf(field) != osd.cornerOf(field))
+          field.name: osd.cornerOf(field).name,
+    };
     final patch = {for (final entry in next.entries)
-      if (entry.key != 'danmaku' && entry.value.toString() != old[entry.key].toString()) entry.key: entry.value,
+      if (entry.key != 'danmaku' && entry.key != 'cornerOsd' &&
+          entry.value.toString() != old[entry.key].toString()) entry.key: entry.value,
+      if (before != osd) 'cornerOsd': {
+        if (before.enabled != osd.enabled) 'enabled': osd.enabled,
+        if (before.fontSize != osd.fontSize) 'fontSize': osd.fontSize,
+        if (corners.isNotEmpty) 'corners': corners,
+      },
       if (danmaku.isNotEmpty) 'danmaku': danmaku};
     if (patch.isEmpty) return;
     final previousSnapshot = snapshot;

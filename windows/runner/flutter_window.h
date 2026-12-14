@@ -5,6 +5,7 @@
 #include <flutter/flutter_view_controller.h>
 
 #include <memory>
+#include <optional>
 
 #include "desktop_integration.h"
 #include "native_playback_channel.h"
@@ -45,6 +46,10 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
   bool custom_frame_client_ = false;
   WindowCornerPolicy corner_policy_;
+  std::optional<COLORREF> region_background_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      background_channel_;
+  void UnregisterBackgroundChannel();
 
   std::unique_ptr<DesktopIntegration> desktop_integration_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>

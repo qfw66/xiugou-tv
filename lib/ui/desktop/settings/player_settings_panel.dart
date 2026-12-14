@@ -237,7 +237,7 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                 SettingsRow(
                   title: '四角屏显',
                   description: '在播放画面的四角常驻显示所选信息，关闭后保留布局',
-                  searchLabels: const ['OSD', '网速', '时间', '帧率'],
+                  searchLabels: const ['OSD', '网速', '时间', '帧率', '屏显字号', '字体大小'],
                   trailing: Switch.adaptive(
                     key: const ValueKey('setting-corner-osd'),
                     value: s.cornerOsd.enabled,
@@ -245,7 +245,23 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                         _updateCornerOsd((osd) => osd.withEnabled(value)),
                   ),
                 ),
-                if (s.cornerOsd.enabled)
+                if (s.cornerOsd.enabled) ...[
+                  SettingsRow(
+                    title: '屏显字号',
+                    trailing: _SliderControl(
+                      key: const ValueKey('setting-osd-size'),
+                      value: s.cornerOsd.fontSize.toDouble(),
+                      min: CornerOsdSettings.minFontSize.toDouble(),
+                      max: CornerOsdSettings.maxFontSize.toDouble(),
+                      divisions: CornerOsdSettings.maxFontSize -
+                          CornerOsdSettings.minFontSize,
+                      semanticLabel: '屏显字号',
+                      format: (v) => '${v.round()}',
+                      onCommit: (v) => _updateCornerOsd(
+                        (osd) => osd.withFontSize(v.round()),
+                      ),
+                    ),
+                  ),
                   for (final field in OsdField.values)
                     SettingsRow(
                       title: field.label,
@@ -261,6 +277,7 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                             osd.withCorner(field, OsdCorner.values.byName(value))),
                       ),
                     ),
+                ],
               ],
             ),
             SettingsGroup(

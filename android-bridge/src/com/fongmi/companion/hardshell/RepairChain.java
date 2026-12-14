@@ -6,10 +6,8 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * 修补器链：按 profile 声明的 {@code repair.ids} 依次执行，也可运行期追加。
- *
- * <p>未声明 {@code repair.ids} 的载荷一次都不跑修补器，因此既有站点的加载路径
- * 与引入本框架之前完全一致。
+ * 可注册的通用修补器按 profile 的 {@code repair.ids} 顺序执行。
+ * 旧版兼容层单独核对原始字节和转换后的结构，不参与注册，校验失败必须向上传递。
  */
 public final class RepairChain {
 
@@ -20,6 +18,19 @@ public final class RepairChain {
     }
 
     private RepairChain() {
+    }
+
+    static Plan forSource(File source) {
+        return new Plan(ShellRegistry.matchPayload(source), LegacyPayloadRepairs.select(source));
+    }
+
+    record Plan(ShellProfile profile, LegacyPayloadRepairs legacy) {
+        String stamp() { return RepairChain.stamp(profile) + legacy.stamp(); }
+
+        boolean run(File converted) {
+            boolean changed = legacy.run(converted);
+            return RepairChain.run(converted, profile) || changed;
+        }
     }
 
     /** 注册一个修补器（同 id 覆盖旧的）。 */

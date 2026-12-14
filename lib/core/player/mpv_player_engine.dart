@@ -45,6 +45,16 @@ part 'mpv_osd_metrics.dart';
 part 'mpv_timeline_thumbnail.dart';
 
 part 'mpv_track_preferences.dart';
+
+// media_kit_video 在创建纹理时会先写 hwdec，Windows 首播和预加载应使用相同策略。
+VideoController _playbackVideoController(Player player, PlayerSettings settings) =>
+    VideoController(
+      player,
+      configuration: VideoControllerConfiguration(
+        hwdec: Platform.isWindows ? settings.mpvHwdec : null,
+      ),
+    );
+
 /// 基于 media_kit (libmpv) 的 Windows 平台硬件加速播放引擎实现
 class MpvPlayerEngine
     implements
@@ -541,7 +551,7 @@ class MpvPlayerEngine
       MpvProxyEnvironment.prepare();
       _player = Player(configuration: playerConfiguration);
       _nativeCreated = true;
-      _videoController = VideoController(_player);
+      _videoController = _playbackVideoController(_player, playbackSettings);
       _hasVideoController = true;
       _bindNativeStreams();
       await _observeNativeSeekCompletion();

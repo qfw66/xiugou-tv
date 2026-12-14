@@ -4,14 +4,53 @@
 #include <windows.h>
 #include <dwmapi.h>
 
+#include <cmath>
+
 // Attribute/value constants also work with SDKs predating Windows 11.
 inline constexpr DWORD kWindowCornerPreference = 33;
 inline constexpr DWORD kWindowCornerSquare = 1;
 inline constexpr DWORD kWindowCornerRound = 2;
+inline constexpr int kWindowCornerRadiusDip = 8;
 
 inline int WindowCornerDiameter(UINT dpi) {
-  return MulDiv(16, dpi ? static_cast<int>(dpi) : USER_DEFAULT_SCREEN_DPI,
+  return MulDiv(2 * kWindowCornerRadiusDip,
+                dpi ? static_cast<int>(dpi) : USER_DEFAULT_SCREEN_DPI,
                 USER_DEFAULT_SCREEN_DPI);
+}
+
+// A binary HRGN must include the entire antialiasing fringe. In each row,
+// keep a pixel if its innermost point lies inside the quarter circle.
+inline HRGN WindowCornerCoverage(int width, int height, UINT dpi) {
+  const double radius = kWindowCornerRadiusDip *
+      static_cast<double>(dpi ? dpi : USER_DEFAULT_SCREEN_DPI) /
+      USER_DEFAULT_SCREEN_DPI;
+  const int rows = static_cast<int>(std::ceil(radius));
+  if (width < rows * 2 || height < rows * 2) return nullptr;
+  HRGN result = ::CreateRectRgn(0, rows, width, height - rows);
+  if (!result) return nullptr;
+  HRGN band = ::CreateRectRgn(0, 0, 0, 0);
+  if (!band) {
+    ::DeleteObject(result);
+    return nullptr;
+  }
+  int previous = width;
+  for (int y = 0; y < rows; ++y) {
+    const double dy = radius - y - 1;
+    const int inset = dy <= 0 ? 0 : static_cast<int>(
+        radius - std::sqrt(radius * radius - dy * dy));
+    if (inset == previous) continue;
+    // Nested bands add the same span at the top and bottom in one operation.
+    if (!::SetRectRgn(band, inset, y, width - inset, height - y) ||
+        ::CombineRgn(result, result, band, RGN_OR) == ERROR) {
+      ::DeleteObject(result);
+      result = nullptr;
+      break;
+    }
+    if (inset == 0) break;
+    previous = inset;
+  }
+  ::DeleteObject(band);
+  return result;
 }
 
 struct WindowCornerApi {
@@ -27,12 +66,34 @@ class WindowCornerPolicy {
  public:
   explicit WindowCornerPolicy(WindowCornerApi api = {}) : api_(api) {}
 
+  // Maximized and fullscreen windows still use this policy on restore.
+  bool UsesRegionFallback() const { return region_fallback_; }
+
+  // Flutter opts in only when it can paint the matching alpha mask. Keep the
+  // original region for older clients and when composition is unavailable.
+  bool EnableAlpha(HWND window, bool fullscreen) {
+    if (!window || window != window_ || !region_fallback_) return false;
+    HRGN empty = ::CreateRectRgn(0, 0, 0, 0);
+    if (!empty) return false;
+    DWM_BLURBEHIND options{};
+    options.dwFlags = DWM_BB_ENABLE | DWM_BB_BLURREGION;
+    options.fEnable = TRUE;
+    options.hRgnBlur = empty;
+    const HRESULT hr = ::DwmEnableBlurBehindWindow(window, &options);
+    ::DeleteObject(empty);
+    if (FAILED(hr)) return false;
+    alpha_ = true;
+    Update(window, fullscreen, true);
+    return true;
+  }
+
   void Update(HWND window, bool fullscreen, bool force = false) {
     if (!window || applying_ || ::IsIconic(window)) return;
     if (window_ != window) {
       window_ = window;
       region_fallback_ = false;
       region_applied_ = false;
+      alpha_ = false;
       preference_ = 0;
     }
     const bool square = fullscreen || ::IsZoomed(window);
@@ -63,12 +124,14 @@ class WindowCornerPolicy {
     if (!::GetWindowRect(window, &rect)) return;
     const int width = rect.right - rect.left;
     const int height = rect.bottom - rect.top;
-    const int diameter = WindowCornerDiameter(::GetDpiForWindow(window));
+    const UINT dpi = ::GetDpiForWindow(window);
     if (width <= 0 || height <= 0 ||
         (region_applied_ && width_ == width && height_ == height &&
-         diameter_ == diameter && !force)) return;
-    HRGN region = api_.create_region(0, 0, width + 1, height + 1,
-                                    diameter, diameter);
+         dpi_ == dpi && !force)) return;
+    const int diameter = WindowCornerDiameter(dpi);
+    HRGN region = alpha_ ? WindowCornerCoverage(width, height, dpi)
+                         : api_.create_region(0, 0, width + 1, height + 1,
+                                              diameter, diameter);
     if (!region) return;
     // SetWindowRgn sends window-position messages synchronously. Avoid
     // reentering before the successful region's dimensions have been recorded.
@@ -77,7 +140,7 @@ class WindowCornerPolicy {
       region_applied_ = true;
       width_ = width;
       height_ = height;
-      diameter_ = diameter;
+      dpi_ = dpi;
     } else {
       api_.delete_object(region);
     }
@@ -93,7 +156,8 @@ class WindowCornerPolicy {
   DWORD preference_ = 0;
   int width_ = 0;
   int height_ = 0;
-  int diameter_ = 0;
+  UINT dpi_ = 0;
+  bool alpha_ = false;
 };
 
 #endif  // RUNNER_WINDOW_CORNER_POLICY_H_

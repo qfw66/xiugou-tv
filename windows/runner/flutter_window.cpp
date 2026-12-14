@@ -1,5 +1,6 @@
 #include "flutter_window.h"
 
+#include <flutter/standard_method_codec.h>
 #include <optional>
 #include <windowsx.h>
 #include <commctrl.h>
@@ -12,6 +13,7 @@ FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
 
 FlutterWindow::~FlutterWindow() {
+  UnregisterBackgroundChannel();
   if (desktop_integration_channel_) {
     desktop_integration_channel_->SetMethodCallHandler(nullptr);
     desktop_integration_channel_.reset();
@@ -76,6 +78,41 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   corner_policy_.Update(GetHandle(), false);
+  using Value = flutter::EncodableValue;
+  background_channel_ = std::make_unique<flutter::MethodChannel<Value>>(
+      engine->messenger(), "xiugou/window_background",
+      &flutter::StandardMethodCodec::GetInstance());
+  background_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<Value>& call,
+             std::unique_ptr<flutter::MethodResult<Value>> result) {
+        if (call.method_name() == "enableCornerAlpha") {
+          const bool enabled = ShouldExtendClientIntoFrame() &&
+              corner_policy_.EnableAlpha(GetHandle(),
+                                         fullscreen_ && fullscreen_->IsFullScreen());
+          result->Success(Value(enabled ? kWindowCornerRadiusDip : 0));
+          return;
+        }
+        if (call.method_name() != "setRegionBackground") {
+          result->NotImplemented();
+          return;
+        }
+        if (!corner_policy_.UsesRegionFallback()) {
+          result->Success(Value(false));
+          return;
+        }
+        const auto* rgb =
+            call.arguments() ? std::get_if<int32_t>(call.arguments()) : nullptr;
+        if (!rgb || *rgb < 0 || *rgb > 0xffffff) {
+          result->Error("invalid_color", "Expected 24-bit RGB");
+          return;
+        }
+        const COLORREF color = RGB(*rgb >> 16, *rgb >> 8, *rgb);
+        if (region_background_ != color && GetHandle()) {
+          region_background_ = color;
+          ::InvalidateRect(GetHandle(), nullptr, TRUE);
+        }
+        result->Success(Value(true));
+      });
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
@@ -89,8 +126,17 @@ bool FlutterWindow::OnCreate() {
   return true;
 }
 
+void FlutterWindow::UnregisterBackgroundChannel() {
+  if (background_channel_) {
+    background_channel_->SetMethodCallHandler(nullptr);
+    background_channel_.reset();
+  }
+  region_background_.reset();
+}
+
 void FlutterWindow::OnDestroy() {
   // Drop native channels while their engine and messenger are still alive.
+  UnregisterBackgroundChannel();
   if (desktop_integration_channel_) {
     desktop_integration_channel_->SetMethodCallHandler(nullptr);
     desktop_integration_channel_.reset();
@@ -146,6 +192,21 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_ERASEBKGND && region_background_ && wparam) {
+    // The host DC respects both the rounded region and WS_CLIPCHILDREN.
+    HDC dc = reinterpret_cast<HDC>(wparam);
+    RECT client{};
+    if (::GetClientRect(hwnd, &client)) {
+      const COLORREF previous = ::SetDCBrushColor(dc, *region_background_);
+      if (previous != CLR_INVALID) {
+        const int painted = ::FillRect(
+            dc, &client, static_cast<HBRUSH>(::GetStockObject(DC_BRUSH)));
+        ::SetDCBrushColor(dc, previous);
+        if (painted) return 1;
+      }
+    }
+  }
+
   // Keep the Flutter HWND flush with the host client before plugins can consume
   // the size message or publish a window-state change to Dart.
   const bool resize_content = message == WM_SIZE && wparam != SIZE_MINIMIZED;

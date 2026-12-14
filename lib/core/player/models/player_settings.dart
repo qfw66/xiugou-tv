@@ -1,3 +1,5 @@
+import 'dart:io' show Platform;
+
 import '../../danmaku/danmaku_settings.dart';
 import '../../settings/models/external_player_settings.dart';
 import '../../settings/models/player_shortcut_bindings.dart';
@@ -188,12 +190,7 @@ class PlayerSettings {
 
   static const PlayerSettings defaults = PlayerSettings();
 
-  /// 解码方式（§50）。
-  ///
-  /// 只列在 media_kit 渲染链（libmpv render API + ANGLE OpenGL）下真能硬解的取值：
-  /// 2026-10-30 本机实测 `d3d11va` / `dxva2` / `nvdec` / `cuda` 这类直通模式没有
-  /// 可用的纹理互通，mpv 会静默回落软解（CPU 约为硬解的 4 倍），因此只保留拷回（-copy）
-  /// 变体。旧配置里的这些取值由 [normalizeHwdec] 统一迁回自动。
+  /// 自动模式沿用原有存储值，手选硬解只提供拷回模式。
   static const List<PlayerOption> hwdecOptions = [
     PlayerOption('auto-safe', '自动（推荐）'),
     PlayerOption('d3d11va-copy', 'D3D11VA 硬解'),
@@ -256,9 +253,7 @@ class PlayerSettings {
     return value;
   }
 
-  /// 规范化解码方式：兼容旧 DesktopWindowConfig.hardwareDecoding（'auto' | 'd3d11va' | 'no'），
-  /// 以及 §50 之前的直通取值（d3d11va / dxva2 / nvdec / cuda，实际都在软解）。
-  /// 不认识的值一律回到自动：自动会按显卡挑可用的拷回硬解，比猜一个厂商专用值稳。
+  /// 旧配置里的自动、直通模式和未知值统一迁回自动。
   static String normalizeHwdec(String? raw) {
     final value = raw?.trim().toLowerCase() ?? '';
     if (value == 'auto' || value.isEmpty) return 'auto-safe';
@@ -394,9 +389,13 @@ class PlayerSettings {
         _ => '-1',
       };
 
+  /// Windows 的 HEVC 直通硬解可能显示表面底部的填充行。
+  String get mpvHwdec =>
+      Platform.isWindows && hwdec == 'auto-safe' ? 'auto-copy' : hwdec;
+
   /// 可在播放中即时生效的 mpv 属性（音量 / 倍速仅作为启动默认值，不在此列）
   Map<String, String> toMpvProperties() => {
-        'hwdec': hwdec,
+        'hwdec': mpvHwdec,
         'audio-channels': audioChannels,
         'audio-delay': (audioDelayMs / 1000).toStringAsFixed(3),
         'tone-mapping': toneMapping,

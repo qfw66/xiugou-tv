@@ -160,6 +160,7 @@ Write-Host "Packaging companion-service.jar..."
 $manifestContent = @"
 Manifest-Version: 1.0
 Main-Class: com.fongmi.companion.Main
+Class-Path: lib-unidbg/jna-5.14.0.jar lib-unidbg/jna-platform-5.14.0.jar
 Premain-Class: com.fongmi.companion.agent.HttpLogAgent
 Agent-Class: com.fongmi.companion.agent.HttpLogAgent
 Can-Retransform-Classes: true
