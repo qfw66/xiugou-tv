@@ -16,6 +16,7 @@ class TimelineThumbnailSource {
     Map<String, String> httpHeaders = const {},
     this.streamLavfOptions = '',
     this.curlEnabled = true,
+    this.convertedDash = false,
     this.segments,
   }) : httpHeaders = Map.unmodifiable(httpHeaders);
 
@@ -28,6 +29,7 @@ class TimelineThumbnailSource {
   final String httpProxy;
   final String streamLavfOptions;
   final bool curlEnabled;
+  final bool convertedDash;
 
   @override
   bool operator ==(Object other) =>
@@ -37,6 +39,7 @@ class TimelineThumbnailSource {
       other.httpProxy == httpProxy &&
       other.streamLavfOptions == streamLavfOptions &&
       other.curlEnabled == curlEnabled &&
+      other.convertedDash == convertedDash &&
       identical(other.segments, segments) &&
       mapEquals(other.httpHeaders, httpHeaders);
 
@@ -47,6 +50,7 @@ class TimelineThumbnailSource {
     httpProxy,
     streamLavfOptions,
     curlEnabled,
+    convertedDash,
     segments,
     Object.hashAllUnordered(
       httpHeaders.entries.map((e) => Object.hash(e.key, e.value)),
