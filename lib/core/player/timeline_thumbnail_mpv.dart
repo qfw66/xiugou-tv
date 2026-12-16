@@ -9,6 +9,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:path/path.dart' as p;
 
 import '../net/http_client_factory.dart';
+import 'dash_mpv.dart';
 import 'hls_ad_analysis.dart' show HlsThumbnailSegment;
 import 'hls_playlist_probe.dart' show hlsManifestHeaders;
 import 'live_stream_tuning.dart';
@@ -43,6 +44,7 @@ class TimelineThumbnailMpvSession implements InterruptibleThumbnailSession {
 
   final TimelineThumbnailSource source;
   Player? _player;
+  DashMpv? _dashMpv;
   VideoController? _video;
   Directory? _directory;
   Future<Uint8List?>? _operation;
@@ -160,19 +162,31 @@ class TimelineThumbnailMpvSession implements InterruptibleThumbnailSession {
       {String? segmentPath}) async {
     final scheme = Uri.tryParse(source.url)?.scheme;
     final network = scheme == 'http' || scheme == 'https';
-    // A local programme playlist can still contain remote TS segments.
-    if (segmentPath != null || !_opened || network || p.extension(source.url).toLowerCase() == '.m3u8') {
+    Future<void> seek() => native.command([
+      'seek',
+      (position.inMicroseconds / Duration.microsecondsPerSecond).toStringAsFixed(6),
+      'absolute+exact',
+    ]);
+    // A cancelled hover doesn't cancel the native start seek. Reuse the DASH
+    // demuxer and wait for that seek instead of interrupting it with loadfile.
+    if (_dashMpv case final dash?) {
+      await dash.seek(seek, current: () => !_closed && !_cancelled.isCompleted);
+    } else if (segmentPath != null || !_opened || network || p.extension(source.url).toLowerCase() == '.m3u8') {
+      if (source.convertedDash) {
+        final dash = DashMpv.forPlayer(native);
+        await dash.configure(true);
+        if (_cancelled.isCompleted) return null;
+        _dashMpv = dash;
+      }
       // Some HLS demuxers never finish a paused in-place seek. Opening at the
       // target rebuilds the demuxer without touching the foreground player.
-      await native.open(
-        Media(
-          segmentPath ?? source.url,
-          httpHeaders: segmentPath == null ? source.httpHeaders : null,
-          start: position == Duration.zero ? null : position,
-        ),
-        play: false,
-        synchronized: false,
+      final media = Media(
+        segmentPath ?? source.url,
+        httpHeaders: segmentPath == null ? source.httpHeaders : null,
+        start: position == Duration.zero ? null : position,
       );
+      Future<void> load() => native.open(media, play: false, synchronized: false);
+      await (_dashMpv?.open(media.uri, load) ?? load());
       if (_cancelled.isCompleted) return null;
       if (!_opened) {
         await Future.any<void>([
@@ -183,12 +197,7 @@ class TimelineThumbnailMpvSession implements InterruptibleThumbnailSession {
       if (_cancelled.isCompleted) return null;
       _opened = true;
     } else {
-      await native.command([
-        'seek',
-        (position.inMicroseconds / Duration.microsecondsPerSecond)
-            .toStringAsFixed(6),
-        'absolute+exact',
-      ]);
+      await seek();
     }
     // The first network load and frame readiness share one bounded budget.
     final file = File(p.join(_directory!.path, 'frame-${_captureId++}.png'));
@@ -275,7 +284,10 @@ class TimelineThumbnailMpvSession implements InterruptibleThumbnailSession {
     try {
       if (player != null) {
         final native = player.platform;
-        if (native is NativePlayer) {
+        final dash = _dashMpv;
+        if (dash != null && native is NativePlayer) {
+          await dash.release(() => native.dispose(synchronized: false));
+        } else if (native is NativePlayer) {
           await native.dispose(synchronized: false);
         } else {
           await player.dispose();
