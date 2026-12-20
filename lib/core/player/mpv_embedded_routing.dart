@@ -197,8 +197,11 @@ extension _EmbeddedRouting on MpvPlayerEngine {
     while (_owns(route)) {
       final target = route.pendingSeek ?? _position;
       if (target != at) {
-        await _player.seek(target);
-        at = target;
+        final sent = await _seekNative(
+          target,
+          () => _owns(route) && (route.pendingSeek ?? _position) == target,
+        );
+        if (sent) at = target;
         continue;
       }
       if (appliedVolume != _volume) {

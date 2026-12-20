@@ -51,6 +51,7 @@ extension _MpvTimelineThumbnail on MpvPlayerEngine {
         httpProxy: proxy,
         streamLavfOptions: lavf,
         curlEnabled: curl != 'no',
+        convertedDash: _dashInput?.uri.toString() == media.uri,
         segments: indexed ? report.thumbnails : null,
       );
     } catch (_) {
