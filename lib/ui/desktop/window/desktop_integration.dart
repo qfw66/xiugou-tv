@@ -100,6 +100,7 @@ class DesktopWindowState {
 
 enum DesktopIntegrationEventType {
   hotkey,
+  mediaCommand,
   trayShow,
   trayHide,
   trayExit,
@@ -113,6 +114,7 @@ enum DesktopIntegrationEventType {
 class DesktopIntegrationEvent {
   final DesktopIntegrationEventType type;
   final DesktopControlAction? action;
+  final String? mediaCommand;
   final int? token;
   final String? key;
   final int? modifiers;
@@ -122,13 +124,13 @@ class DesktopIntegrationEvent {
   const DesktopIntegrationEvent._(
     this.type, {
     this.action,
+    this.mediaCommand,
     this.token,
     this.key,
     this.modifiers,
     this.trayStatus,
     this.windowState,
   });
-
   factory DesktopIntegrationEvent.fromJson(Object? value) {
     final map = _map(value);
     final name = _required<String>(map, 'type');
@@ -152,6 +154,13 @@ class DesktopIntegrationEvent {
           token: token,
           key: _key(map),
           modifiers: modifiers,
+        );
+      case DesktopIntegrationEventType.mediaCommand:
+        final rawCmd = map['command'];
+        return DesktopIntegrationEvent._(
+          type,
+          action: _action(map),
+          mediaCommand: rawCmd is String && rawCmd.isNotEmpty ? rawCmd : null,
         );
       case DesktopIntegrationEventType.trayState:
         return DesktopIntegrationEvent._(

@@ -110,17 +110,16 @@ class _InsertPlayerState extends State<_InsertPlayer> {
   }
 
   @override
-  Widget build(BuildContext context) => Dialog(
-    child: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 760),
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        ListTile(title: const Text('回看刚跳过的广告'), trailing: IconButton(
-          tooltip: '返回正片', icon: const Icon(Icons.close), onPressed: () => _finish(false),
-        )),
-        Flexible(child: AspectRatio(aspectRatio: 16 / 9, child: _failed
-            ? const Center(child: Text('暂时无法回看，请关闭后重试'))
-            : Video(controller: _controller, controls: NoVideoControls))),
-      ]),
+  Widget build(BuildContext context) => CurtainDialog(
+    title: '回看刚跳过的广告',
+    width: 760,
+    scroll: false,
+    onClose: () => _finish(false),
+    body: AspectRatio(
+      aspectRatio: 16 / 9,
+      child: _failed
+          ? const Center(child: Text('暂时无法回看，请关闭后重试'))
+          : Video(controller: _controller, controls: NoVideoControls),
     ),
   );
 }

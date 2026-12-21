@@ -37,9 +37,17 @@ extension on _LiveChannelsDialogState {
 
     return LayoutBuilder(
       builder: (context, bounds) {
-        final stacked = bounds.maxWidth < 760 || bounds.maxHeight < 240;
+        final glass = context.isGlass;
+        final width = bounds.maxWidth;
+        final stacked = glass
+            ? width <= 720 || bounds.maxHeight < 330
+            : width < 760 || bounds.maxHeight < 240;
+        final gutter = width <= 575 ? 12.0 : width <= 979 ? 18.0 : width * .028;
+        final gap = width <= 1180 ? 18.0 : 26.0;
         final detail = Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+          padding: glass
+              ? EdgeInsets.fromLTRB(stacked ? gutter : gap, 20, gutter, 38)
+              : const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
           child: Focus(
             key: _detailsAnchor,
             focusNode: _detailsFocus,
@@ -53,7 +61,7 @@ extension on _LiveChannelsDialogState {
                   onManage: widget.onManage,
                   overflow: stacked ? null : overflow,
                 ),
-                const SizedBox(height: 12),
+                SizedBox(height: glass ? 14 : 12),
                 _LiveEpgPanel(
                   channel: channel,
                   identity: identity,
@@ -100,18 +108,22 @@ extension on _LiveChannelsDialogState {
         );
         final browser = DecoratedBox(
           key: const ValueKey('live-workspace-sidebar'),
-          decoration: BoxDecoration(
+          decoration: glass ? GlassTokens.decoration(context, radius: 26) : BoxDecoration(
             border: stacked
                 ? Border(bottom: BorderSide(color: p.line))
                 : Border(right: BorderSide(color: p.line)),
           ),
           child: Padding(
-            padding: EdgeInsets.only(right: stacked ? 0 : 1),
+            padding: glass
+                ? const EdgeInsets.only(bottom: 12)
+                : EdgeInsets.only(right: stacked ? 0 : 1),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                  padding: glass && width <= 979
+                      ? const EdgeInsets.fromLTRB(11, 11, 11, 0)
+                      : const EdgeInsets.fromLTRB(16, 16, 16, 0),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -119,7 +131,7 @@ extension on _LiveChannelsDialogState {
                         Row(children: [Expanded(child: _sourcePicker()), const SizedBox(width: 8), overflow])
                       else
                         _sourcePicker(),
-                      const SizedBox(height: 8),
+                      SizedBox(height: glass ? 12 : 8),
                       _channelSearch(p),
                       if (LocalLiveServices.isSupported && widget.repository != null)
                         Align(
@@ -157,18 +169,32 @@ extension on _LiveChannelsDialogState {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                SizedBox(height: (bounds.maxHeight * .55).clamp(260.0, 390.0), child: browser),
+                if (glass)
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(gutter, 16, gutter, 0),
+                    child: SizedBox(height: _messages.isEmpty ? 285 : 345, child: browser),
+                  )
+                else
+                  SizedBox(height: (bounds.maxHeight * .55).clamp(260.0, 390.0), child: browser),
                 detail,
               ],
             ),
           );
         }
-        final sidebarWidth = _layout == LiveChannelsLayout.columns && bounds.maxWidth >= 1100 ? 400.0 : 300.0;
+        final sidebarWidth = glass
+            ? (width <= 979 ? 245.0 : (width * .26).clamp(286.0, 420.0))
+            : _layout == LiveChannelsLayout.columns && width >= 1100 ? 400.0 : 300.0;
         return Row(
           key: const ValueKey('live-workspace-wide'),
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            SizedBox(width: sidebarWidth, child: browser),
+            if (glass)
+              Padding(
+                padding: EdgeInsets.fromLTRB(gutter, 20, 0, 24),
+                child: SizedBox(width: sidebarWidth, child: browser),
+              )
+            else
+              SizedBox(width: sidebarWidth, child: browser),
             Expanded(
               child: SingleChildScrollView(
                 key: const ValueKey('live-workspace-detail-scroll'),
@@ -191,7 +217,7 @@ extension on _LiveChannelsDialogState {
       LiveChannelsLayout.tabs: '标签卡片',
     };
     return FocusOutline(
-      radius: AppRadii.sm,
+      radius: context.isGlass ? AppRadii.pill : AppRadii.sm,
       child: PopupMenuButton<VoidCallback>(
         key: const ValueKey('live-workspace-overflow'),
         tooltip: '更多直播操作',
@@ -200,9 +226,9 @@ extension on _LiveChannelsDialogState {
         splashRadius: 18,
         icon: Icon(Icons.more_horiz_rounded, color: p.t2, size: 20),
         iconSize: 20,
-        style: _LiveIconButton.style(p, 36),
+        style: _LiveIconButton.style(p, 36, glass: context.isGlass),
         color: p.pop,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadii.md), side: BorderSide(color: p.line)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(context.isGlass ? 20 : AppRadii.md), side: BorderSide(color: p.line)),
         onSelected: (action) => action(),
         itemBuilder: (_) => [
           PopupMenuItem(
@@ -264,7 +290,7 @@ class _LiveWorkspaceHeader extends StatelessWidget {
         key: const ValueKey('live-workspace-title'),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
-        style: TextStyle(color: p.t1, fontSize: AppType.h2, fontWeight: FontWeight.w600),
+        style: TextStyle(color: p.t1, fontSize: context.isGlass && MediaQuery.sizeOf(context).width > 575 ? 22 : AppType.h2, fontWeight: FontWeight.w600),
       ),
     );
     final metadata = channel == null
@@ -318,7 +344,7 @@ class _LiveStage extends StatelessWidget {
     builder: (context, bounds) {
       const infoWidth = 212.0;
       final scaled = MediaQuery.textScalerOf(context).scale(14) / 14;
-      if (bounds.maxWidth < 820 * scaled.clamp(1.0, double.infinity)) {
+      if (context.isGlass || bounds.maxWidth < 820 * scaled.clamp(1.0, double.infinity)) {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [preview, const SizedBox(height: 16), info(false)],
@@ -366,21 +392,23 @@ class _LivePreview extends StatelessWidget {
     final media = active ? controls : null;
     final quality = media?.quality;
     final p = context.palette;
+    final glass = context.isGlass;
+    final radius = BorderRadius.circular(glass ? 27 : AppRadii.md);
     const light = TextStyle(color: AppOverlay.foreground, fontSize: AppType.caption);
     const title = TextStyle(color: AppOverlay.foreground, fontSize: AppType.title, fontWeight: FontWeight.w600);
     final onAir = program;
     return AspectRatio(
-      aspectRatio: 16 / 9,
+      aspectRatio: glass ? 16 / 8.45 : 16 / 9,
       child: DecoratedBox(
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(AppRadii.md),
+          borderRadius: radius,
           boxShadow: AppShadows.level2(Theme.of(context).brightness),
         ),
         child: ClipRRect(
-          borderRadius: BorderRadius.circular(AppRadii.md),
+          borderRadius: radius,
           child: ColoredBox(
             key: const ValueKey('live-workspace-preview'),
-            color: AppOverlay.ink,
+            color: glass ? const Color(0xFF050912) : AppOverlay.ink,
             child: LayoutBuilder(builder: (context, bounds) {
               final compact = bounds.maxHeight < 170;
               return Stack(
@@ -395,7 +423,9 @@ class _LivePreview extends StatelessWidget {
                             begin: Alignment.topCenter,
                             end: Alignment.bottomCenter,
                             stops: const [0, .26, .56, 1],
-                            colors: [AppOverlay.ink.withValues(alpha: .70), Colors.transparent, Colors.transparent, AppOverlay.ink.withValues(alpha: .88)],
+                            colors: glass
+                                ? const [Color(0xBB010916), Color(0x00010916), Color(0x00010916), Color(0xD6010916)]
+                                : [AppOverlay.ink.withValues(alpha: .70), Colors.transparent, Colors.transparent, AppOverlay.ink.withValues(alpha: .88)],
                           ),
                         ),
                       ),
@@ -407,7 +437,7 @@ class _LivePreview extends StatelessWidget {
                         children: [
                           if (previewChannel != null) ...[
                             DecoratedBox(
-                              decoration: BoxDecoration(color: p.live, borderRadius: BorderRadius.circular(AppRadii.xs)),
+                              decoration: BoxDecoration(color: glass ? const Color(0xD0D12D46) : p.live, borderRadius: BorderRadius.circular(glass ? AppRadii.pill : AppRadii.xs)),
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                                 child: Row(children: [const Icon(Icons.circle, size: 6, color: AppOverlay.foreground), const SizedBox(width: 5), Text('LIVE', style: light.copyWith(fontWeight: FontWeight.w600))]),
@@ -425,7 +455,11 @@ class _LivePreview extends StatelessWidget {
                           if (quality != null) ...[
                             const SizedBox(width: 8),
                             DecoratedBox(
-                              decoration: BoxDecoration(color: AppOverlay.chip, borderRadius: BorderRadius.circular(AppRadii.xs)),
+                              decoration: BoxDecoration(
+                                color: glass ? const Color(0x800B1521) : AppOverlay.chip,
+                                border: glass ? Border.all(color: const Color(0x30FFFFFF)) : null,
+                                borderRadius: BorderRadius.circular(glass ? AppRadii.pill : AppRadii.xs),
+                              ),
                               child: Padding(padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2), child: Text(quality, style: light)),
                             ),
                           ],
@@ -438,7 +472,7 @@ class _LivePreview extends StatelessWidget {
                         key: const ValueKey('live-workspace-start-preview'),
                         label: '开始预览',
                         icon: Icons.play_arrow_rounded,
-                        variant: CurtainButtonVariant.secondary,
+                        variant: glass ? CurtainButtonVariant.primary : CurtainButtonVariant.secondary,
                         size: CurtainButtonSize.small,
                         onPressed: onPreview,
                       ),
@@ -483,6 +517,15 @@ class _LivePreview extends StatelessWidget {
                         ],
                       ),
                     ),
+                  if (glass)
+                    IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          border: Border.all(color: const Color(0x30FFFFFF)),
+                          borderRadius: radius,
+                        ),
+                      ),
+                    ),
                 ],
               );
             }),
@@ -507,10 +550,7 @@ class _LiveProgramInfo extends StatelessWidget {
     final p = context.palette;
     final caption = TextStyle(color: p.t3, fontSize: AppType.caption, height: 1.3);
     final program = current;
-    final content = Column(
-      mainAxisSize: tall ? MainAxisSize.max : MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
+    final currentDetails = <Widget>[
         Text('正在播出', style: caption),
         const SizedBox(height: 4),
         Text(
@@ -525,9 +565,9 @@ class _LiveProgramInfo extends StatelessWidget {
           Text(_liveTimeRange(program), style: caption.copyWith(fontFeatures: AppType.numbers), maxLines: 1, overflow: TextOverflow.ellipsis),
           const SizedBox(height: 12),
           _LiveProgramProgress(progressKey: const ValueKey('live-epg-progress'), program: program, now: now),
-          const SizedBox(height: 16),
-        ] else
-          const SizedBox(height: 12),
+        ],
+    ];
+    final nextDetails = <Widget>[
         Text('接下来', style: caption),
         if (upcoming.isEmpty)
           Text('暂无预告', style: caption)
@@ -543,18 +583,16 @@ class _LiveProgramInfo extends StatelessWidget {
                 ],
               ),
             ),
-        if (tall) const Spacer(),
-        if (onWatch != null) ...[
-          const SizedBox(height: 12),
+    ];
+    final actions = <Widget>[
+        if (onWatch != null)
           CurtainButton(
             key: ValueKey(fullscreen ? 'live-workspace-fullscreen' : 'live-workspace-watch'),
             label: fullscreen ? '全屏观看' : '观看直播',
             icon: fullscreen ? Icons.fullscreen_rounded : Icons.play_arrow_rounded,
             onPressed: onWatch,
           ),
-        ],
-        if (onFavorite != null) ...[
-          const SizedBox(height: 12),
+        if (onFavorite != null)
           Semantics(
             toggled: favorited,
             child: Tooltip(
@@ -568,7 +606,53 @@ class _LiveProgramInfo extends StatelessWidget {
               ),
             ),
           ),
-        ],
+    ];
+    if (context.isGlass) {
+      Widget details(List<Widget> items) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: items,
+      );
+      return Padding(
+        key: const ValueKey('live-workspace-program-info'),
+        padding: const EdgeInsets.fromLTRB(4, 2, 4, 8),
+        child: LayoutBuilder(builder: (context, bounds) {
+          final scale = MediaQuery.textScalerOf(context).scale(13) / 13;
+          final buttons = Wrap(spacing: 8, runSpacing: 8, children: actions);
+          if (bounds.maxWidth < 390 * scale) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 12,
+              children: [details(currentDetails), details(nextDetails), buttons],
+            );
+          }
+          final wide = bounds.maxWidth >= 720 * scale;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Row(
+                spacing: wide ? 28 : 16,
+                children: [
+                  Expanded(child: details(currentDetails)),
+                  Expanded(child: details(nextDetails)),
+                  if (wide && actions.isNotEmpty) buttons,
+                ],
+              ),
+              if (!wide && actions.isNotEmpty) ...[const SizedBox(height: 12), buttons],
+            ],
+          );
+        }),
+      );
+    }
+    final content = Column(
+      mainAxisSize: tall ? MainAxisSize.max : MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ...currentDetails,
+        SizedBox(height: program != null ? 16 : 12),
+        ...nextDetails,
+        if (tall) const Spacer(),
+        for (final action in actions) ...[const SizedBox(height: 12), action],
       ],
     );
     return Container(
@@ -602,14 +686,15 @@ class _LiveIconButton extends StatelessWidget {
   final double size;
   final bool overlay;
 
-  static ButtonStyle style(AppPalette p, double size, {bool overlay = false}) => IconButton.styleFrom(
+  static ButtonStyle style(AppPalette p, double size, {required bool glass, bool overlay = false}) => IconButton.styleFrom(
     fixedSize: Size.square(size),
     minimumSize: Size.square(size),
     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
     visualDensity: VisualDensity.standard,
     foregroundColor: overlay ? AppOverlay.foreground : p.t2,
     hoverColor: overlay ? AppOverlay.fill : p.s3,
-    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadii.sm)),
+    shape: glass ? const CircleBorder() : RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadii.sm)),
+    backgroundColor: glass ? (overlay ? const Color(0x1FFFFFFF) : p.t1.withValues(alpha: .08)) : null,
     padding: EdgeInsets.zero,
   );
 
@@ -617,12 +702,12 @@ class _LiveIconButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.palette;
     return FocusOutline(
-      radius: AppRadii.sm,
+      radius: context.isGlass ? AppRadii.pill : AppRadii.sm,
       color: overlay ? AppOverlay.foreground : p.focus,
       child: IconButton(
         tooltip: tooltip,
         icon: Icon(icon, size: 18),
-        style: style(p, size, overlay: overlay),
+        style: style(p, size, glass: context.isGlass, overlay: overlay),
         onPressed: onPressed,
       ),
     );

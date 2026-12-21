@@ -10,7 +10,7 @@ import '../config/models/history_record.dart';
 
 /// A disposable thumbnail cache alongside the active portable data files.
 class WatchSnapshotStore {
-  WatchSnapshotStore(String dataDirectory, {this.maxEntries = 150})
+  WatchSnapshotStore(String dataDirectory, {this.maxEntries = 150, this.sendThumbnail})
     : _directory = Directory(p.join(dataDirectory, 'watch_snapshots')) {
     RangeError.checkValueInInterval(maxEntries, 1, 150, 'maxEntries');
   }
@@ -21,6 +21,9 @@ class WatchSnapshotStore {
   static final _stagedFrame = RegExp(r'^\.frame\.\d+\.\d+\.\d+\.jpg$');
   final Directory _directory;
   final int maxEntries;
+  /// Detached decoders stage frames locally. The main process owns the cache
+  /// and publishes revisions to mounted cards.
+  final Future<bool> Function(String key, String encoded)? sendThumbnail;
   final _files = <String, String>{};
   int _nextVersion = 0;
   final _revision = ValueNotifier(0);
@@ -30,10 +33,19 @@ class WatchSnapshotStore {
 
   ValueListenable<int> get revision => _revision;
 
+  /// Server timestamps and progress change with every sync. Only an account
+  /// and its exact movie/episode ID identify an Emby frame.
+  static String embyKeyFor(String account, String item) => sha256
+      .convert(utf8.encode(jsonEncode(['emby', account, item])))
+      .toString();
+
   /// History IDs alone are not unique across sites and can be reused after a
   /// record is replaced. Progress changes do not change this identity.
   static String keyFor(String? configIdentity, HistoryRecord record) {
     final siteKey = record.siteKey?.trim() ?? '';
+    if (record.isEmby && siteKey.startsWith('emby:')) {
+      return embyKeyFor(siteKey.substring(5), record.vodId);
+    }
     return sha256
         .convert(
           utf8.encode(
@@ -54,8 +66,11 @@ class WatchSnapshotStore {
   }
 
   /// Synchronous lookup of the asynchronously populated index, not a disk read.
-  File? fileFor(String? configIdentity, HistoryRecord record) {
-    final name = _files[keyFor(configIdentity, record)];
+  File? fileFor(String? configIdentity, HistoryRecord record) =>
+      fileForKey(keyFor(configIdentity, record));
+
+  File? fileForKey(String key) {
+    final name = _files[key];
     return !_disposed && name != null ? _file(name) : null;
   }
 
@@ -135,8 +150,30 @@ class WatchSnapshotStore {
     HistoryRecord record,
     Uint8List screenshot, {
     required bool Function() isCurrent,
+  }) => saveForKey(keyFor(configIdentity, record), screenshot, isCurrent: isCurrent);
+
+  /// The caller derives [key] from its own session. Only thumbnail bytes cross
+  /// the window boundary, with a second decode and validation on receipt.
+  Future<bool> receiveThumbnail(String key, Object? encoded, {
+    required bool Function() isCurrent,
+  }) async {
+    if (!isCurrent() || encoded is! String || encoded.isEmpty ||
+        encoded.length > ((_maxEncodedBytes + 2) ~/ 3) * 4) return false;
+    try {
+      final bytes = base64Decode(encoded);
+      if (bytes.length > _maxEncodedBytes) return false;
+      return await saveForKey(key, bytes, isCurrent: isCurrent);
+    } on FormatException {
+      return false;
+    }
+  }
+
+  Future<bool> saveForKey(String key, Uint8List screenshot, {
+    required bool Function() isCurrent,
   }) {
-    final key = keyFor(configIdentity, record);
+    if (sendThumbnail == null && !RegExp(r'^[a-f0-9]{64}$').hasMatch(key)) {
+      return Future.value(false);
+    }
     final result = _writes.then((_) => _save(key, screenshot, isCurrent));
     _writes = result.then<void>((_) {});
     return result;
@@ -159,6 +196,8 @@ class WatchSnapshotStore {
           !current()) {
         return false;
       }
+      final send = sendThumbnail;
+      if (send != null) return await send(key, base64Encode(bytes));
       await _directory.create(recursive: true);
       if (!current()) return false;
       final version = '${DateTime.now().microsecondsSinceEpoch}.$pid.${_nextVersion++}';

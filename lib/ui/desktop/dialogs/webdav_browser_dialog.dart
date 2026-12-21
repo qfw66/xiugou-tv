@@ -7,8 +7,8 @@ import '../../../core/push/webdav_repository.dart';
 import '../../../core/storage/data_restore_guard.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
+import '../components/curtain_button.dart';
 import 'app_dialog.dart';
-
 class WebDavBrowserDialog extends StatefulWidget {
   final WebDavRepository? repository;
   final WebDavProfileStore? profileStore;
@@ -39,9 +39,10 @@ class _WebDavBrowserDialogState extends State<WebDavBrowserDialog> {
   List<WebDavEntry> _entries = const [];
   List<WebDavProfile> _profiles = const [];
   bool _busy = false;
+  bool _remember = true;
+  bool _obscurePassword = true;
   bool _closing = false;
   bool _readingProfiles = true;
-  bool _remember = true;
   bool _profilesReadable = true;
   String? _editingId;
   WebDavProfile? _pendingRemoval;
@@ -340,11 +341,13 @@ class _WebDavBrowserDialogState extends State<WebDavBrowserDialog> {
                                           ),
                                     child: const Text('取消'),
                                   ),
-                                  FilledButton(
+                                  CurtainButton(
+                                    size: CurtainButtonSize.small,
+                                    variant: CurtainButtonVariant.danger,
                                     onPressed: _busy
                                         ? null
                                         : () => _remove(profile),
-                                    child: const Text('删除'),
+                                    label: '删除',
                                   ),
                                 ],
                               ),
@@ -391,12 +394,34 @@ class _WebDavBrowserDialogState extends State<WebDavBrowserDialog> {
                                   TextField(
                                     controller: _password,
                                     enabled: !_busy,
-                                    obscureText: true,
+                                    obscureText: _obscurePassword,
                                     enableSuggestions: false,
                                     autocorrect: false,
+                                    enableIMEPersonalizedLearning: false,
+                                    style: TextStyle(
+                                      fontFamily: AppType.monoFamily,
+                                      fontFamilyFallback: AppType.monoFallback,
+                                      color: context.palette.t1,
+                                    ),
                                     onChanged: _invalidate,
                                     onSubmitted: (_) => _connect(),
-                                    decoration: _decoration('密码'),
+                                    decoration: _decoration('密码').copyWith(
+                                      suffixIcon: IconButton(
+                                        tooltip: _obscurePassword
+                                            ? '显示密码'
+                                            : '隐藏密码',
+                                        onPressed: () => setState(
+                                          () => _obscurePassword =
+                                              !_obscurePassword,
+                                        ),
+                                        icon: Icon(
+                                          _obscurePassword
+                                              ? Icons.visibility_outlined
+                                              : Icons.visibility_off_outlined,
+                                          size: 18,
+                                        ),
+                                      ),
+                                    ),
                                   ),
                                 ];
                                 if (constraints.maxWidth < 440) {

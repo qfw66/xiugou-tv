@@ -124,8 +124,11 @@ DesktopIntegration::~DesktopIntegration() { Dispose(); }
 void DesktopIntegration::Emit(const Map& event) const {
   if (!disposed_ && sink_) sink_(event);
 }
-void DesktopIntegration::EmitWindowState() const {
-  auto event = StateMap(GetWindowState());
+void DesktopIntegration::EmitWindowState(bool force) const {
+  const auto state = GetWindowState();
+  if (!force && last_emitted_state_ && *last_emitted_state_ == state) return;
+  last_emitted_state_ = state;
+  auto event = StateMap(state);
   event[Value("type")] = Value("windowState");
   Emit(event);
 }
@@ -492,12 +495,59 @@ std::optional<LRESULT> DesktopIntegration::HandleMessage(UINT message, WPARAM wp
     // The message is authoritative: GetForegroundWindow may still report this
     // HWND during deactivation. Revoke Dart focus permission without waiting
     // for an unrelated size/show/position change or consuming normal input.
-    auto event = StateMap({api_.is_visible(window_) != FALSE,
-                           api_.is_iconic(window_) != FALSE, false});
-    event[Value("type")] = Value("windowState");
-    Emit(event);
+    const DesktopWindowState inactive{api_.is_visible(window_) != FALSE,
+                                      api_.is_iconic(window_) != FALSE, false};
+    if (!last_emitted_state_ || *last_emitted_state_ != inactive) {
+      last_emitted_state_ = inactive;
+      auto event = StateMap(inactive);
+      event[Value("type")] = Value("windowState");
+      Emit(event);
+    }
+  }
+  if (message == WM_APPCOMMAND) {
+    const int cmd = GET_APPCOMMAND_LPARAM(lparam);
+    const char* action = nullptr;
+    const char* command = nullptr;
+    switch (cmd) {
+      case APPCOMMAND_MEDIA_PLAY_PAUSE:
+        action = "playPause";
+        command = "playPause";
+        break;
+      case APPCOMMAND_MEDIA_PLAY:
+        action = "playPause";
+        command = "play";
+        break;
+      case APPCOMMAND_MEDIA_PAUSE:
+        action = "playPause";
+        command = "pause";
+        break;
+      case APPCOMMAND_MEDIA_NEXTTRACK:
+        action = "nextEpisode";
+        command = "nextEpisode";
+        break;
+      case APPCOMMAND_MEDIA_PREVIOUSTRACK:
+        action = "previousEpisode";
+        command = "previousEpisode";
+        break;
+      default:
+        break;
+    }
+    if (action != nullptr) {
+      Emit({{Value("type"), Value("mediaCommand")},
+            {Value("action"), Value(action)},
+            {Value("command"), Value(command)}});
+      return TRUE;
+    }
   }
   if (message == WM_SIZE || message == WM_SHOWWINDOW || message == WM_WINDOWPOSCHANGED) {
+    if (message == WM_WINDOWPOSCHANGED && lparam != 0) {
+      const auto* pos = reinterpret_cast<const WINDOWPOS*>(lparam);
+      const bool move_only = (pos->flags & SWP_NOSIZE) != 0 &&
+          (pos->flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW | SWP_FRAMECHANGED)) == 0;
+      if (move_only) {
+        return std::nullopt;
+      }
+    }
     CaptureWindowPlacement();
     EmitWindowState();
   }

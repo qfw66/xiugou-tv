@@ -109,7 +109,11 @@ class AboutUpdateSection extends StatelessWidget {
                 Text(
                   status,
                   key: const ValueKey('about-update-status'),
-                  style: TextStyle(fontSize: AppType.body, color: statusColor),
+                  style: TextStyle(
+                    fontSize: AppType.body,
+                    color: statusColor,
+                    fontFeatures: AppType.numbers,
+                  ),
                 ),
               ],
               Text(
@@ -119,6 +123,7 @@ class AboutUpdateSection extends StatelessWidget {
                   fontSize: AppType.label,
                   color: palette.textMain,
                   fontWeight: FontWeight.w600,
+                  fontFeatures: AppType.numbers,
                 ),
               ),
             ],
@@ -216,15 +221,16 @@ class _MirrorSettingsDialogState extends State<MirrorSettingsDialog> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SwitchListTile.adaptive(
+          CheckboxListTile.adaptive(
             key: const ValueKey('mirror-enabled'),
             contentPadding: EdgeInsets.zero,
+            controlAffinity: ListTileControlAffinity.leading,
             title: const Text('优先使用镜像'),
             subtitle: const Text('镜像超时或下载过慢时，自动尝试其他地址'),
             value: _enabled,
             onChanged: _saving
                 ? null
-                : (value) => setState(() => _enabled = value),
+                : (value) => setState(() => _enabled = value ?? false),
           ),
           const SizedBox(height: 12),
           TextField(
@@ -254,18 +260,19 @@ class _MirrorSettingsDialogState extends State<MirrorSettingsDialog> {
       ),
       actions: [
         CurtainButton(
-          onPressed: _saving ? null : () => Navigator.of(context).pop(),
-          label: '取消',
-          variant: CurtainButtonVariant.secondary,
-        ),
-        TextButton(
           onPressed: _saving
               ? null
               : () {
                   _url.clear();
                   setState(() => _error = null);
                 },
-          child: const Text('恢复默认'),
+          label: '恢复默认',
+          variant: CurtainButtonVariant.text,
+        ),
+        CurtainButton(
+          onPressed: _saving ? null : () => Navigator.of(context).pop(),
+          label: '取消',
+          variant: CurtainButtonVariant.secondary,
         ),
         CurtainButton(
           onPressed: _saving ? null : _save,

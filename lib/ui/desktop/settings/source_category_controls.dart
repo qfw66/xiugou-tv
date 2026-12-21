@@ -5,10 +5,12 @@ import 'package:flutter/services.dart';
 import '../../../core/settings/models/source_categories.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
+import '../../theme/liquid_glass.dart';
 import '../dialogs/escape_closable.dart';
 import '../dialogs/app_dialog.dart';
 import '../widgets/focus_ring.dart';
 import 'settings_dialog.dart';
+import 'settings_glass.dart';
 import 'source_history_table.dart';
 
 /// null 表示全部，空串表示未分类；空分类来自独立保存的目录。
@@ -105,6 +107,74 @@ class _SourceCategoryRailState extends State<SourceCategoryRail> {
           counts[name] ?? 0,
         ),
     ];
+    final create = FocusOutline(
+      radius: AppRadii.pill,
+      child: TextButton.icon(
+        key: const ValueKey('source-category-create'),
+        onPressed: widget.controller.busy
+            ? null
+            : () => widget.controller.edit(context, create: true),
+        style: sourceTextActionStyle(context),
+        icon: const Icon(Icons.add_rounded, size: 14),
+        label: const Text('新建分类'),
+      ),
+    );
+    if (context.isGlass && widget.inline) {
+      final small = SettingsPane.widthOf(context) <= 905;
+      final scale = SourceTableColumns.scale(context);
+      return FocusTraversalGroup(
+        policy: WidgetOrderTraversalPolicy(),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            // A horizontal Flex gives its rail unbounded width. When stacked,
+            // wrap the same drop targets into as many lines as needed.
+            final wrap = constraints.hasBoundedWidth;
+            final heading = Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (!_collapsed) ...[
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text('分类', style: TextStyle(color: p.t1, fontWeight: FontWeight.w600)),
+                  ),
+                  if (!wrap) const Spacer(),
+                ],
+                toggle,
+              ],
+            );
+            return Container(
+              key: const ValueKey('source-category-rail'),
+              width: _collapsed ? 44 : wrap ? constraints.maxWidth : (small ? 128 : 148) + 42 * (scale - 1),
+              padding: EdgeInsets.all(_collapsed ? 5 : (small ? 7 : 10)),
+              decoration: GlassTokens.decoration(context),
+              child: Material(
+                type: MaterialType.transparency,
+                child: _collapsed
+                    ? toggle
+                    : wrap
+                    ? Wrap(
+                        spacing: 5,
+                        runSpacing: 5,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          heading,
+                          for (final item in rows)
+                            SizedBox(width: 132 * scale, child: item),
+                          create,
+                        ],
+                      )
+                    : Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        spacing: 4,
+                        children: [heading, ...rows, create],
+                      ),
+              ),
+            );
+          },
+        ),
+      );
+    }
     return FocusTraversalGroup(
       policy: WidgetOrderTraversalPolicy(),
       child: SizedBox(
@@ -173,21 +243,7 @@ class _SourceCategoryRailState extends State<SourceCategoryRail> {
                       const SizedBox(height: 6),
                       Align(
                         alignment: Alignment.centerLeft,
-                        child: FocusOutline(
-                          radius: AppRadii.pill,
-                          child: TextButton.icon(
-                            key: const ValueKey('source-category-create'),
-                            onPressed: widget.controller.busy
-                                ? null
-                                : () => widget.controller.edit(
-                                    context,
-                                    create: true,
-                                  ),
-                            style: sourceTextActionStyle(context),
-                            icon: const Icon(Icons.add_rounded, size: 14),
-                            label: const Text('新建分类'),
-                          ),
-                        ),
+                        child: create,
                       ),
                     ],
                   ),
@@ -222,6 +278,8 @@ class _CategoryRailRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    final glass = context.isGlass;
+    final radius = glass ? 13.0 : AppRadii.xs;
     final name = category;
     final keyName = name == null
         ? 'all'
@@ -240,18 +298,22 @@ class _CategoryRailRow extends StatelessWidget {
       onAcceptWithDetails: (details) =>
           unawaited(_moveToCategory(controller, details.data.locations, name!)),
       builder: (context, candidates, _) => Material(
-        color: selected || candidates.isNotEmpty ? p.wash : Colors.transparent,
+        color: selected || candidates.isNotEmpty
+            ? (glass ? p.ink.withValues(alpha: .15) : p.wash)
+            : Colors.transparent,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppRadii.xs),
+          borderRadius: BorderRadius.circular(radius),
           side: candidates.isNotEmpty || selected
-              ? BorderSide(color: p.ink, width: 2)
+              ? glass && candidates.isEmpty
+                    ? BorderSide(color: p.ink.withValues(alpha: .55))
+                    : BorderSide(color: p.ink, width: 2)
               : BorderSide.none,
         ),
         child: Row(
           children: [
             Expanded(
               child: FocusOutline(
-                radius: AppRadii.xs,
+                radius: radius,
                 child: Tooltip(
                   message: '$label（$count）',
                   child: Semantics(
@@ -260,8 +322,8 @@ class _CategoryRailRow extends StatelessWidget {
                     child: InkWell(
                       key: ValueKey('source-category-rail:$keyName'),
                       onTap: controller.busy ? null : onSelected,
-                      borderRadius: BorderRadius.circular(AppRadii.xs),
-                      hoverColor: selected ? Colors.transparent : p.s2,
+                      borderRadius: BorderRadius.circular(radius),
+                      hoverColor: selected ? Colors.transparent : (glass ? GlassTokens.wash(context) : p.s2),
                       splashFactory: NoSplash.splashFactory,
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(minHeight: 34),
@@ -285,7 +347,7 @@ class _CategoryRailRow extends StatelessWidget {
                                 ),
                               ),
                               const SizedBox(width: 6),
-                              if (selected) ...[
+                              if (selected && !glass) ...[
                                 Icon(
                                   Icons.check_rounded,
                                   size: 15,
@@ -789,10 +851,10 @@ class SourceCategoryToolbar extends StatelessWidget {
           ),
         ],
         child: Container(
-          constraints: const BoxConstraints(minHeight: 28),
+          constraints: const BoxConstraints(minHeight: 32),
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
           decoration: BoxDecoration(
-            color: p.s2,
+            color: context.isGlass ? GlassTokens.wash(context) : p.s2,
             border: Border.all(color: enabled ? p.lineStrong : p.line),
             borderRadius: BorderRadius.circular(AppRadii.pill),
           ),
@@ -822,13 +884,17 @@ class SourceCategoryToolbar extends StatelessWidget {
     );
     return DecoratedBox(
       key: const ValueKey('source-category-batch-bar'),
-      decoration: BoxDecoration(
-        color: p.s1,
-        border: Border.all(color: p.line),
-        borderRadius: BorderRadius.circular(AppRadii.md),
-      ),
+      decoration: context.isGlass
+          ? BoxDecoration(border: Border(bottom: BorderSide(color: p.line)))
+          : BoxDecoration(
+              color: p.s1,
+              border: Border.all(color: p.line),
+              borderRadius: BorderRadius.circular(AppRadii.md),
+            ),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(13, 9, 13, 9),
+        padding: context.isGlass
+            ? const EdgeInsets.only(bottom: 10)
+            : const EdgeInsets.fromLTRB(13, 9, 13, 9),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -916,6 +982,7 @@ class _SourceCategoryRowState extends State<SourceCategoryRow> {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    final glass = context.isGlass;
     final controller = widget.controller;
     final selected = controller.selected.contains(widget.location);
     final ids = selected ? controller.selected : {widget.location};
@@ -999,7 +1066,7 @@ class _SourceCategoryRowState extends State<SourceCategoryRow> {
     final categoryText = widget.category.isEmpty ? '未分类' : widget.category;
     final category = Tooltip(
       message: '分类：$categoryText',
-      child: Text(
+      child: glass ? SourceTableBadge(categoryText) : Text(
         categoryText,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
@@ -1025,13 +1092,16 @@ class _SourceCategoryRowState extends State<SourceCategoryRow> {
         onEnter: (_) => setState(() => _hovered = true),
         onExit: (_) => setState(() => _hovered = false),
         child: Material(
+          borderRadius: glass ? BorderRadius.circular(12) : null,
           color: selected || _dragging
-              ? p.wash
+              ? (glass ? p.ink.withValues(alpha: .15) : p.wash)
               : _hovered
-              ? p.s2
-              : p.s1,
+              ? (glass ? GlassTokens.wash(context) : p.s2)
+              : (glass ? Colors.transparent : p.s1),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            padding: glass
+                ? const EdgeInsets.symmetric(horizontal: 6, vertical: 10)
+                : const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
             child: LayoutBuilder(
               builder: (context, constraints) {
                 if (SourceTableColumns.fits(
@@ -1040,7 +1110,7 @@ class _SourceCategoryRowState extends State<SourceCategoryRow> {
                   config: config,
                 )) {
                   return ConstrainedBox(
-                    constraints: const BoxConstraints(minHeight: 30),
+                    constraints: BoxConstraints(minHeight: glass ? 39 : 30),
                     child: SourceTableColumns(
                       config: config,
                       leading: leading,

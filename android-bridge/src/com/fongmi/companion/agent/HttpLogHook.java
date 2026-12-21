@@ -1,8 +1,8 @@
 package com.fongmi.companion.agent;
 
+import com.fongmi.companion.CloudAccountRegistry;
 import com.github.catvod.utils.DebugLog;
 import com.github.catvod.utils.HeaderOverride;
-
 import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -64,7 +64,8 @@ public final class HttpLogHook {
 
         @Override
         public Response intercept(Chain chain) throws IOException {
-            Request request = HeaderOverride.apply(DoubanRewrite.apply(chain.request()));
+            Request request = CloudAccountRegistry.applyToRequest(
+                    HeaderOverride.apply(DoubanRewrite.apply(chain.request())));
             final boolean logging = DebugLog.httpEnabled();
             final boolean metadataOnly = request.tag(MetadataOnly.class) != null;
             long id = logging ? DebugLog.nextId() : 0L;

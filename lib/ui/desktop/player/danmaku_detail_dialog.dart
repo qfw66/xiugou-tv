@@ -10,6 +10,7 @@ import '../../../core/danmaku/danmaku_api.dart';
 import '../../../core/danmaku/danmaku_controller.dart';
 import '../../../core/danmaku/danmaku_models.dart';
 import '../../../core/danmaku/danmaku_search.dart';
+import '../../theme/app_tokens.dart';
 import '../dialogs/app_dialog.dart';
 
 class DanmakuDetailDialog extends StatefulWidget {
@@ -163,8 +164,9 @@ class _DanmakuDetailDialogState extends State<DanmakuDetailDialog> {
                       !stale &&
                               result != null &&
                               result.phase != DanmakuLoadPhase.failed
-                          ? '收到 ${all.length} 条、个人规则屏蔽 $blocked 条'
+                          ? '收到 ${all.length} 条（含 ${view.colorfulCount} 条彩色）· 个人规则屏蔽 $blocked 条'
                           : '',
+                      style: const TextStyle(fontFeatures: AppType.numbers),
                     ),
                   ),
                   TextButton(
@@ -233,7 +235,7 @@ class _PreviewRowsState extends State<_PreviewRows> {
       final width = constraints.maxWidth;
       final timeWidth = math.min(width * .28, scaler.scale(72));
       final actionWidth = widget.block == null ? 0.0 : 48.0;
-      final textWidth = math.max(1.0, width - 24 - timeWidth - actionWidth);
+      final textWidth = math.max(1.0, width - 38 - timeWidth - actionWidth);
       final items = widget.view.items;
       final geometry = (
         items,
@@ -316,7 +318,34 @@ class _PreviewRowsState extends State<_PreviewRows> {
                   mainAxisAlignment: MainAxisAlignment.center,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(item.text, style: body),
+                    Row(
+                      children: [
+                        Container(
+                          width: 8,
+                          height: 8,
+                          margin: const EdgeInsets.only(right: 6),
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: item.colors.length >= 2
+                                ? null
+                                : Color(0xFF000000 | (item.color & 0xFFFFFF)),
+                            gradient: item.colors.length >= 2
+                                ? LinearGradient(
+                                    colors: [
+                                      for (final c in item.colors)
+                                        Color(0xFF000000 | (c & 0xFFFFFF)),
+                                    ],
+                                  )
+                                : null,
+                            border: Border.all(
+                              color: theme.colorScheme.outlineVariant,
+                              width: 0.75,
+                            ),
+                          ),
+                        ),
+                        Expanded(child: Text(item.text, style: body)),
+                      ],
+                    ),
                     Text(
                       _metadata(item, showAll && view.isBlocked(i)),
                       style: meta,
@@ -416,7 +445,8 @@ class _PreviewRowsState extends State<_PreviewRows> {
 /// One immutable track and rule snapshot. With no enabled words the source
 /// list already has the required order and no per-item storage is needed.
 class _PreviewFilter {
-  _PreviewFilter(this.items, this.rules) {
+  _PreviewFilter(this.items, this.rules)
+      : colorfulCount = items.where((item) => item.isColorful).length {
     if (items.isEmpty || !rules.words.containsValue(true)) return;
     final hits = Uint8List(items.length);
     final visible = <int>[];
@@ -435,6 +465,7 @@ class _PreviewFilter {
 
   final List<DanmakuItem> items;
   final DanmakuBlocklist rules;
+  final int colorfulCount;
   Uint8List? _hits;
   List<int>? _visible;
   int get blockedCount => items.length - (_visible?.length ?? items.length);

@@ -148,6 +148,16 @@ class DetachedSettingsRepository extends SettingsRepository {
   DetachedSettingsRepository(this.windowStorage) : super(storage: windowStorage);
   final DetachedSettingsStorage windowStorage;
 
+  /// Apply just this control to the owner's latest settings. The owner's
+  /// preference broadcast updates this window and any other active players.
+  @override
+  Future<void> updateIntroDb(bool selected, {String? category}) async {
+    await windowStorage.request('settings.introDb', {
+      'selected': selected,
+      if (category != null) 'category': category,
+    });
+  }
+
   @override
   Future<void> editDanmakuWord({String? previous, bool? wasEnabled, String? word, bool enabled = true}) async {
     final error = await windowStorage.request('settings.danmakuWord', {
@@ -176,6 +186,12 @@ PlayerSettings applyDetachedPlayerPatch(PlayerSettings current, Map<String, dyna
 }
 
 class DetachedSettingsStorage implements SettingsStorage {
+  static Map<String, dynamic> appearanceSnapshot(SettingsRepository owner) =>
+      owner.appearancePreferences
+          .withProfile(owner.activeAppearanceProfile)
+          .withThemeFrom(owner.activeThemePreferences)
+          .toJson();
+
   DetachedSettingsStorage(this.snapshot, this.request);
   Map<String, dynamic> snapshot;
   final PlaybackRpcHandler request;

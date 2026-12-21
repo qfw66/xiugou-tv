@@ -243,34 +243,71 @@ try {
     Assert-True ($LASTEXITCODE -eq 0) 'Absolute PowerShell invocation failed under isolated PATH.'
 } finally { $env:PATH = $savedPath }
 
-$mdkFiles = @('mdk/mdk.dll','mdk/ffmpeg-9.dll','mdk/Xiugou-MDK-SDK-notice.txt')
-Assert-Throws { New-StagedApplicationTree $source (Join-Path $testRoot 'no-sdk') -IncludeMdk } 'Required package runtime missing: mdk/'
-foreach ($rel in $mdkFiles) { Write-Fixture $source $rel }
-$mdkStage = New-StagedApplicationTree $source (Join-Path $testRoot 'mdk-default')
-$mdkCopy = New-StagedApplicationTree $mdkStage.Root (Join-Path $testRoot 'mdk-explicit') -IncludeMdk
-Assert-True ((Assert-PackageMatchesStage $mdkStage.Root $mdkCopy.Root -IncludeMdk) -eq ($runtimeFiles.Count + 3)) 'MDK assets missing.'
-Assert-True ((Assert-PackageMatchesStage $mdkStage.Root $mdkCopy.Root) -eq ($runtimeFiles.Count + 3)) 'Automatic MDK validation failed.'
-$legacyMdkCopy = New-StagedApplicationTree $mdkStage.Root (Join-Path $testRoot 'mdk-legacy-copy') -LocalMdkPreview
-Assert-True ((Assert-PackageMatchesStage $mdkStage.Root $legacyMdkCopy.Root) -eq ($runtimeFiles.Count + 3)) 'Legacy MDK switch alias failed.'
-$mdkList = Join-Path $testRoot 'mdk-files.iss'
-Write-PackageInnoFileList $mdkStage.Root $mdkList -IncludeMdk
-foreach ($rel in $mdkFiles) { Assert-True ([IO.File]::ReadAllText($mdkList).Contains($rel.Replace('/','\'))) "Inno missing: $rel" }
-Write-Fixture $source 'mdk/other.dll'
-Assert-Throws { New-StagedApplicationTree $source (Join-Path $testRoot 'unlisted-sdk') -IncludeMdk } 'Unknown package path'
+$emptyMdk = Join-Path $source 'mdk'
+[void][System.IO.Directory]::CreateDirectory($emptyMdk)
+$emptyMdkStage = New-StagedApplicationTree $source (Join-Path $testRoot 'legacy-empty-mdk')
+Assert-True ($emptyMdkStage.Files.Count -eq $runtimeFiles.Count) 'Empty legacy MDK directory changed the package file set.'
+Assert-True (-not (Test-Path -LiteralPath (Join-Path $emptyMdkStage.Root 'mdk'))) 'Empty legacy MDK directory was staged.'
+foreach ($rel in @('mdk/unlisted.dll', 'mdk.dll', 'ffmpeg-9.dll', 'Xiugou-MDK-SDK-notice.txt')) {
+    Write-Fixture $source $rel
+    Assert-Throws { Get-PackageSelection $source } 'Unexpected MDK runtime artifact'
+    Remove-Item -LiteralPath (Join-Path $source $rel) -Force
+    $parent = [System.IO.Path]::GetDirectoryName((Join-Path $source $rel))
+    if ($parent -eq $emptyMdk -and @(Get-ChildItem -LiteralPath $parent -Force).Count -eq 0) {
+        Remove-Item -LiteralPath $parent -Force
+    }
+}
 
 $configFile = Join-Path $testRoot 'app.env'
 $aotFixture = Join-Path $testRoot 'app.so'
-$configRows = @('XIUGOU_TMDB_API_KEY=0123456789abcdef0123456789abcdef','XIUGOU_DANMAKU_URL="https://fixture.invalid/d"','XIUGOU_DANMAKU_TOKEN="dm#test"','XIUGOU_SEGMENTS_URL=https://fixture.invalid/s','XIUGOU_SEGMENTS_TOKEN=sg_test')
+$configRows = @('XIUGOU_TMDB_API_KEY=0123456789abcdef0123456789abcdef','XIUGOU_DANMAKU_URL="https://fixture.invalid/d"','XIUGOU_DANMAKU_TOKEN="dm#test"')
 foreach ($row in $configRows) {
     [IO.File]::WriteAllLines($configFile, @($configRows -ne $row) + ($row.Split('=')[0] + '=""'))
     Assert-Throws { Get-PackageClientConfig $configFile } $row.Split('=')[0]
 }
 [IO.File]::WriteAllLines($configFile, $configRows)
 $config = Get-PackageClientConfig $configFile
-Assert-True ($config.Count -eq 5 -and $config.XIUGOU_DANMAKU_TOKEN -ceq 'dm#test') 'Wrong client config.'
-[IO.File]::WriteAllText($aotFixture, ($config.Values -ne 'sg_test' -join ';'))
-Assert-Throws { Assert-PackageClientConfig $config $aotFixture } 'XIUGOU_SEGMENTS_TOKEN'
-[IO.File]::AppendAllText($aotFixture, 'sg_test')
+Assert-True ($config.Count -eq 3 -and $config.XIUGOU_DANMAKU_TOKEN -ceq 'dm#test') 'Wrong client config.'
+[IO.File]::WriteAllText($aotFixture, ($config.Values -ne 'dm#test' -join ';'))
+Assert-Throws { Assert-PackageClientConfig $config $aotFixture } 'XIUGOU_DANMAKU_TOKEN'
+[IO.File]::AppendAllText($aotFixture, 'dm#test')
+Assert-PackageClientConfig $config $aotFixture
+
+$backupKeys = @('XIUGOU_DANMAKU_SECONDARY_URL','XIUGOU_DANMAKU_BACKUP_TWO_URL',
+    'XIUGOU_DANMAKU_BACKUP_THREE_URL','XIUGOU_DANMAKU_BACKUP_FOUR_URL')
+$backupRows = @(for ($i = 0; $i -lt $backupKeys.Count; $i++) {
+    $backupKeys[$i] + '="https://backup.example.invalid/slot-' + $i + '/"'
+})
+[IO.File]::WriteAllLines($configFile, $configRows + $backupRows)
+$config = Get-PackageClientConfig $configFile
+Assert-True ($config.Count -eq 7) 'Expected all four configured backup addresses.'
+for ($i = 0; $i -lt $backupKeys.Count; $i++) {
+    Assert-True ($config[$backupKeys[$i]] -ceq ('https://backup.example.invalid/slot-' + $i + '/')) 'Wrong backup build value.'
+    [IO.File]::WriteAllText($aotFixture, ($config.Values -cne $config[$backupKeys[$i]] -join ';'))
+    Assert-Throws { Assert-PackageClientConfig $config $aotFixture } $backupKeys[$i]
+}
+[IO.File]::WriteAllText($aotFixture, ($config.Values -join ';'))
+Assert-PackageClientConfig $config $aotFixture
+[IO.File]::WriteAllLines($configFile, $configRows + @('XIUGOU_DANMAKU_BACKUP_THREE_URL=""', $backupRows[3]))
+$config = Get-PackageClientConfig $configFile
+Assert-True ($config.Count -eq 4 -and !$config.ContainsKey('XIUGOU_DANMAKU_BACKUP_THREE_URL') -and
+    $config.ContainsKey('XIUGOU_DANMAKU_BACKUP_FOUR_URL')) 'Empty backup slots must not disable later slots.'
+
+$tmdbKeys = @('XIUGOU_TMDB_PUBLIC_API_KEY_ONE', 'XIUGOU_TMDB_PUBLIC_API_KEY_TWO')
+$tmdbRows = @($tmdbKeys[0] + '=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+              $tmdbKeys[1] + '=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')
+foreach ($key in $tmdbKeys) {
+    [IO.File]::WriteAllLines($configFile, $configRows + ($key + '=invalid'))
+    Assert-Throws { Get-PackageClientConfig $configFile } $key
+}
+[IO.File]::WriteAllLines($configFile, $configRows + $tmdbRows)
+$config = Get-PackageClientConfig $configFile
+Assert-True ($config.Count -eq 5) 'Both configured TMDB backup keys must be verified.'
+foreach ($key in $tmdbKeys) {
+    [IO.File]::WriteAllText($aotFixture, ($config.Values -cne $config[$key] -join ';'))
+    Assert-Throws { Assert-PackageClientConfig $config $aotFixture } $key
+}
+[IO.File]::WriteAllText($aotFixture, ($config.Values -join ';'))
 Assert-PackageClientConfig $config $aotFixture
 
 Write-Host "PASS: $checks packaging fixture assertions. Actual symbolic link tested: $symlinkCreated. Fixtures: $testRoot"

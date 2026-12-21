@@ -100,7 +100,12 @@ public final class PreciseDex2jar {
                 Set<String> retry = new LinkedHashSet<>(failed);
                 failed.clear();
                 runPass(fileNode, handler, newTransformer, longStrings, interfaceRefs, root, classCount, failed, retry, legacy);
-                System.err.println("[PreciseDex2jar] 重算栈帧重试 " + retry.size() + " 个类，仍失败 " + failed.size() + " 个: " + failed);
+                if (!failed.isEmpty()) {
+                    Set<String> isolated = new LinkedHashSet<>(failed);
+                    failed.clear();
+                    runIsolatedFallback(fileNode, handler, newTransformer, longStrings, interfaceRefs, root, classCount, failed, isolated, legacy);
+                }
+                System.err.println("[PreciseDex2jar] 重算栈帧/单方法隔离重试 " + retry.size() + " 个类，仍失败 " + failed.size() + " 个: " + failed);
             }
             legacy.verify(failed);
         }
@@ -197,5 +202,106 @@ public final class PreciseDex2jar {
                             .asm(longStrings.restore(mv)).convert();
                 }
             }.convertDex(fileNode, cvf);
+    }
+
+    /** 第三遍兜底：对 COMPUTE_FRAMES 仍失败的类按方法隔离，仅把真正抛错的单个方法降级为抛异常桩，保留同类的其他方法。 */
+    private static void runIsolatedFallback(DexFileNode fileNode, DexExceptionHandler handler, PreciseNewTransformer newTransformer,
+                                            LongStringConstants longStrings, InterfaceMethodRefs interfaceRefs, Path root, int[] classCount,
+                                            Set<String> failed, Set<String> only, LegacyDexFallback legacy) {
+        ClassVisitorFactory cvf = name -> {
+            if (!only.contains(name)) return null;
+            ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+            LambadaNameSafeClassAdapter rca = new LambadaNameSafeClassAdapter(cw, false);
+            return new ClassVisitor(Opcodes.ASM9, rca) {
+                @Override
+                public void visitEnd() {
+                    super.visitEnd();
+                    String className = rca.getClassName();
+                    byte[] data;
+                    try {
+                        data = interfaceRefs.fix(cw.toByteArray());
+                    } catch (Exception ex) {
+                        System.err.println("[PreciseDex2jar] 隔离回退仍失败: " + className + " " + ex);
+                        failed.add(name);
+                        if (handler != null) handler.handleFileException(ex);
+                        return;
+                    }
+                    try {
+                        Path file = root.resolve(className + ".class");
+                        Path dir = file.getParent();
+                        if (dir != null) Files.createDirectories(dir);
+                        Files.write(file, data);
+                        classCount[0]++;
+                    } catch (IOException e) {
+                        e.printStackTrace(System.err);
+                    }
+                }
+            };
+        };
+        new ExDex2Asm(handler) {
+            @Override
+            public void convertCode(DexMethodNode method, MethodVisitor visitor, Dex2Asm.ClzCtx context) {
+                if (legacy.emitUnsupported(method, visitor)) return;
+                try {
+                    org.objectweb.asm.tree.MethodNode buffer = new org.objectweb.asm.tree.MethodNode(
+                            Opcodes.ASM9, method.access, method.method.getName(), method.method.getDesc(), null, null);
+                    super.convertCode(method, buffer, context);
+                    // Verify standalone method bytecode emission before copying into the class writer.
+                    ClassWriter probe = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+                    probe.visit(Opcodes.V1_8, Opcodes.ACC_PUBLIC, "probe/Check", null, "java/lang/Object", null);
+                    MethodVisitor pmv = probe.visitMethod(method.access, method.method.getName(), method.method.getDesc(), null, null);
+                    buffer.accept(pmv);
+                    probe.visitEnd();
+                    probe.toByteArray();
+                    buffer.accept(visitor);
+                } catch (Throwable ex) {
+                    var id = method.method;
+                    String error = "d2j: unsupported method " + id.getOwner() + "->" + id.getName() + id.getDesc()
+                            + " (" + ex.getClass().getSimpleName() + ")";
+                    System.err.println("[PreciseDex2jar] 隔离降级单个方法: " + error);
+                    visitor.visitCode();
+                    visitor.visitTypeInsn(Opcodes.NEW, "java/lang/UnsupportedOperationException");
+                    visitor.visitInsn(Opcodes.DUP);
+                    visitor.visitLdcInsn(error);
+                    visitor.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/UnsupportedOperationException",
+                            "<init>", "(Ljava/lang/String;)V", false);
+                    visitor.visitInsn(Opcodes.ATHROW);
+                    visitor.visitMaxs(2, 0);
+                }
+            }
+
+            @Override
+            public void optimize(IrMethod irMethod) {
+                T_CLEAN_LABEL.transform(irMethod);
+                T_DEAD_CODE.transform(irMethod);
+                T_REMOVE_LOCAL.transform(irMethod);
+                T_REMOVE_CONST.transform(irMethod);
+                T_ZERO.transform(irMethod);
+                if (T_NPE.transformReportChanged(irMethod)) {
+                    T_DEAD_CODE.transform(irMethod);
+                    T_REMOVE_LOCAL.transform(irMethod);
+                    T_REMOVE_CONST.transform(irMethod);
+                }
+                newTransformer.transform(irMethod);
+                T_FILL_ARRAY.transform(irMethod);
+                T_AGG.transform(irMethod);
+                T_MULTI_ARRAY.transform(irMethod);
+                T_VOID_INVOKE.transform(irMethod);
+                T_DEAD_CODE.transform(irMethod);
+                T_REMOVE_LOCAL.transform(irMethod);
+                T_REMOVE_CONST.transform(irMethod);
+                T_TYPE.transform(irMethod);
+                T_UNSSA.transform(irMethod);
+                T_IR_2_J_REG_ASSIGN.transform(irMethod);
+                T_TRIM_EX.transform(irMethod);
+            }
+
+            @Override
+            public void ir2j(IrMethod irMethod, MethodVisitor mv, Dex2Asm.ClzCtx clzCtx) {
+                new IR2JConverter()
+                        .optimizeSynchronized(false).clzCtx(clzCtx).ir(irMethod)
+                        .asm(longStrings.restore(mv)).convert();
+            }
+        }.convertDex(fileNode, cvf);
     }
 }

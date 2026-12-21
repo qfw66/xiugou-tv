@@ -1,6 +1,6 @@
 ; Script generated for XiugouTV Windows x64 Installer
 #ifndef AppVersion
-  #define AppVersion "1.5.1"
+  #define AppVersion "1.6.0"
 #endif
 #ifndef SourceDir
   #error SourceDir must be the clean application stage created by scripts/package_tree.ps1
@@ -47,6 +47,10 @@ Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+[Dirs]
+; 安装版默认落到 Program Files 时，为普通用户授予 user_data 写入权限，
+; 使安装版与便携版一致将应用数据与 .xiugou_tv_companion 放入安装目录下的 user_data。
+Name: "{app}\user_data"; Permissions: users-modify
 
 [Files]
 ; Exact staged files only: no recursive wildcard over a developer's Release tree.

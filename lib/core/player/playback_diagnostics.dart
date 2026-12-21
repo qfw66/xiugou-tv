@@ -113,7 +113,8 @@ String buildPlaybackDiagnosticText({
   required List<String> engineLogs,
   DateTime? now,
 }) {
-  final maskedUrl = spec == null ? null : maskSensitiveUrl(spec.url);
+  final maskedUrl = spec == null ? null : spec.embyId != null
+      ? 'Emby 本机转发（地址已隐藏）' : maskSensitiveUrl(spec.url);
   final headers = maskSensitiveHeaders(spec?.headers);
   final logs = maskLogLines(
     engineLogs,

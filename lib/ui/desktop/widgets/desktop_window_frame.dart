@@ -1,8 +1,10 @@
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../../core/settings/models/appearance_preferences.dart';
 import '../window/desktop_window_manager.dart';
 import '../../theme/app_palette.dart';
+import '../../theme/liquid_glass.dart';
 import '../../theme/app_appearance.dart';
 import 'desktop_title_bar.dart';
 import 'artwork_title_bar_style.dart';
@@ -45,7 +47,7 @@ class DesktopWindowFrame extends StatelessWidget {
   final bool welcome, underlay, overArtwork;
   final Color? artworkSample;
   final ArtworkTitleBarSample? artworkRegions;
-
+  final ValueListenable<ArtworkTitleBarSample?>? detailArtworkRegions;
   const DesktopWindowFrame({
     super.key,
     required this.windowManager,
@@ -74,8 +76,8 @@ class DesktopWindowFrame extends StatelessWidget {
     this.overArtwork = false,
     this.artworkSample,
     this.artworkRegions,
+    this.detailArtworkRegions,
   });
-
   static bool hasDetailBackButton(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<_DetailBackScope>()?.active ??
       false;
@@ -86,8 +88,7 @@ class DesktopWindowFrame extends StatelessWidget {
           .dependOnInheritedWidgetOfExactType<_DetailBackScope>()
           ?.originInset ??
       0;
-
-  Widget _titleBar(VoidCallback? detailBack) => DesktopTitleBar(
+  Widget _titleBar(VoidCallback? detailBack, ArtworkTitleBarSample? regions) => DesktopTitleBar(
     key: const ValueKey('desktop-title-bar'),
     onDetailBack: detailBack,
     windowManager: windowManager,
@@ -111,7 +112,7 @@ class DesktopWindowFrame extends StatelessWidget {
     welcome: welcome,
     overArtwork: overArtwork,
     artworkSample: artworkSample,
-    artworkRegions: artworkRegions,
+    artworkRegions: regions,
   );
 
   @override
@@ -119,7 +120,7 @@ class DesktopWindowFrame extends StatelessWidget {
     final palette = AppPalette.of(context);
     final height = desktopTitleBarHeightOf(context);
     final contentUnderlay = !AppAppearance.of(context).isClassic && underlay;
-    return Scaffold(
+    final frame = Scaffold(
       backgroundColor: palette.background,
       body: ValueListenableBuilder<bool>(
         valueListenable: windowManager.isPipNotifier,
@@ -171,18 +172,30 @@ class DesktopWindowFrame extends StatelessWidget {
                         ),
                       ],
                     ),
-                    Positioned(
-                      top: 0,
-                      left: 0,
-                      right: 0,
+                    Positioned.fill(
                       child: Visibility(
                         visible: !hideTitleBar,
                         maintainState: true,
                         child: ExcludeFocus(
                           excluding: hideTitleBar,
-                          child: TitleBarControlScope(
-                            enabled: !hideTitleBar,
-                            child: _titleBar(detailBack),
+                          child: Semantics(
+                            container: true,
+                            explicitChildNodes: true,
+                            child: Overlay.wrap(
+                              child: Align(
+                                alignment: Alignment.topCenter,
+                                child: TitleBarControlScope(
+                                  enabled: !hideTitleBar,
+                                  child: ValueListenableBuilder<
+                                      ArtworkTitleBarSample?>(
+                                    valueListenable: detailArtworkRegions ??
+                                        AlwaysStoppedAnimation(artworkRegions),
+                                    builder: (_, regions, _) =>
+                                        _titleBar(detailBack, regions),
+                                  ),
+                                ),
+                              ),
+                            ),
                           ),
                         ),
                       ),
@@ -196,6 +209,7 @@ class DesktopWindowFrame extends StatelessWidget {
         ),
       ),
     );
+    return context.isGlass ? GlassScene(child: frame) : frame;
   }
 }
 

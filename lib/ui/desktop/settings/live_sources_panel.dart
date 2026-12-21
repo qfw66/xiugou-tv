@@ -18,6 +18,7 @@ class LiveSourcesPanel extends StatefulWidget {
 
 class _LiveSourcesPanelState extends State<LiveSourcesPanel> {
   final TextEditingController _input = TextEditingController();
+  final TextEditingController _note = TextEditingController();
 
   /// 正在执行的动作（'apply' / 'main' / 历史地址）；同一时间只允许一个
   String? _busyKey;
@@ -87,6 +88,7 @@ class _LiveSourcesPanelState extends State<LiveSourcesPanel> {
     unawaited(_historyChanges?.cancel());
     _categories.dispose();
     _input.dispose();
+    _note.dispose();
     super.dispose();
   }
 
@@ -180,9 +182,10 @@ class _LiveSourcesPanelState extends State<LiveSourcesPanel> {
         await _manageServices(input);
         return;
       }
-      final result = await repository.applySourceInput(_input.text);
+      final result = await repository.applySourceInput(_input.text, note: _note.text);
       if (!mounted || !identical(repository, _repo)) return;
       _input.clear();
+      _note.clear();
       if (result.source case final source?) {
         _toast(
           '已切换直播源：${source.displayName}（${source.channelCount} 个频道）',
@@ -241,8 +244,10 @@ class _LiveSourcesPanelState extends State<LiveSourcesPanel> {
       }
       final source = await repository.useSourceEntry(
         File(path).absolute.uri.toString(),
+        note: _note.text,
       );
       if (!mounted || !identical(repository, _repo)) return;
+      _note.clear();
       _toast(
         '已导入直播源：${source.displayName}（${source.channelCount} 个频道）',
         type: AppMessageType.success,
@@ -436,7 +441,7 @@ class _LiveSourcesPanelState extends State<LiveSourcesPanel> {
                   ),
           ),
         ),
-        const SizedBox(height: 24),
+        SizedBox(height: context.isGlass ? 15 : 24),
         _SourceGroup(
           title: '当前直播源',
           children: [
@@ -470,7 +475,7 @@ class _LiveSourcesPanelState extends State<LiveSourcesPanel> {
             ),
           ],
         ),
-        const SizedBox(height: 24),
+        SizedBox(height: context.isGlass ? 15 : 24),
         if (LocalLiveServices.isSupported) ...[
           _SourceGroup(
             title: '直播脚本服务',
@@ -500,10 +505,10 @@ class _LiveSourcesPanelState extends State<LiveSourcesPanel> {
               ),
             ],
           ),
-          const SizedBox(height: 24),
+          SizedBox(height: context.isGlass ? 15 : 24),
         ],
         _buildInput(context),
-        const SizedBox(height: 24),
+        SizedBox(height: context.isGlass ? 15 : 24),
         _SourceGroup(
           title: '$_manualChannelsTitle（${manualChannels.length}）',
           searchTitle: _manualChannelsTitle,
@@ -542,7 +547,7 @@ class _LiveSourcesPanelState extends State<LiveSourcesPanel> {
     final p = context.palette;
     final error = _inputError;
     OutlineInputBorder border(Color color) => OutlineInputBorder(
-      borderRadius: BorderRadius.circular(AppRadii.sm),
+      borderRadius: BorderRadius.circular(context.isGlass ? 13 : AppRadii.sm),
       borderSide: BorderSide(color: color),
     );
     const addressLabel = '直播源地址';
@@ -572,7 +577,7 @@ class _LiveSourcesPanelState extends State<LiveSourcesPanel> {
             ),
             contentPadding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
             filled: true,
-            fillColor: p.s2,
+            fillColor: context.isGlass ? GlassTokens.wash(context) : p.s2,
             enabledBorder: border(error == null ? p.lineStrong : p.danger),
             focusedBorder: border(error == null ? p.focus : p.danger),
           ),
@@ -581,6 +586,34 @@ class _LiveSourcesPanelState extends State<LiveSourcesPanel> {
           },
           onSubmitted: (_) => unawaited(_apply()),
         ),
+      ),
+    );
+    const noteLabel = '备注（可选）';
+    const noteHint = '备注（可选），例如：央视卫视、备用清单；留空时保留同地址已有备注';
+    final noteField = Semantics(
+      label: noteLabel,
+      child: TextField(
+        key: const ValueKey('live-source-note-input'),
+        controller: _note,
+        readOnly: _busyKey != null,
+        style: TextStyle(fontSize: AppType.label, color: p.t1),
+        textInputAction: TextInputAction.done,
+        decoration: InputDecoration(
+          isDense: true,
+          hintText: noteHint,
+          hintStyle: TextStyle(fontSize: AppType.label, color: p.t3),
+          prefixIcon: Icon(Icons.edit_note_rounded, size: 16, color: p.t3),
+          prefixIconConstraints: const BoxConstraints(
+            minWidth: 36,
+            minHeight: 34,
+          ),
+          contentPadding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+          filled: true,
+          fillColor: context.isGlass ? GlassTokens.wash(context) : p.s2,
+          enabledBorder: border(p.lineStrong),
+          focusedBorder: border(p.focus),
+        ),
+        onSubmitted: (_) => unawaited(_apply()),
       ),
     );
     final apply = CurtainButton(
@@ -648,6 +681,8 @@ class _LiveSourcesPanelState extends State<LiveSourcesPanel> {
                   );
                 },
               ),
+              const SizedBox(height: 8),
+              noteField,
               if (error != null) ...[
                 const SizedBox(height: 8),
                 Semantics(

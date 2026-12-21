@@ -4,19 +4,23 @@ enum _FavoriteKind { vod, live }
 
 class _LibraryFavorites extends StatefulWidget {
   const _LibraryFavorites({
+    this.glass,
     required this.vod,
     required this.live,
     required this.onOpen,
     required this.onPlay,
-    required this.onRemoveVod,
+    required this.removeVodFor,
     required this.onRemoveLive,
+    this.favoriteImageFor,
   });
+  final GlassMediaMetrics? glass;
   final List<VodItem> vod;
   final List<Live> live;
   final ValueChanged<VodItem> onOpen;
   final ValueChanged<Live> onPlay;
-  final ValueChanged<VodItem>? onRemoveVod;
+  final VoidCallback? Function(VodItem) removeVodFor;
   final ValueChanged<Live>? onRemoveLive;
+  final ImageProvider? Function(VodItem)? favoriteImageFor;
 
   @override
   State<_LibraryFavorites> createState() => _LibraryFavoritesState();
@@ -86,20 +90,27 @@ class _LibraryFavoritesState extends State<_LibraryFavorites> {
     builder: (context, box) {
       final vod = _kind == _FavoriteKind.vod;
       final count = vod ? widget.vod.length : widget.live.length;
-      const gap = AppSpacing.lg;
-      final columns = ((box.maxWidth + gap) / (144 + gap)).floor().clamp(1, 7);
+      final glass = widget.glass;
+      final hasSite = widget.vod.any(
+        (item) => item.sourceType == VodSourceType.site,
+      );
+      final gap = glass?.gap ?? AppSpacing.lg;
+      final columns =
+          glass?.columns(box.maxWidth) ??
+          ((box.maxWidth + gap) / (144 + gap)).floor().clamp(1, 7);
       final posterWidth = (box.maxWidth - (columns - 1) * gap) / columns;
       final hasMore = widget.vod.length > columns;
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Divider(
-            key: const ValueKey('curtain-library-favorite-divider'),
-            color: context.palette.line,
-            thickness: 1,
-            height: 1,
-          ),
-          const SizedBox(height: AppSpacing.xl),
+          if (glass == null)
+            Divider(
+              key: const ValueKey('curtain-library-favorite-divider'),
+              color: context.palette.line,
+              thickness: 1,
+              height: 1,
+            ),
+          SizedBox(height: glass == null ? AppSpacing.xl : 10),
           Row(
             children: [
               Expanded(
@@ -112,7 +123,17 @@ class _LibraryFavoritesState extends State<_LibraryFavorites> {
                       header: true,
                       child: Text(
                         '我的收藏',
-                        style: Theme.of(context).textTheme.titleLarge,
+                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                          fontSize: glass == null
+                              ? null
+                              : glass.width <= 720
+                              ? 20
+                              : glass.width <= 979
+                              ? 22
+                              : glass.width < 1600
+                              ? 26
+                              : 30,
+                        ),
                       ),
                     ),
                     _LibraryChoices(
@@ -149,7 +170,7 @@ class _LibraryFavoritesState extends State<_LibraryFavorites> {
               ],
             ],
           ),
-          const SizedBox(height: AppSpacing.md),
+          SizedBox(height: glass == null ? AppSpacing.md : 18),
           if (count == 0)
             CurtainStatusPanel(
               title: vod ? '暂无点播收藏' : '暂无直播收藏',
@@ -165,7 +186,10 @@ class _LibraryFavoritesState extends State<_LibraryFavorites> {
             )
           else if (vod)
             SizedBox(
-              height: posterWidth * 1.5 + _captionHeight(context) + 10,
+              height:
+                  posterWidth * 1.5 +
+                  (glass?.captionHeight() ?? _captionHeight(context)) +
+                  10,
               child: NotificationListener<ScrollMetricsNotification>(
                 onNotification: (_) {
                   _syncEdges();
@@ -179,33 +203,44 @@ class _LibraryFavoritesState extends State<_LibraryFavorites> {
                     scrollDirection: Axis.horizontal,
                     padding: const EdgeInsets.only(bottom: 10),
                     itemCount: count,
-                    separatorBuilder: (_, _) => const SizedBox(width: gap),
+                    separatorBuilder: (_, _) => SizedBox(width: gap),
                     itemBuilder: (context, index) {
                       final item = widget.vod[index];
                       final score = _nonBlank(item.score);
+                      final emby = item.sourceType == VodSourceType.emby;
                       return SizedBox(
                         width: posterWidth,
                         child: _MediaCard(
-                          key: ValueKey(item.favoriteIdentity),
+                          key: _favoriteKey(item),
+                          glass: glass,
                           title: item.name,
+                          isEmby: emby,
+                          showSource: emby && hasSite,
+                          played: item.embyPlayed,
+                          image: widget.favoriteImageFor?.call(item),
                           pic: item.pic,
                           subtitle: [
                             ?_nonBlank(item.year),
                             ?(_nonBlank(item.remarks) ??
                                 _nonBlank(item.typeName)),
-                            ?(_nonBlank(item.siteName) ??
-                                _nonBlank(item.siteKey)),
+                            if (!emby)
+                              ?(_nonBlank(item.siteName) ??
+                                  _nonBlank(item.siteKey)),
                           ].join(' · '),
                           score: score == '0' || score == '0.0' ? null : score,
                           aspect: 2 / 3,
-                          actionLabel: '查看详情：${item.name}',
+                          actionLabel: emby
+                              ? '查看 Emby 详情：${item.name}'
+                              : '查看详情：${item.name}',
                           actionIcon: Icons.play_arrow_rounded,
                           onOpen: () => widget.onOpen(item),
-                          removeLabel: '取消收藏：${item.name}',
-                          removeIcon: Icons.bookmark_remove_outlined,
-                          onRemove: widget.onRemoveVod == null
-                              ? null
-                              : () => widget.onRemoveVod!(item),
+                          removeLabel: emby
+                              ? '取消 Emby 收藏：${item.name}'
+                              : '取消收藏：${item.name}',
+                          removeIcon: glass == null
+                              ? Icons.bookmark_remove_outlined
+                              : Icons.close_rounded,
+                          onRemove: widget.removeVodFor(item),
                         ),
                       );
                     },
@@ -221,14 +256,19 @@ class _LibraryFavoritesState extends State<_LibraryFavorites> {
   );
 
   Widget _liveGrid(BuildContext context, double width) {
-    const gap = AppSpacing.md;
-    final columns = ((width + gap) / (270 + gap)).floor().clamp(1, 3);
+    final glass = widget.glass;
+    final gap = glass?.gap ?? AppSpacing.md;
+    final columns =
+        glass?.columns(width, wide: true) ??
+        ((width + gap) / (270 + gap)).floor().clamp(1, 3);
     final rowWidth = (width - (columns - 1) * gap) / columns;
-    final rowHeight = 26 + _captionHeight(context) - AppSpacing.sm;
+    final rowHeight = glass == null
+        ? 26 + _captionHeight(context) - AppSpacing.sm
+        : glass.captionHeight() + 8;
     return Wrap(
       key: const ValueKey('curtain-library-live-grid'),
       spacing: gap,
-      runSpacing: gap,
+      runSpacing: glass?.rowGap ?? gap,
       children: [
         for (final channel in widget.live)
           SizedBox(
@@ -263,15 +303,16 @@ class _LiveTile extends StatelessWidget {
     final p = context.palette;
     final text = Theme.of(context).textTheme;
     final group = _nonBlank(channel.group);
-    final radius = BorderRadius.circular(AppRadii.md);
-    return Material(
-      color: p.s1,
+    final glass = context.isGlass;
+    final radius = BorderRadius.circular(glass ? 15 : AppRadii.md);
+    final tile = Material(
+      color: glass ? Colors.transparent : p.s1,
       shape: RoundedRectangleBorder(
         borderRadius: radius,
-        side: BorderSide(color: p.line),
+        side: glass ? BorderSide.none : BorderSide(color: p.line),
       ),
       child: Padding(
-        padding: const EdgeInsets.only(right: AppSpacing.md),
+        padding: EdgeInsets.only(right: glass ? 4 : AppSpacing.md),
         child: Row(
           children: [
             Expanded(
@@ -322,41 +363,45 @@ class _LiveTile extends StatelessWidget {
                               ],
                             ),
                           ),
-                          const SizedBox(width: AppSpacing.sm),
-                          DecoratedBox(
-                            decoration: BoxDecoration(
-                              color: p.live,
-                              borderRadius: BorderRadius.circular(AppRadii.xs),
-                            ),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: AppSpacing.sm,
-                                vertical: 1,
+                          if (!glass) ...[
+                            const SizedBox(width: AppSpacing.sm),
+                            DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: p.live,
+                                borderRadius: BorderRadius.circular(
+                                  AppRadii.xs,
+                                ),
                               ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  SizedBox.square(
-                                    dimension: 6,
-                                    child: DecoratedBox(
-                                      decoration: BoxDecoration(
-                                        color: p.onDanger,
-                                        shape: BoxShape.circle,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: AppSpacing.sm,
+                                  vertical: 1,
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    SizedBox.square(
+                                      dimension: 6,
+                                      child: DecoratedBox(
+                                        decoration: BoxDecoration(
+                                          color: p.onDanger,
+                                          shape: BoxShape.circle,
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                  const SizedBox(width: AppSpacing.xs),
-                                  Text(
-                                    'LIVE',
-                                    style: text.bodySmall!.copyWith(
-                                      color: p.onDanger,
-                                      fontWeight: FontWeight.w600,
+                                    const SizedBox(width: AppSpacing.xs),
+                                    Text(
+                                      'LIVE',
+                                      style: text.bodySmall!.copyWith(
+                                        color: p.onDanger,
+                                        fontWeight: FontWeight.w600,
+                                      ),
                                     ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
                             ),
-                          ),
+                          ],
                         ],
                       ),
                     ),
@@ -373,5 +418,6 @@ class _LiveTile extends StatelessWidget {
         ),
       ),
     );
+    return glass ? LiquidGlass(radius: 15, child: tile) : tile;
   }
 }

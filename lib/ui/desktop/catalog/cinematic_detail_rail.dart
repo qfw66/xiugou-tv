@@ -1,6 +1,58 @@
 part of 'vod_detail_dialog.dart';
 
-typedef _DetailRailEntry = ({String title, String subtitle, String? image});
+typedef _DetailRailEntry = ({
+  String title,
+  String subtitle,
+  String? image,
+  ImageProvider? provider,
+});
+
+List<_DetailRailEntry> _castEntries(
+  VodNativeDetail? native,
+  String? names,
+  List<TmdbActor> cast,
+) {
+  final people = [
+    if (native != null)
+      for (final person in native.actors)
+        if (person.name.trim().isNotEmpty) person,
+  ];
+  if (people.isEmpty && names != null && (native != null || cast.isEmpty)) {
+    final actors = names.split(RegExp(r'[,，、/;；|]')).map((s) => s.trim());
+    for (final name in actors.where((s) => s.isNotEmpty).toSet()) {
+      people.add((name: name, role: '', image: null));
+    }
+  }
+  if (people.isEmpty) {
+    return [
+      for (final a in cast)
+        (title: a.name, subtitle: a.role, image: a.portrait, provider: null),
+    ];
+  }
+  return people.map((person) {
+    final name = person.name.trim();
+    final match = cast.where((a) => a.name.trim() == name).singleOrNull;
+    return (
+      title: name,
+      subtitle: _firstText([person.role, match?.role]) ?? '',
+      image: person.image == null ? match?.portrait : null,
+      provider: person.image,
+    );
+  }).toList();
+}
+
+_DetailRail _similarRail(VodNativeDetail native, {bool compact = false}) =>
+    _DetailRail(
+      heading: '相似推荐',
+      pictureSize: compact ? const Size(88, 132) : const Size(156, 234),
+      placeholder: Icons.movie_outlined,
+      entries: [
+        for (final r in native.similar.take(12))
+          (title: r.title, subtitle: r.year, image: null, provider: r.image),
+      ],
+      onSimilar: native.onSimilar,
+      similarPlayed: native.similarPlayed,
+    );
 
 class _DetailRail extends StatefulWidget {
   const _DetailRail({
@@ -10,6 +62,8 @@ class _DetailRail extends StatefulWidget {
     required this.placeholder,
     this.emptyText,
     this.onPick,
+    this.onSimilar,
+    this.similarPlayed,
     this.onBrowse,
     this.showHeading = true,
     this.circularPictures = false,
@@ -23,6 +77,8 @@ class _DetailRail extends StatefulWidget {
   final Size pictureSize;
   final IconData placeholder;
   final ValueChanged<String>? onPick;
+  final ValueChanged<int>? onSimilar;
+  final bool Function(int index)? similarPlayed;
   final VoidCallback? onBrowse;
   static const titleLines = 1;
   final bool showHeading;
@@ -33,7 +89,6 @@ class _DetailRail extends StatefulWidget {
   @override
   State<_DetailRail> createState() => _DetailRailState();
 }
-
 
 class _DetailRailState extends State<_DetailRail> {
   final _scroll = ScrollController();
@@ -69,8 +124,23 @@ class _DetailRailState extends State<_DetailRail> {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, box) {
       final n = widget.entries.length;
-      final width = widget.pictureSize.width;
-      final overflow = n * width + (n - 1) * AppSpacing.md - box.maxWidth;
+      final glass = context.isGlass
+          ? GlassMediaMetrics(context, MediaQuery.sizeOf(context).width)
+          : null;
+      final gap = glass == null
+          ? AppSpacing.md
+          : widget.circularPictures
+          ? (glass.width <= 575 ? 14.0 : 22.0)
+          : glass.gap;
+      final width = glass == null
+          ? widget.pictureSize.width
+          : widget.circularPictures
+          ? (glass.width <= 575 ? 62.0 : 75.0)
+          : (box.maxWidth + gap) / glass.columns(box.maxWidth) - gap;
+      final size = glass == null
+          ? widget.pictureSize
+          : Size(width, widget.circularPictures ? width : width * 1.5);
+      final overflow = n * width + (n - 1) * gap - box.maxWidth;
       final scaler = MediaQuery.textScalerOf(context);
       final textHeight =
           (scaler.scale(AppType.title) * _lineHeight).ceil() *
@@ -102,12 +172,13 @@ class _DetailRailState extends State<_DetailRail> {
         if (n == 0 && widget.emptyText != null) Text(widget.emptyText!),
         if (n > 0)
           SizedBox(
-            height:
-                widget.pictureSize.height +
-                AppSpacing.sm +
-                textHeight +
-                AppSpacing.xs,
-            child: _gallery(overflow: overflow > 0, count: n),
+            height: size.height + AppSpacing.sm + textHeight + AppSpacing.xs,
+            child: _gallery(
+              overflow: overflow > 0,
+              count: n,
+              size: size,
+              gap: gap,
+            ),
           ),
       ];
       return Column(
@@ -123,20 +194,33 @@ class _DetailRailState extends State<_DetailRail> {
       widget.heading,
       style: TextStyle(
         color: context.palette.t1,
-        fontSize: AppType.h2,
+        fontSize: context.isGlass
+            ? MediaQuery.sizeOf(context).width <= 720
+                  ? 20
+                  : MediaQuery.sizeOf(context).width <= 979
+                  ? 22
+                  : MediaQuery.sizeOf(context).width < 1600
+                  ? 26
+                  : 30
+            : AppType.h2,
         fontWeight: FontWeight.w600,
       ),
     ),
   );
 
-  Widget _gallery({required bool overflow, required int count}) {
-    final interactive = widget.onPick != null;
+  Widget _gallery({
+    required bool overflow,
+    required int count,
+    required Size size,
+    required double gap,
+  }) {
+    final interactive = widget.onPick != null || widget.onSimilar != null;
     final gallery = MouseRegion(
       cursor: overflow ? SystemMouseCursors.grab : MouseCursor.defer,
-      child: GestureDetector(
-        supportedDevices: const {PointerDeviceKind.mouse},
+      child: MouseHorizontalDragArea(
+        enabled: overflow,
         behavior: HitTestBehavior.opaque,
-        onHorizontalDragUpdate: overflow ? _drag : null,
+        onHorizontalDragUpdate: _drag,
         child: ScrollConfiguration(
           behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
           // Keep all actionable cards mounted so Tab can reach past the initial viewport.
@@ -148,9 +232,10 @@ class _DetailRailState extends State<_DetailRail> {
                   scrollDirection: Axis.horizontal,
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
-                    spacing: AppSpacing.md,
+                    spacing: gap,
                     children: [
-                      for (final entry in widget.entries) _card(entry),
+                      for (final (i, entry) in widget.entries.indexed)
+                        _card(i, entry, size),
                     ],
                   ),
                 )
@@ -161,15 +246,14 @@ class _DetailRailState extends State<_DetailRail> {
                   physics: const NeverScrollableScrollPhysics(),
                   scrollDirection: Axis.horizontal,
                   itemCount: count,
-                  separatorBuilder: (_, _) =>
-                      const SizedBox(width: AppSpacing.md),
-                  itemBuilder: (_, i) => _card(widget.entries[i]),
+                  separatorBuilder: (_, _) => SizedBox(width: gap),
+                  itemBuilder: (_, i) => _card(i, widget.entries[i], size),
                 ),
         ),
       ),
     );
     if (!overflow || interactive) return gallery;
-    final step = widget.pictureSize.width + AppSpacing.md;
+    final step = size.width + gap;
     final rtl = Directionality.of(context) == TextDirection.rtl;
     return FocusOutline(
       child: CallbackShortcuts(
@@ -186,41 +270,56 @@ class _DetailRailState extends State<_DetailRail> {
     );
   }
 
-  Widget _card(_DetailRailEntry entry) {
+  Widget _card(int index, _DetailRailEntry entry, Size size) {
     final palette = context.palette;
     final placeholder = ColoredBox(
       color: palette.raised,
       child: Icon(widget.placeholder, color: palette.textDim),
     );
     final radius = BorderRadius.circular(
-      widget.circularPictures ? widget.pictureSize.width / 2 : AppRadii.sm,
+      widget.circularPictures
+          ? size.width / 2
+          : context.isGlass
+          ? GlassTokens.coverRadius(MediaQuery.sizeOf(context).width)
+          : AppRadii.sm,
     );
     final content = SizedBox(
-      width: widget.pictureSize.width,
+      width: size.width,
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: context.isGlass && widget.circularPictures
+            ? CrossAxisAlignment.center
+            : CrossAxisAlignment.start,
         children: [
           ClipRRect(
             borderRadius: radius,
             child: SizedBox.fromSize(
-              size: widget.pictureSize,
-              child: entry.image == null
-                  ? placeholder
-                  : Image(
-                      image: DoubanRepository.isDoubanPoster(entry.image!)
-                          ? DoubanPosterImage(entry.image!)
-                          : tmdbArtworkImage(entry.image!, scope: widget.tmdbScope),
-                      fit: BoxFit.cover,
-                      excludeFromSemantics: true,
-                      errorBuilder: (_, __, ___) => Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          placeholder,
-                          if (widget.onImageUnavailable case final notify?)
-                            _ArtworkExhausted(() => notify(entry)),
-                        ],
+              size: size,
+              child: posterWithTags(
+                entry.provider == null && entry.image == null
+                    ? placeholder
+                    : Image(
+                        image:
+                            entry.provider ??
+                            (DoubanRepository.isDoubanPoster(entry.image!)
+                                ? DoubanPosterImage(entry.image!)
+                                : tmdbArtworkImage(
+                                    entry.image!,
+                                    scope: widget.tmdbScope,
+                                  )),
+                        fit: BoxFit.cover,
+                        excludeFromSemantics: true,
+                        errorBuilder: (_, __, ___) => Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            placeholder,
+                            if (widget.onImageUnavailable case final notify?
+                                when entry.image != null)
+                              _ArtworkExhausted(() => notify(entry)),
+                          ],
+                        ),
                       ),
-                    ),
+                _playedTag(widget.similarPlayed?.call(index) ?? false),
+              ),
             ),
           ),
           const SizedBox(height: AppSpacing.sm),
@@ -249,15 +348,20 @@ class _DetailRailState extends State<_DetailRail> {
       ),
     );
     final pick = widget.onPick;
-    if (pick == null) return content;
+    final similar = widget.onSimilar;
+    if (pick == null && similar == null) return content;
     return FocusOutline(
       child: Semantics(
         button: true,
         child: Tooltip(
-          message: '在站源中搜索《${entry.title}》',
+          message: similar == null
+              ? '在站源中搜索《${entry.title}》'
+              : '查看《${entry.title}》',
           child: InkWell(
             borderRadius: radius,
-            onTap: () => pick(entry.title),
+            onTap: similar == null
+                ? () => pick!(entry.title)
+                : () => similar(index),
             child: content,
           ),
         ),

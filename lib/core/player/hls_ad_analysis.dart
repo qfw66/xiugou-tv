@@ -7,8 +7,14 @@ import 'hls_playlist_probe.dart';
 part 'hls_ad_splice.dart';
 
 class HlsAdInterval {
-  const HlsAdInterval(this.start, this.end, this.reason, {this.inserted = false});
-  final bool inserted;
+  const HlsAdInterval(
+    this.start,
+    this.end,
+    this.reason, {
+    this.inserted = false,
+    this.spliceable = false,
+  });
+  final bool inserted, spliceable;
   final Duration start, end;
   final String reason;
 
@@ -16,8 +22,13 @@ class HlsAdInterval {
 }
 
 class HlsAdReport {
-  const HlsAdReport(this.duration, this.intervals, this.notes,
-      {this.splice, this.thumbnails}) : failure = null;
+  const HlsAdReport(
+    this.duration,
+    this.intervals,
+    this.notes, {
+    this.splice,
+    this.thumbnails,
+  }) : failure = null;
   final HlsThumbnailIndex? thumbnails;
   final HlsAdSplice? splice;
   const HlsAdReport.unavailable(String this.failure)
@@ -35,16 +46,20 @@ class HlsAdReport {
       intervals.fold(Duration.zero, (d, i) => d + (i.end - i.start));
 }
 
-Duration? _seconds(String? value) {
+Duration? _seconds(String? value, {bool allowZero = false}) {
   if (value == null || !RegExp(r'^\d+(?:\.\d+)?$').hasMatch(value)) return null;
   final seconds = double.tryParse(value);
-  if (seconds == null || seconds <= 0 || seconds > 31536000) return null;
+  if (seconds == null ||
+      (allowZero ? seconds < 0 : seconds <= 0) ||
+      seconds > 31536000) {
+    return null;
+  }
   return Duration(
     microseconds: (seconds * Duration.microsecondsPerSecond).round(),
   );
 }
 
-final _attribute = RegExp(r'([A-Z0-9-]+)=(?:"([^"\r\n]*)"|([^,\s"]+))(,|$)');
+final _attribute = RegExp(r'([A-Za-z0-9-]+)=(?:"([^"\r\n]*)"|([^,\s"]+))(,|$)');
 Map<String, String>? _attributes(String text) {
   final attributes = <String, String>{};
   var offset = 0;
@@ -55,6 +70,18 @@ Map<String, String>? _attributes(String text) {
     offset = match.end;
   }
   return attributes;
+}
+
+Map<String, String>? _cueAttributes(String text) {
+  final parsed = _attributes(text);
+  if (parsed == null) return null;
+  final normalized = <String, String>{};
+  for (final entry in parsed.entries) {
+    final key = entry.key.toUpperCase();
+    if (normalized.containsKey(key)) return null;
+    normalized[key] = entry.value;
+  }
+  return normalized;
 }
 
 DateTime? _date(String? value) {
@@ -89,15 +116,15 @@ class _PlaylistBlock {
 }
 
 typedef _Series = ({String origin, String prefix, String extension});
-typedef _Run = ({_Series series, int first, int last});
+typedef _Run = ({_Series series, BigInt first, BigInt last});
 
 // A terminal filename number is the only sequence we infer. In particular,
 // query tokens, timestamps in directories and byte offsets are not ordinals.
-final _numberedFile = RegExp(r'(?:^|[^0-9])([0-9]{1,9})\.(ts|m4s)$');
+final _numberedFile = RegExp(r'(?:^|[^0-9])([0-9]{1,32})\.(ts|m4s)$');
 _Run? _numberedRun(_PlaylistBlock block) {
-  if (block.segments.length < 2) return null;
+  if (block.segments.isEmpty) return null;
   _Series? series;
-  var first = 0, last = 0;
+  var first = BigInt.zero, last = BigInt.zero;
   for (final uri in block.segments) {
     if ((uri.scheme != 'http' && uri.scheme != 'https') || uri.host.isEmpty) {
       return null;
@@ -115,11 +142,11 @@ _Run? _numberedRun(_PlaylistBlock block) {
       ),
       extension: extension,
     );
-    final number = int.parse(digits);
+    final number = BigInt.parse(digits);
     if (series == null) {
       series = key;
       first = number;
-    } else if (series != key || number != last + 1) {
+    } else if (series != key || number != last + BigInt.one) {
       return null;
     }
     last = number;
@@ -138,7 +165,7 @@ bool _adHost(String host, Set<String> hosts) {
 }
 
 final _adPath = RegExp(
-  r'(?:^|[/_.-])(?:ads?|advert|preroll|adjump)(?:[/_.-]|$)',
+  r'(?:^|[/_.-])(?:ads?|advert(?:isement|ising)?s?|commercials?|pre[-_]?roll|mid[-_]?roll|post[-_]?roll|ad[-_]?break|ad[-_]?jump|promo(?:tion(?:al)?s?|s)?|sponsor(?:ed|ship)?|interstitial|bumper|spot)(?:[/_.-]|$)',
   caseSensitive: false,
 );
 
@@ -160,7 +187,7 @@ List<HlsAdInterval> _closedBreaks(
   for (var i = 1; i < blocks.length - 1; i++) {
     final before = blocks[i - 1], block = blocks[i], after = blocks[i + 1];
     final length = block.end - block.start;
-    if (block.segments.length < 2 ||
+    if (block.segments.isEmpty ||
         before.segments.length < 2 ||
         after.segments.length < 2 ||
         length > const Duration(seconds: 90) ||
@@ -168,36 +195,59 @@ List<HlsAdInterval> _closedBreaks(
       continue;
     }
     final left = runs[i - 1], middle = runs[i], right = runs[i + 1];
-    if (left != null &&
-        middle != null &&
+    final resumes =
+        left != null &&
         right != null &&
         left.series == right.series &&
-        left.last + 1 == right.first &&
-        middle.series.prefix != left.series.prefix &&
-        middle.first <= 1 &&
-        !block.segments.any(repeated.contains)) {
-      hits.add(HlsAdInterval(block.start, block.end, '结构判定 · 正片序号衔接、插段独立起号'));
+        left.last + BigInt.one == right.first;
+    final pathAd = block.segments.every((uri) => _adPath.hasMatch(uri.path));
+    final unique = block.segments.toSet().length == block.segments.length;
+    final independent =
+        block.segments.length == 1 && pathAd ||
+        middle != null &&
+            middle.series.prefix != left?.series.prefix &&
+            (pathAd ||
+                middle.first <= BigInt.one && block.segments.length >= 2);
+    if (resumes && independent && !block.segments.any(repeated.contains)) {
+      hits.add(
+        HlsAdInterval(
+          block.start,
+          block.end,
+          '结构判定 · 正片序号衔接、插段独立起号',
+          spliceable: pathAd && unique,
+        ),
+      );
     }
-    if (left != null && right != null &&
-        left.series == right.series && left.last + 1 == right.first &&
-        block.segments.toSet().length == block.segments.length &&
-        block.segments.every((uri) =>
-            {'http', 'https'}.contains(uri.scheme) &&
-            uri.origin == block.segments.first.origin &&
-            uri.resolve('.').path == block.segments.first.resolve('.').path &&
-            _adPath.hasMatch(uri.path)) &&
+    if (left != null &&
+        right != null &&
+        resumes &&
+        unique &&
+        block.segments.every(
+          (uri) =>
+              {'http', 'https'}.contains(uri.scheme) &&
+              uri.origin == block.segments.first.origin &&
+              uri.resolve('.').path == block.segments.first.resolve('.').path &&
+              _adPath.hasMatch(uri.path),
+        ) &&
         !before.segments.any((uri) => _adPath.hasMatch(uri.path)) &&
         !after.segments.any((uri) => _adPath.hasMatch(uri.path))) {
       final fingerprint = jsonEncode([
         for (var n = 0; n < block.segments.length; n++)
-          [block.segments[n].toString(), block.segmentDurations[n].inMicroseconds],
+          [
+            block.segments[n].toString(),
+            block.segmentDurations[n].inMicroseconds,
+          ],
       ]);
       repeatedBlocks.putIfAbsent(fingerprint, () => []).add(block);
     }
     if (block.adHostCount == block.segments.length &&
         before.adHostCount == 0 &&
-        after.adHostCount == 0) {
-      hits.add(HlsAdInterval(block.start, block.end, '闭合插段匹配站源广告域名'));
+        after.adHostCount == 0 &&
+        unique &&
+        !block.segments.any(repeated.contains)) {
+      hits.add(
+        HlsAdInterval(block.start, block.end, '闭合插段匹配站源广告域名', spliceable: true),
+      );
     }
   }
   for (final group in repeatedBlocks.values) {
@@ -206,8 +256,15 @@ List<HlsAdInterval> _closedBreaks(
       continue;
     }
     for (final block in group) {
-      hits.add(HlsAdInterval(block.start, block.end,
-          '结构判定 · 完整重复插段、独立广告路径与正片序号衔接', inserted: true));
+      hits.add(
+        HlsAdInterval(
+          block.start,
+          block.end,
+          '结构判定 · 完整重复插段、独立广告路径与正片序号衔接',
+          inserted: true,
+          spliceable: true,
+        ),
+      );
     }
   }
   return hits;
@@ -250,6 +307,24 @@ HlsAdReport parseHlsAdPlaylist(
   Duration? segment, cueStart, cueDuration;
   var invalidCue = false, ended = false;
   String? lastHost;
+  void closeCue(String reason) {
+    final from = cueStart;
+    final duration = cueDuration;
+    if (!invalidCue &&
+        from != null &&
+        from < time &&
+        (duration == null ||
+            (duration - (time - from)).abs() <=
+                const Duration(milliseconds: 100))) {
+      results.add(HlsAdInterval(from, time, reason, spliceable: true));
+    } else {
+      hints.add('广告提示边界不一致');
+    }
+    cueStart = null;
+    cueDuration = null;
+    invalidCue = false;
+  }
+
   for (final raw in lines.skip(1)) {
     final line = raw.trim();
     if (line.isEmpty) continue;
@@ -304,25 +379,58 @@ HlsAdReport parseHlsAdPlaylist(
       case '#EXT-X-PROGRAM-DATE-TIME':
         spans.last.anchor(time, value);
       case '#EXT-X-CUE-OUT' || '#EXT-CUE-OUT':
-        invalidCue = cueStart != null;
+        final attrs = value.contains('=') ? _cueAttributes(value) : null;
+        final literalDuration = _seconds(value);
+        final taggedDuration = _seconds(attrs?['DURATION']);
+        final declaresDuration =
+            literalDuration != null ||
+            attrs?.containsKey('DURATION') == true ||
+            value.isNotEmpty && attrs == null;
+        invalidCue =
+            invalidCue ||
+            cueStart != null ||
+            declaresDuration &&
+                literalDuration == null &&
+                taggedDuration == null;
         cueStart = time;
-        cueDuration = value.startsWith('DURATION=')
-            ? _seconds(value.substring(9).split(',').first)
-            : _seconds(value);
-        if (value.isNotEmpty && cueDuration == null) invalidCue = true;
-      case '#EXT-X-CUE-IN' || '#EXT-CUE-IN':
-        if (!invalidCue &&
-            cueStart != null &&
-            cueStart < time &&
-            (cueDuration == null ||
-                (cueDuration - (time - cueStart)).abs() <=
-                    const Duration(milliseconds: 100))) {
-          results.add(HlsAdInterval(cueStart, time, 'CUE-OUT / CUE-IN'));
-        } else {
-          hints.add('广告提示边界不一致');
+        cueDuration = literalDuration ?? taggedDuration;
+      case '#EXT-X-CUE-OUT-CONT' || '#EXT-CUE-OUT-CONT':
+        final attrs = _cueAttributes(value);
+        final elapsed = _seconds(attrs?['ELAPSEDTIME'], allowZero: true);
+        final duration = _seconds(attrs?['DURATION']);
+        if (attrs == null ||
+            elapsed == null ||
+            attrs.containsKey('DURATION') && duration == null) {
+          invalidCue = true;
+          continue;
         }
-        cueStart = null;
-        invalidCue = false;
+        if (elapsed > time) {
+          invalidCue = true;
+          continue;
+        }
+        final inferredStart = time - elapsed;
+        if (cueStart == null) {
+          cueStart = inferredStart;
+          cueDuration = duration;
+        } else {
+          if ((cueStart! - inferredStart).abs() >
+              const Duration(milliseconds: 100)) {
+            invalidCue = true;
+          }
+          if (duration != null &&
+              cueDuration != null &&
+              (duration - cueDuration!).abs() >
+                  const Duration(milliseconds: 100)) {
+            invalidCue = true;
+          }
+          cueDuration ??= duration;
+        }
+        if (cueDuration != null &&
+            elapsed > cueDuration! + const Duration(milliseconds: 100)) {
+          invalidCue = true;
+        }
+      case '#EXT-X-CUE-IN' || '#EXT-CUE-IN':
+        closeCue('CUE-OUT / CUE-IN');
       case '#EXT-X-DATERANGE':
         final attrs = _attributes(value);
         final id = attrs?['ID'];
@@ -350,7 +458,16 @@ HlsAdReport parseHlsAdPlaylist(
   for (final entry in ranges.entries) {
     final attrs = entry.value;
     final kind = attrs['CLASS']?.toLowerCase();
-    if (!_adClasses.contains(kind)) continue;
+    final scteValue = attrs['SCTE35-OUT'];
+    final scteOut =
+        scteValue != null &&
+        RegExp(r'^0[xX](?:[0-9A-Fa-f]{2})+$').hasMatch(scteValue);
+    if (!_adClasses.contains(kind) &&
+        (kind == null || !_adPath.hasMatch('/$kind/')) &&
+        !scteOut) {
+      continue;
+    }
+    final marker = scteOut ? 'SCTE-35' : '${attrs['CLASS']}';
     final start = _date(attrs['START-DATE']);
     var end = _date(attrs['END-DATE']);
     final length = _seconds(attrs['DURATION']);
@@ -394,7 +511,7 @@ HlsAdReport parseHlsAdPlaylist(
           match = null;
           break;
         }
-        match = HlsAdInterval(from, to, 'DATERANGE · ${attrs['CLASS']}');
+        match = HlsAdInterval(from, to, 'DATERANGE · $marker');
       }
     }
     if (match != null) {
@@ -413,22 +530,31 @@ HlsAdReport parseHlsAdPlaylist(
     final first = results[i++];
     var maxEnd = first.end, conflict = false;
     final reasons = {first.reason};
-    var inserted = first.inserted;
+    var inserted = first.inserted, spliceable = first.spliceable;
     while (i < results.length && results[i].start < maxEnd) {
       final other = results[i++];
       if (other.start != first.start || other.end != first.end) conflict = true;
       if (other.end > maxEnd) maxEnd = other.end;
       reasons.add(other.reason);
       inserted = inserted || other.inserted;
+      spliceable = spliceable || other.spliceable;
     }
     if (conflict) {
       hints.add('重叠标记的边界不同');
     } else {
-      confirmed.add(HlsAdInterval(first.start, first.end, reasons.join('、'),
-          inserted: inserted));
+      confirmed.add(
+        HlsAdInterval(
+          first.start,
+          first.end,
+          reasons.join('、'),
+          inserted: inserted,
+          spliceable: spliceable,
+        ),
+      );
     }
   }
-  final plain = (spans.length == 1 || confirmed.length >= 2) &&
+  final plain =
+      (spans.length == 1 || confirmed.any((i) => i.spliceable)) &&
       _plainTransportStream(base, lines, spans);
   final splice = plain ? _splicePlaylist(spans, confirmed, time) : null;
   return HlsAdReport(
@@ -437,7 +563,8 @@ HlsAdReport parseHlsAdPlaylist(
     List.unmodifiable(hints),
     splice: splice,
     thumbnails: plain && (spans.length == 1 || splice != null)
-        ? HlsThumbnailIndex._(spans) : null,
+        ? HlsThumbnailIndex._(spans)
+        : null,
   );
 }
 
@@ -492,7 +619,8 @@ class HlsAdAnalyzer {
       } catch (error) {
         // One transient manifest read can fail even when the TS stream is
         // healthy. Share the existing deadline and never retry bad metadata.
-        if (error is! SocketException && error is! HttpException &&
+        if (error is! SocketException &&
+            error is! HttpException &&
             error is! TimeoutException &&
             !(error is HlsProbeHttpException && error.statusCode >= 500)) {
           rethrow;
@@ -500,7 +628,11 @@ class HlsAdAnalyzer {
         root = await read(origin);
       }
       if (!root.content.contains('#EXT-X-STREAM-INF:')) {
-        final report = parseHlsAdPlaylist(root.content, root.uri, adDomains: adDomains);
+        final report = parseHlsAdPlaylist(
+          root.content,
+          root.uri,
+          adDomains: adDomains,
+        );
         if (report.thumbnails != null && origin.origin != root.uri.origin) {
           return HlsAdReport(report.duration, report.intervals, report.notes);
         }

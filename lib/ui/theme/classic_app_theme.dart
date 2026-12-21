@@ -57,9 +57,25 @@ ThemeData buildClassicAppTheme({
     popupMenuTheme: PopupMenuThemeData(
       color: palette.panel,
       surfaceTintColor: Colors.transparent,
+      elevation: 8,
+      menuPadding: const EdgeInsets.all(6),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(ClassicTokens.mediumRadius),
         side: BorderSide(color: palette.divider),
+      ),
+    ),
+    menuTheme: MenuThemeData(
+      style: MenuStyle(
+        backgroundColor: WidgetStatePropertyAll(palette.panel),
+        surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+        elevation: const WidgetStatePropertyAll(8),
+        padding: const WidgetStatePropertyAll(EdgeInsets.all(6)),
+        shape: WidgetStatePropertyAll(
+          RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(ClassicTokens.mediumRadius),
+          ),
+        ),
+        side: WidgetStatePropertyAll(BorderSide(color: palette.divider)),
       ),
     ),
     textSelectionTheme: TextSelectionThemeData(

@@ -18,7 +18,7 @@ class _DanmakuSettingsRows extends StatelessWidget {
   Widget _areaDropdown(
     String key,
     double current,
-    ValueChanged<double> onPick,
+    ValueChanged<double>? onPick,
   ) {
     final options = [
       for (final o in DanmakuSettings.areaOptions)
@@ -32,7 +32,7 @@ class _DanmakuSettingsRows extends StatelessWidget {
       key: ValueKey(key),
       options: options,
       value: match.$1.toStringAsFixed(4),
-      onChanged: (v) => onPick(double.parse(v)),
+      onChanged: onPick == null ? null : (v) => onPick(double.parse(v)),
     );
   }
 
@@ -71,7 +71,7 @@ class _DanmakuSettingsRows extends StatelessWidget {
       children: [
         SettingsRow(
           title: '屏蔽类型',
-          description: '选中的类型不显示；「高级」指定位 / 代码类特殊弹幕（桌面端无法还原其动画，默认屏蔽）',
+          description: '选中的类型不显示；「高级」指定位 / 代码类特殊弹幕（默认关闭，可按需屏蔽）',
           trailing: Wrap(
             spacing: 6,
             runSpacing: AppSpacing.xs,
@@ -128,7 +128,9 @@ class _DanmakuSettingsRows extends StatelessWidget {
         const _RowDivider(),
         SettingsRow(
           title: '显示区域',
-          description: '$_windowAreaDescription，当前：${_areaLabel(d.area)}',
+          description: d.maxLines > 0
+              ? '已设置固定显示 ${d.maxLines} 行（当前将优先按固定行数显示）'
+              : '$_windowAreaDescription，当前：${_areaLabel(d.area)}',
           searchDescription: _windowAreaDescription,
           trailing: _areaDropdown(
             'setting-danmaku-area',
@@ -138,12 +140,41 @@ class _DanmakuSettingsRows extends StatelessWidget {
         ),
         const _RowDivider(),
         SettingsRow(
+          title: '固定显示行数',
+          description: d.maxLines == 0
+              ? '不限（按显示区域比例自动计算）'
+              : '固定最多显示 ${d.maxLines} 行弹幕，超出画面高度时自动适配',
+          searchDescription: '弹幕固定显示行数，限制同时显示的弹幕最大行数',
+          trailing: _slider(
+            'setting-danmaku-max-lines',
+            d.maxLines.toDouble(),
+            DanmakuSettings.minMaxLines.toDouble(),
+            DanmakuSettings.maxMaxLines.toDouble(),
+            DanmakuSettings.maxMaxLines,
+            (v) => v.round() == 0 ? '不限' : '${v.round()} 行',
+            (v) => onChanged(d.copyWith(maxLines: v.round())),
+          ),
+        ),
+        const _RowDivider(),
+        SettingsRow(
+          title: '画中画隐藏弹幕',
+          description: '进入画中画小窗时自动隐藏弹幕并停止弹幕渲染',
+          trailing: Switch.adaptive(
+            key: const ValueKey('setting-danmaku-hide-in-pip'),
+            value: d.hideInPip,
+            onChanged: (v) => onChanged(d.copyWith(hideInPip: v)),
+          ),
+        ),
+        const _RowDivider(),
+        SettingsRow(
           title: '画中画显示区域',
-          description: '画中画小窗里弹幕的范围（小窗字号自动缩小）',
+          description: d.hideInPip
+              ? '已开启画中画隐藏弹幕'
+              : '画中画小窗里弹幕的范围（小窗字号自动缩小）',
           trailing: _areaDropdown(
             'setting-danmaku-pip-area',
             d.pipArea,
-            (v) => onChanged(d.copyWith(pipArea: v)),
+            d.hideInPip ? null : (v) => onChanged(d.copyWith(pipArea: v)),
           ),
         ),
         const _RowDivider(),
@@ -226,6 +257,17 @@ class _DanmakuSettingsRows extends StatelessWidget {
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (d.fontFamilyPath.trim().isNotEmpty) ...[
+                CurtainButton(
+                  key: const ValueKey('setting-danmaku-font-clear'),
+                  icon: Icons.close_rounded,
+                  label: '默认',
+                  variant: CurtainButtonVariant.text,
+                  size: CurtainButtonSize.small,
+                  onPressed: () => onChanged(d.copyWith(fontFamilyPath: '')),
+                ),
+                const SizedBox(width: AppSpacing.sm),
+              ],
               CurtainButton(
                 key: const ValueKey('setting-danmaku-font-pick'),
                 icon: Icons.font_download_outlined,
@@ -238,17 +280,6 @@ class _DanmakuSettingsRows extends StatelessWidget {
                   onChanged(d.copyWith(fontFamilyPath: path));
                 },
               ),
-              if (d.fontFamilyPath.trim().isNotEmpty) ...[
-                SizedBox(width: AppSpacing.sm),
-                CurtainButton(
-                  key: const ValueKey('setting-danmaku-font-clear'),
-                  icon: Icons.close_rounded,
-                  label: '默认',
-                  variant: CurtainButtonVariant.text,
-                  size: CurtainButtonSize.small,
-                  onPressed: () => onChanged(d.copyWith(fontFamilyPath: '')),
-                ),
-              ],
             ],
           ),
         ),
@@ -326,21 +357,45 @@ class _DanmakuCustomApiRowState extends State<_DanmakuCustomApiRow> {
     }
   }
 
+  final FocusNode _focusNode = FocusNode();
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _focusNode.addListener(_onFocusChange);
+  }
+
+  void _onFocusChange() {
+    if (_focusNode.hasFocus) return;
+    final raw = _controller.text.trim();
+    final nextError = raw.isNotEmpty && !isValidDanmakuBase(raw)
+        ? '地址无效：需要 http(s) 地址，不能带查询参数'
+        : null;
+    if (nextError != _error) setState(() => _error = nextError);
+  }
+
   @override
   void dispose() {
+    _focusNode.removeListener(_onFocusChange);
+    _focusNode.dispose();
     _controller.dispose();
     super.dispose();
   }
 
   void _commit() {
     final raw = _controller.text.trim();
+    if (raw.isNotEmpty && !isValidDanmakuBase(raw)) {
+      setState(() => _error = '地址无效：需要 http(s) 地址，不能带查询参数');
+      return;
+    }
+    if (_error != null) setState(() => _error = null);
     if (raw == widget.value) return;
     widget.onCommit(raw);
   }
 
   @override
   Widget build(BuildContext context) {
-    final raw = _controller.text.trim();
     return SettingsRow(
       title: '自定义接口',
       description: '填自己部署的弹幕服务地址（形如 https://主机/令牌），留空只用内置接口；'
@@ -351,19 +406,31 @@ class _DanmakuCustomApiRowState extends State<_DanmakuCustomApiRow> {
           child: TextField(
             key: const ValueKey('setting-danmaku-custom-url'),
             controller: _controller,
+            focusNode: _focusNode,
             autocorrect: false,
             enableSuggestions: false,
+            enableIMEPersonalizedLearning: false,
             onSubmitted: (_) => _commit(),
-            onChanged: (_) => setState(() {}),
-            style: TextStyle(fontSize: AppType.label, color: context.palette.t1),
+            onChanged: (value) {
+              if (_error == null) return;
+              final raw = value.trim();
+              if (raw.isEmpty || isValidDanmakuBase(raw)) {
+                setState(() => _error = null);
+              }
+            },
+            style: TextStyle(
+              fontFamily: AppType.monoFamily,
+              fontFamilyFallback: AppType.monoFallback,
+              fontSize: AppType.label,
+              color: context.palette.t1,
+            ),
             decoration: InputDecoration(
+              labelText: '自定义接口地址',
               prefixIcon: const Icon(Icons.dns_outlined, size: 16),
               prefixIconConstraints: const BoxConstraints(minWidth: 36),
               isDense: true,
               hintText: 'https://example.com/token',
-              errorText: raw.isNotEmpty && !isValidDanmakuBase(raw)
-                  ? '地址无效：需要 http(s) 地址，不能带查询参数'
-                  : null,
+              errorText: _error,
               errorMaxLines: 2,
             ),
           ),

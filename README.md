@@ -8,13 +8,16 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/平台-Windows%20%2F%20Mac-0078D4" alt="平台">
-  <img src="https://img.shields.io/badge/版本-1.5.1-2ea44f" alt="版本">
+  <img src="https://img.shields.io/badge/版本-1.6.0-2ea44f" alt="版本">
   <img src="https://img.shields.io/badge/许可证-GPL--3.0-blue" alt="许可证">
   <a href="https://linux.do" target="_blank">
     <img src="https://img.shields.io/badge/LINUX-DO-blue" alt="社区">
   </a>
   <a href="https://t.me/+Z-8NGECyhdkzMDVl" target="_blank">
     <img src="https://img.shields.io/badge/TG群组-点击加入-blue" alt="TG">
+  </a>
+  <a href="http://qm.qq.com/cgi-bin/qm/qr?_wv=1027&k=VSWhghwvdB4F5lcQIxg3upTLWUxiKM44&authKey=1uRA6fyah9OH9e9Qd%2BL18uHlDO9m6Kcm0IVHAWPoR9yqXywtRgjC83EItHLe4IkG&noverify=0&group_code=906197618" target="_blank">
+    <img src="https://img.shields.io/badge/Q群-点击加入-blue" alt="QQ">
   </a>
 </p>
 

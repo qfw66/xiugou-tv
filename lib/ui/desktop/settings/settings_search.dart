@@ -8,6 +8,8 @@ import '../../theme/app_tokens.dart';
 enum SettingsSection {
   configSources,
   liveSources,
+  emby,
+  cloudAccounts,
   general,
   appearance,
   player,

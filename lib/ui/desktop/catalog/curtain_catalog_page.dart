@@ -6,6 +6,7 @@ import '../../../core/api/models/vod_models.dart';
 import '../../theme/app_appearance.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
+import '../../theme/liquid_glass.dart';
 import '../components/curtain_components.dart';
 import '../widgets/app_motion.dart';
 import '../widgets/desktop_config_loading.dart';
@@ -40,9 +41,11 @@ class CurtainBrowsePage extends StatelessWidget {
     required this.ratingPick,
     required this.onRefresh,
     this.onSource,
+    this.sourceControl,
+    this.beforeCategories,
+    this.beforeResults,
     this.onBackToRecommendations,
   });
-
   final String? sourceName, categoryId;
   final List<VodCategory> categories;
   final ValueChanged<VodCategory> onCategory;
@@ -56,6 +59,9 @@ class CurtainBrowsePage extends StatelessWidget {
   final ValueChanged<Map<String, String>> onFilters;
   final CurtainCatalogResults results;
   final Widget ratingPick;
+  final Widget? sourceControl;
+  final Widget? beforeCategories;
+  final Widget? beforeResults;
 
   @override
   Widget build(BuildContext context) => AppAppearance.of(context).isClassic
@@ -72,13 +78,18 @@ class CurtainBrowsePage extends StatelessWidget {
                 list: results.list,
                 onListChanged: results.onListChanged,
                 ratingPick: ratingPick,
+                sourceControl: sourceControl,
                 onRefresh: results.loading ? null : onRefresh,
               ),
+              if (beforeCategories case final topBanner?) topBanner,
               if (categories.isNotEmpty || filters.isNotEmpty)
                 Column(
                   key: const ValueKey('category-filter-section'),
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    if (context.isGlass)
+                      _glassCategories(context)
+                    else
                     DecoratedBox(
                       decoration: BoxDecoration(
                         border: Border(
@@ -126,19 +137,62 @@ class CurtainBrowsePage extends StatelessWidget {
                         ),
                       ),
                     ),
-                    if (filtersExpanded && filters.isNotEmpty)
+                    if (filtersExpanded && filters.isNotEmpty) ...[
+                      if (context.isGlass) const SizedBox(height: 16),
                       CategoryFilterBar(
                         filters: filters,
                         selection: selection,
                         onChanged: onFilters,
                         onCollapse: onToggleFilters,
                       ),
-                    const SizedBox(height: 20),
+                      SizedBox(height: context.isGlass ? 24 : 20),
+                    ] else
+                      const SizedBox(height: 20),
                   ],
                 ),
+              if (beforeResults case final banner?) banner,
             ],
           ),
         );
+
+  Widget _glassCategories(BuildContext context) => Row(
+    spacing: 14,
+    children: [
+      Expanded(
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: HorizontalScrollArea(
+            controller: categoryScroll,
+            child: SingleChildScrollView(
+              key: const ValueKey('category-bar'),
+              controller: categoryScroll,
+              scrollDirection: Axis.horizontal,
+              child: categories.isEmpty ? const SizedBox.shrink() : CurtainSegmented<VodCategory?>(
+                options: [
+                  for (final category in categories)
+                    CurtainOption(value: category, label: category.name),
+                ],
+                value: categories.where((c) => c.id == categoryId).firstOrNull,
+                onChanged: (category) {
+                  if (category != null) onCategory(category);
+                },
+              ),
+            ),
+          ),
+        ),
+      ),
+      if (filters.isNotEmpty && !filtersExpanded)
+        ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width <= 575 ? MediaQuery.sizeOf(context).width * .42 : 320),
+          child: CategoryFilterToggle(
+            filters: filters,
+            selection: selection,
+            expanded: false,
+            onToggle: onToggleFilters,
+          ),
+        ),
+    ],
+  );
 }
 
 class CurtainSearchPage extends StatelessWidget {
@@ -173,15 +227,27 @@ class CurtainSearchPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final onStop = this.onStop;
     final notice = this.notice;
+    final glass = context.isGlass;
+    final width = MediaQuery.sizeOf(context).width;
+    final stacked = glass && (width < 720 || MediaQuery.textScalerOf(context).scale(14) > 21);
+    final progress = onStop == null ? null : _SearchProgress(
+      completed ?? 0,
+      total ?? 0,
+      onStop,
+      aggregate: aggregate,
+    );
     return results.buildPage(
       context,
       query: query,
+      showBackToTop: glass,
       header: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
             key: const ValueKey('curtain-search-heading'),
-            padding: const EdgeInsets.only(top: 20, bottom: AppSpacing.lg),
+            padding: glass
+                ? EdgeInsets.only(top: width <= 575 ? 16 : 26, bottom: 20)
+                : const EdgeInsets.only(top: 20, bottom: AppSpacing.lg),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               spacing: AppSpacing.lg,
@@ -189,12 +255,15 @@ class CurtainSearchPage extends StatelessWidget {
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: glass ? 6 : 0,
                     children: [
                       Semantics(
                         header: true,
                         child: Text(
                           '“$query” 的搜索结果',
-                          style: Theme.of(context).textTheme.headlineLarge,
+                          style: Theme.of(context).textTheme.headlineLarge?.copyWith(
+                            fontSize: glass ? width <= 575 ? 23 : width <= 720 ? 26 : width <= 1180 ? 30 : width < 1600 ? 34 : 40 : null,
+                          ),
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -210,19 +279,15 @@ class CurtainSearchPage extends StatelessWidget {
                     ],
                   ),
                 ),
-                if (onStop != null)
-                  _SearchProgress(
-                    completed ?? 0,
-                    total ?? 0,
-                    onStop,
-                    aggregate: aggregate,
-                  ),
+                if (!stacked && progress != null) progress,
               ],
             ),
           ),
+          if (stacked && progress != null)
+            Padding(padding: const EdgeInsets.only(bottom: 12), child: progress),
           if (groups.isNotEmpty && results.error == null)
             Padding(
-              padding: const EdgeInsets.only(bottom: AppSpacing.lg),
+              padding: EdgeInsets.only(bottom: glass ? 20 : AppSpacing.lg),
               child: SearchSiteBar(
                 key: ValueKey('search-sites-$generation'),
                 groups: groups,
@@ -265,6 +330,7 @@ class CurtainCatalogResults {
     this.scrollController,
     this.onScroll,
     this.onListChanged,
+    this.imageProviderFor,
   });
 
   final List<VodItem> items;
@@ -280,6 +346,7 @@ class CurtainCatalogResults {
   final ScrollController? scrollController;
   final NotificationListenerCallback<ScrollNotification>? onScroll;
   final ValueChanged<bool>? onListChanged;
+  final ImageProvider? Function(VodItem)? imageProviderFor;
 
   Widget buildPage(
     BuildContext context, {
@@ -290,7 +357,10 @@ class CurtainCatalogResults {
   }) {
     return LayoutBuilder(
       builder: (context, bounds) {
-        final inset = VodGridMetrics.gutter(bounds.maxWidth);
+        final glass = context.isGlass;
+        final inset = glass
+            ? GlassTokens.gutter(bounds.maxWidth)
+            : VodGridMetrics.gutter(bounds.maxWidth);
         SliverPadding padded(Widget child) => SliverPadding(
           padding: EdgeInsets.symmetric(horizontal: inset),
           sliver: SliverToBoxAdapter(child: child),
@@ -341,6 +411,7 @@ class CurtainCatalogResults {
               )
             else
               VodGridView(
+                imageProviderFor: imageProviderFor,
                 items: items,
                 onItemTap: onItem,
                 onItemSearch: onItemSearch,
@@ -350,7 +421,7 @@ class CurtainCatalogResults {
                 searchQuery: query,
               ),
             if (!loading && error == null && items.isNotEmpty)
-              const SliverToBoxAdapter(child: SizedBox(height: 40)),
+              SliverToBoxAdapter(child: SizedBox(height: glass ? 54 : 40)),
           ],
         );
         final viewport = Stack(
@@ -383,13 +454,13 @@ class CurtainCatalogResults {
                     error == null &&
                     items.isNotEmpty)
               PositionedDirectional(
-                end: AppSpacing.xl,
-                bottom: AppSpacing.lg,
+                end: glass ? 24 : AppSpacing.xl,
+                bottom: glass ? 24 : AppSpacing.lg,
                 child: _CatalogBackToTop(controller: controller),
               ),
           ],
         );
-        return Column(
+        final body = Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Expanded(child: viewport),
@@ -406,6 +477,7 @@ class CurtainCatalogResults {
               ),
           ],
         );
+        return body;
       },
     );
   }
@@ -483,7 +555,8 @@ class _CatalogBackToTopState extends State<_CatalogBackToTop> {
   Widget build(BuildContext context) {
     if (!_visible) return const SizedBox.shrink();
     final p = context.palette;
-    return FocusOutline(
+    final glass = context.isGlass;
+    final button = FocusOutline(
       radius: AppRadii.pill,
       color: p.focus,
       child: IconButton(
@@ -503,16 +576,17 @@ class _CatalogBackToTopState extends State<_CatalogBackToTop> {
           backgroundColor: WidgetStateProperty.fromMap({
             WidgetState.pressed: p.wash,
             WidgetState.hovered: p.s3,
-            WidgetState.any: p.pop,
+            WidgetState.any: glass ? Colors.transparent : p.pop,
           }),
           overlayColor: const WidgetStatePropertyAll(Colors.transparent),
-          elevation: const WidgetStatePropertyAll(2),
+          elevation: WidgetStatePropertyAll(glass ? 0 : 2),
           shadowColor: WidgetStatePropertyAll(
             AppShadows.level1(Theme.of(context).brightness).first.color,
           ),
         ),
       ),
     );
+    return glass ? LiquidGlass(interactive: true, child: button) : button;
   }
 }
 
@@ -622,6 +696,18 @@ class _SearchProgress extends StatelessWidget {
     final reduced = AppMotion.reduced(context);
     final label = total > 0 ? '搜索中 $completed/$total' : '搜索中…';
     final compact = MediaQuery.sizeOf(context).width < 1040;
+    final status = Semantics(
+      liveRegion: true,
+      child: Text(
+        label,
+        maxLines: context.isGlass ? 2 : null,
+        overflow: context.isGlass ? TextOverflow.ellipsis : null,
+        style: const TextStyle(
+          fontSize: AppType.label,
+          fontFeatures: AppType.numbers,
+        ),
+      ),
+    );
     return ConstrainedBox(
       key: aggregate ? const ValueKey('search-progress-pill') : null,
       constraints: const BoxConstraints(minHeight: 36),
@@ -640,16 +726,7 @@ class _SearchProgress extends StatelessWidget {
                 ),
               ),
             ),
-            Semantics(
-              liveRegion: true,
-              child: Text(
-                label,
-                style: const TextStyle(
-                  fontSize: AppType.label,
-                  fontFeatures: AppType.numbers,
-                ),
-              ),
-            ),
+            if (context.isGlass) Flexible(child: status) else status,
             SizedBox(
               width: compact ? 80 : 160,
               child: LinearProgressIndicator(

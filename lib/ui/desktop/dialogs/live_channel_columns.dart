@@ -528,7 +528,7 @@ class _ChannelRowState extends State<_ChannelRow> {
                           ),
                           style: TextButton.styleFrom(
                             foregroundColor: palette.textBody,
-                            minimumSize: Size.zero,
+                            minimumSize: const Size(0, 32),
                             padding: const EdgeInsets.symmetric(
                               horizontal: 6,
                               vertical: 6,

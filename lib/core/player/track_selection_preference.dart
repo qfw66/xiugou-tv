@@ -12,15 +12,17 @@ class TrackSelectionIntent {
     required this.mode,
     this.title,
     this.language,
+    this.ordinal,
     this.origin = TrackSelectionOrigin.embedded,
   });
 
   final TrackSelectionMode mode;
   final String? title;
   final String? language;
+  final int? ordinal;
   final TrackSelectionOrigin origin;
 
-  factory TrackSelectionIntent.fromTrack(TrackInfo track) {
+  factory TrackSelectionIntent.fromTrack(TrackInfo track, {int? ordinal}) {
     final mode = switch (track.id) {
       'auto' => TrackSelectionMode.automatic,
       'no' => TrackSelectionMode.disabled,
@@ -32,6 +34,29 @@ class TrackSelectionIntent {
       language: mode == TrackSelectionMode.selected
           ? _clean(track.language)
           : null,
+      ordinal: mode == TrackSelectionMode.selected && ordinal != null && ordinal >= 0
+          ? ordinal
+          : null,
+    );
+  }
+
+  /// 从用户实际选中的轨道构建偏好：当语义元数据足以唯一标识时仅保存语义信息，
+  /// 无元数据或同元数据多轨冲突时附带真实轨道序号以稳定恢复。
+  factory TrackSelectionIntent.fromSelection(
+    TrackInfo track,
+    List<TrackInfo> tracks,
+  ) {
+    final base = TrackSelectionIntent.fromTrack(track);
+    if (base.mode != TrackSelectionMode.selected) return base;
+    final realTracks = _realTracks(tracks);
+    if (base.hasSemanticIdentity &&
+        matchTrackPreference(base, realTracks)?.id == track.id) {
+      return base;
+    }
+    final index = realTracks.indexWhere((candidate) => candidate.id == track.id);
+    return TrackSelectionIntent.fromTrack(
+      track,
+      ordinal: index >= 0 ? index : null,
     );
   }
 
@@ -45,12 +70,16 @@ class TrackSelectionIntent {
 
     final title = value['title'];
     final language = value['language'];
+    final ordinal = value['ordinal'];
     if ((title != null && title is! String) ||
         (language != null && language is! String)) {
       throw const FormatException('轨道描述无效');
     }
+    if (ordinal != null && (ordinal is! int || ordinal < 0)) {
+      throw const FormatException('轨道序号无效');
+    }
     if (mode != TrackSelectionMode.selected &&
-        (title != null || language != null)) {
+        (title != null || language != null || ordinal != null)) {
       throw const FormatException('自动或关闭轨道不能带有轨道描述');
     }
 
@@ -73,6 +102,7 @@ class TrackSelectionIntent {
       mode: mode,
       title: _clean(title as String?),
       language: _clean(language as String?),
+      ordinal: ordinal as int?,
       origin: origin,
     );
   }
@@ -81,11 +111,14 @@ class TrackSelectionIntent {
     'mode': mode.name,
     if (title != null) 'title': title,
     if (language != null) 'language': language,
+    if (ordinal != null) 'ordinal': ordinal,
     if (origin != TrackSelectionOrigin.embedded) 'origin': origin.name,
   };
 
   bool get hasSemanticIdentity =>
       _normalized(title) != null || _normalized(language) != null;
+
+  bool get hasIdentity => hasSemanticIdentity || ordinal != null;
 }
 
 class TrackSelectionPreferences {
@@ -144,26 +177,59 @@ class TrackSelectionPreferences {
   };
 }
 
+List<TrackInfo> _realTracks(List<TrackInfo> tracks) => tracks
+    .where((track) => track.id != 'auto' && track.id != 'no')
+    .toList(growable: false);
+
 TrackInfo? matchTrackPreference(
   TrackSelectionIntent intent,
   List<TrackInfo> tracks,
 ) {
-  if (intent.mode != TrackSelectionMode.selected ||
-      !intent.hasSemanticIdentity) {
+  if (intent.mode != TrackSelectionMode.selected || !intent.hasIdentity) {
     return null;
   }
 
-  final title = _normalized(intent.title);
-  final language = _normalized(intent.language);
-  final candidates = tracks
-      .where((track) {
-        final titleMatches = title == null || _normalized(track.title) == title;
-        final languageMatches =
-            language == null || _normalized(track.language) == language;
-        return titleMatches && languageMatches;
-      })
-      .toList(growable: false);
-  return candidates.length == 1 ? candidates.single : null;
+  final realTracks = _realTracks(tracks);
+  if (realTracks.isEmpty) return null;
+
+  if (intent.hasSemanticIdentity) {
+    final title = _normalized(intent.title);
+    final language = _normalized(intent.language);
+    final candidates = realTracks
+        .where((track) {
+          final titleMatches = title == null || _normalized(track.title) == title;
+          final languageMatches =
+              language == null || _normalized(track.language) == language;
+          return titleMatches && languageMatches;
+        })
+        .toList(growable: false);
+    if (candidates.length == 1) return candidates.single;
+    if (candidates.length > 1) {
+      final exact = candidates
+          .where(
+            (track) =>
+                _normalized(track.title) == title &&
+                _normalized(track.language) == language,
+          )
+          .toList(growable: false);
+      if (exact.length == 1) return exact.single;
+      final ordinal = intent.ordinal;
+      if (ordinal != null && ordinal < realTracks.length) {
+        final atOrdinal = realTracks[ordinal];
+        if (candidates.contains(atOrdinal)) return atOrdinal;
+      }
+    }
+    return null;
+  }
+
+  final ordinal = intent.ordinal;
+  if (ordinal == null || ordinal >= realTracks.length) return null;
+  final candidate = realTracks[ordinal];
+  if (_normalized(candidate.title) != null ||
+      _normalized(candidate.language) != null) {
+    return null;
+  }
+  return candidate;
 }
 
 String? _clean(String? value) {
@@ -183,4 +249,19 @@ String? trackPreferenceKey({
   final line = sourceName.trim();
   if (site.isEmpty || title.isEmpty || line.isEmpty) return null;
   return jsonEncode([site, title, line]);
+}
+
+/// Older sessions can carry an opaque preference key with no source name.
+String? trackPreferenceSource(String? key) {
+  if (key == null) return null;
+  try {
+    final parts = jsonDecode(key);
+    if (parts is List && parts.length == 3 &&
+        parts.every((part) => part is String && part.trim().isNotEmpty)) {
+      return parts.last as String;
+    }
+  } on FormatException {
+    return null;
+  }
+  return null;
 }

@@ -2,6 +2,7 @@ import 'package:animations/animations.dart';
 import 'package:flutter/material.dart';
 
 import '../../theme/app_palette.dart';
+import '../../theme/liquid_glass.dart';
 import '../../theme/app_tokens.dart';
 import '../widgets/focus_ring.dart';
 import '../components/curtain_button.dart';
@@ -103,21 +104,23 @@ class CurtainDialogSurface extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final radius = BorderRadius.circular(AppRadii.lg);
+    final radius = BorderRadius.circular(context.isGlass ? 28 : AppRadii.lg);
     return Dialog(
       backgroundColor: Colors.transparent,
       elevation: 0,
       insetPadding: insetPadding ?? const EdgeInsets.all(AppSpacing.xl),
       child: DecoratedBox(
-        decoration: BoxDecoration(
+        decoration: context.isGlass
+            ? GlassTokens.decoration(context, radius: 28, tint: p.pop)
+            : BoxDecoration(
           borderRadius: radius,
           boxShadow: AppShadows.level3(Theme.of(context).brightness),
         ),
         child: Material(
-          color: p.s1,
+          color: context.isGlass ? Colors.transparent : p.pop,
           shape: RoundedRectangleBorder(
             borderRadius: radius,
-            side: BorderSide(color: p.line),
+            side: BorderSide(color: p.lineStrong),
           ),
           clipBehavior: Clip.antiAlias,
           child: child,
@@ -254,7 +257,7 @@ class CurtainDialogField extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.palette;
     OutlineInputBorder border(Color color) => OutlineInputBorder(
-      borderRadius: BorderRadius.circular(AppRadii.sm),
+      borderRadius: BorderRadius.circular(context.isGlass ? 13 : AppRadii.sm),
       borderSide: BorderSide(color: color),
     );
     return Column(
@@ -285,9 +288,9 @@ class CurtainDialogField extends StatelessWidget {
               filled: true,
               fillColor: p.s2,
               contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              border: border(p.lineStrong),
-              enabledBorder: border(p.lineStrong),
-              disabledBorder: border(p.line),
+              border: border(p.ctl),
+              enabledBorder: border(p.ctl),
+              disabledBorder: border(p.lineStrong),
               focusedBorder: border(p.focus),
             ),
           ),

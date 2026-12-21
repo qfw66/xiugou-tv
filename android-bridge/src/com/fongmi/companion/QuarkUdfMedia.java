@@ -34,11 +34,34 @@ final class QuarkUdfMedia {
 
     private final Map<String, Member> routes = new LinkedHashMap<>(16, 0.75f, true);
 
+    interface RangeBody extends AutoCloseable {
+        long total();
+        int read(byte[] target, int offset, int count) throws IOException;
+        @Override void close() throws IOException;
+    }
+
+    @FunctionalInterface
+    interface RangeSource {
+        RangeBody open(Span span) throws IOException;
+    }
+
     @FunctionalInterface
     interface DiscRange {
         QuarkPanTransfer.Body open(Span span) throws IOException;
     }
 
+    static RangeSource fromDisc(DiscRange source) {
+        return span -> {
+            QuarkPanTransfer.Body body = source.open(span);
+            return new RangeBody() {
+                @Override public long total() { return body.total(); }
+                @Override public int read(byte[] target, int offset, int count) throws IOException {
+                    return body.read(target, offset, count);
+                }
+                @Override public void close() throws IOException { body.close(); }
+            };
+        };
+    }
     synchronized String publish(Member member) {
         if (routes.size() >= MAX_ROUTES) routes.remove(routes.keySet().iterator().next());
         String id = UUID.randomUUID().toString();
@@ -65,6 +88,10 @@ final class QuarkUdfMedia {
     static boolean available() { return HELPER != null; }
 
     static Member inspect(Map<String, String> params, DiscRange source) throws IOException {
+        return inspectRange(params, fromDisc(source));
+    }
+
+    static Member inspectRange(Map<String, String> params, RangeSource source) throws IOException {
         if (!available()) return null;
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12);
         long imageSize;
@@ -159,17 +186,21 @@ final class QuarkUdfMedia {
         return new Member(Map.copyOf(params), imageSize, length, List.copyOf(extents));
     }
 
-    private static byte[] readExact(InputStream in, int count) throws IOException {
-        byte[] data = in.readNBytes(count);
-        if (data.length != count) throw new EOFException("Incomplete UDF image range");
+    private static byte[] readExact(RangeBody in, int count) throws IOException {
+        byte[] data = new byte[count];
+        int off = 0;
+        while (off < count) {
+            int n = in.read(data, off, count - off);
+            if (n <= 0) throw new EOFException("Incomplete UDF image range");
+            off += n;
+        }
         return data;
     }
 
-    private record Metadata(DiscRange source, long imageSize, long deadline, Map<Long, byte[]> pages) {
-        Metadata(DiscRange source, long imageSize, long deadline) {
+    private record Metadata(RangeSource source, long imageSize, long deadline, Map<Long, byte[]> pages) {
+        Metadata(RangeSource source, long imageSize, long deadline) {
             this(source, imageSize, deadline, new LinkedHashMap<>());
         }
-
         void read(long at, int remaining, java.io.OutputStream output) throws IOException {
             while (remaining > 0) {
                 if (deadline - System.nanoTime() <= 0 || Thread.currentThread().isInterrupted()) {
@@ -199,14 +230,18 @@ final class QuarkUdfMedia {
 
     record Member(Map<String, String> params, long imageSize, long length, List<Extent> extents) {
         InputStream open(Span wanted, DiscRange source) {
+            return openRange(wanted, fromDisc(source));
+        }
+
+        InputStream openRange(Span wanted, RangeSource source) {
             return new InputStream() {
                 private long at = wanted.start();
                 private int extentIndex;
                 private long segmentRemaining;
-                private QuarkPanTransfer.Body segment;
-                private boolean closed;
+                private RangeBody segment;
                 private final byte[] one = new byte[1];
 
+                private boolean closed;
                 @Override public int read() throws IOException {
                     return read(one, 0, 1) < 0 ? -1 : Byte.toUnsignedInt(one[0]);
                 }

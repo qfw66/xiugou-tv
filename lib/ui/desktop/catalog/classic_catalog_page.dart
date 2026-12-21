@@ -20,6 +20,10 @@ Widget _buildClassicBrowse(BuildContext context, CurtainBrowsePage page) {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (page.sourceControl case final control?)
+            Padding(padding: const EdgeInsets.only(bottom: 6), child: control),
+          if (page.beforeCategories case final topBanner?)
+            Padding(padding: const EdgeInsets.only(bottom: 8), child: topBanner),
           if (count > 0 ||
               back != null ||
               page.filters.isNotEmpty ||
@@ -110,6 +114,10 @@ Widget _buildClassicBrowse(BuildContext context, CurtainBrowsePage page) {
               onChanged: page.onFilters,
             ),
           ],
+          if (page.beforeResults case final banner?) ...[
+            const SizedBox(height: 8),
+            banner,
+          ],
         ],
       ),
     ),
@@ -184,6 +192,7 @@ extension on CurtainCatalogResults {
               controller: scrollController,
             )
           : ClassicCatalogGrid(
+              imageProviderFor: imageProviderFor,
               items: items,
               onItem: onItem,
               onItemSearch: onItemSearch,

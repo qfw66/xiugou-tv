@@ -16,9 +16,11 @@ class DanmakuSettings {
     this.blockBottom = false,
     this.blockColorful = false,
     this.blocklist = const DanmakuBlocklist.empty(),
-    this.blockAdvanced = true,
+    this.blockAdvanced = false,
     this.area = 0.75,
+    this.maxLines = 0,
     this.pipArea = 1 / 3,
+    this.hideInPip = false,
     this.opacity = 0.85,
     this.fontWeight = 600,
     this.strokeWidth = 1.0,
@@ -60,15 +62,21 @@ class DanmakuSettings {
   final bool blockColorful;
 
   /// 高级弹幕（B 站 mode 7 定位 / 8 代码弹幕等，非滚动 / 顶 / 底的特殊类型）。
-  /// 默认屏蔽：桌面端不支持其定位与动画脚本，按普通弹幕画会错位。
+  /// 默认关闭（不屏蔽）；如遇错位可按需开启屏蔽。
   final bool blockAdvanced;
 
   // ---- 显示 ----
   /// 弹幕可占用的画面比例（自上而下）
   final double area;
 
+  /// 固定显示行数：0 = 不限（按显示区域比例计算）；1–20 = 最多显示 N 行。
+  final int maxLines;
+
   /// 画中画小窗里的显示区域（默认上 1/3，小窗本就挤）
   final double pipArea;
+
+  /// 画中画小窗模式下自动隐藏弹幕（同时停止弹幕渲染定时器）
+  final bool hideInPip;
 
   /// 不透明度 0.1–1.0
   final double opacity;
@@ -103,6 +111,7 @@ class DanmakuSettings {
 
   // ---- 取值范围（设置页滑块与校验共用）----
   static const double minArea = 0.1, maxArea = 1.0;
+  static const int minMaxLines = 0, maxMaxLines = 20;
   static const double minOpacity = 0.1, maxOpacity = 1.0;
   static const int minFontWeight = 100, maxFontWeight = 900;
   static const double minStroke = 0, maxStroke = 4;
@@ -110,7 +119,6 @@ class DanmakuSettings {
   static const double minScroll = 3, maxScroll = 20;
   static const double minFixed = 1, maxFixed = 10;
   static const double minLineHeight = 1.0, maxLineHeight = 2.5;
-
   /// 合并重复弹幕的时间窗（秒）：从一组的首条算起，这段时间内的重复并成一条（设置页说明文案共用）。
   static const double mergeWindow = 10;
 
@@ -165,6 +173,12 @@ class DanmakuSettings {
       return 1;
     }
 
+    int parseMaxLines() {
+      final v = raw['maxLines'];
+      final parsed = v is num ? v.round() : int.tryParse('${v ?? ''}');
+      if (parsed == null) return 0;
+      return parsed.clamp(minMaxLines, maxMaxLines);
+    }
     return DanmakuSettings(
       source: DanmakuSource.fromJson(raw['source']),
       customApiUrl: raw['customApiUrl'] is String
@@ -178,9 +192,11 @@ class DanmakuSettings {
       blockBottom: flag('blockBottom', false),
       blockColorful: flag('blockColorful', false),
       blocklist: DanmakuBlocklist.fromJson(raw['personalWords']),
-      blockAdvanced: flag('blockAdvanced', true),
+      blockAdvanced: flag('blockAdvanced', false),
       area: number('area', 0.75, minArea, maxArea),
+      maxLines: parseMaxLines(),
       pipArea: number('pipArea', 1 / 3, minArea, maxArea),
+      hideInPip: flag('hideInPip', false),
       opacity: number('opacity', 0.85, minOpacity, maxOpacity),
       fontWeight: (number('fontWeight', 600, minFontWeight.toDouble(), maxFontWeight.toDouble()) / 100).round() * 100,
       strokeWidth: number('strokeWidth', 1.0, minStroke, maxStroke),
@@ -206,7 +222,9 @@ class DanmakuSettings {
         'personalWords': blocklist.words,
         'blockAdvanced': blockAdvanced,
         'area': area,
+        'maxLines': maxLines,
         'pipArea': pipArea,
+        'hideInPip': hideInPip,
         'opacity': opacity,
         'fontWeight': fontWeight,
         'strokeWidth': strokeWidth,
@@ -231,7 +249,9 @@ class DanmakuSettings {
     DanmakuBlocklist? blocklist,
     bool? blockAdvanced,
     double? area,
+    int? maxLines,
     double? pipArea,
+    bool? hideInPip,
     double? opacity,
     int? fontWeight,
     double? strokeWidth,
@@ -255,7 +275,9 @@ class DanmakuSettings {
         blocklist: blocklist ?? this.blocklist,
         blockAdvanced: blockAdvanced ?? this.blockAdvanced,
         area: area ?? this.area,
+        maxLines: maxLines ?? this.maxLines,
         pipArea: pipArea ?? this.pipArea,
+        hideInPip: hideInPip ?? this.hideInPip,
         opacity: opacity ?? this.opacity,
         fontWeight: fontWeight ?? this.fontWeight,
         strokeWidth: strokeWidth ?? this.strokeWidth,
@@ -282,7 +304,9 @@ class DanmakuSettings {
       other.blocklist == blocklist &&
       other.blockAdvanced == blockAdvanced &&
       other.area == area &&
+      other.maxLines == maxLines &&
       other.pipArea == pipArea &&
+      other.hideInPip == hideInPip &&
       other.opacity == opacity &&
       other.fontWeight == fontWeight &&
       other.strokeWidth == strokeWidth &&
@@ -307,7 +331,9 @@ class DanmakuSettings {
         blocklist,
         blockAdvanced,
         area,
+        maxLines,
         pipArea,
+        hideInPip,
         opacity,
         fontWeight,
         strokeWidth,

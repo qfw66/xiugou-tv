@@ -10,7 +10,7 @@ class _TmdbLookupFlight {
   late final Future<TmdbMovie?> result;
   int _listeners = 0;
   bool finished = false;
-
+  bool transientError = false;
   Future<TmdbMovie?> listen(
     CancelToken? caller,
     void Function(TmdbSeriesIdentity)? onSeries,

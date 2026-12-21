@@ -4,8 +4,8 @@ import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
+import 'danmaku_models.dart' show parseDanmakuColor;
 import 'live_danmaku_models.dart';
-
 /// Owns one companion subscription independently of the player's media clock.
 class LiveDanmakuClient extends ChangeNotifier {
   LiveDanmakuClient({Dio? dio, void Function()? onActivity})
@@ -434,20 +434,8 @@ class LiveDanmakuClient extends ChangeNotifier {
   static String _boundedText(String text) =>
       String.fromCharCodes(text.runes.take(512));
 
-  static int? _color(Object? raw) {
-    int? value;
-    if (raw is int) {
-      value = raw;
-    } else if (raw is String && raw.length <= 16) {
-      final text = raw.trim();
-      if (RegExp(r'^#[0-9a-fA-F]{6}$').hasMatch(text)) {
-        value = int.tryParse(text.substring(1), radix: 16);
-      } else if (RegExp(r'^\d{1,8}$').hasMatch(text)) {
-        value = int.tryParse(text);
-      }
-    }
-    return value != null && value >= 0 && value <= 0xFFFFFF ? value : null;
-  }
+  static int? _color(Object? raw) =>
+      parseDanmakuColor(raw, zeroAsNull: false, allowArgb: false);
 }
 
 class _Subscription {

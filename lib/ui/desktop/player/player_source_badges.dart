@@ -6,6 +6,7 @@ import '../../../core/settings/models/config_source_entry.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
 import '../widgets/focus_ring.dart';
+import 'player_glass.dart';
 
 /// 播放器顶栏「当前配置源」胶囊的可选来源（方案 §6.2）。
 ///
@@ -122,12 +123,11 @@ class _PlayerConfigSourceBadgeState extends State<PlayerConfigSourceBadge> {
       choice = await showMenu<_MenuChoice>(
         context: context,
         position: position,
-        color: const Color(0xFF16161C),
+        color: PlayerGlass.popupColor(context),
+        surfaceTintColor: Colors.transparent,
         elevation: 8,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppRadii.md),
-          side: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
-        ),
+        menuPadding: PlayerGlass.popupPadding,
+        shape: PlayerGlass.popupShape(context),
         constraints: const BoxConstraints(
           minWidth: 300,
           maxWidth: 300,
@@ -246,7 +246,7 @@ class _PlayerConfigSourceBadgeState extends State<PlayerConfigSourceBadge> {
                 key: const ValueKey('player-config-source-badge'),
                 duration: AppMotion.exit,
                 curve: AppMotion.ease,
-                height: 28,
+                height: 32,
                 constraints: BoxConstraints(maxWidth: widget.maxWidth),
                 padding: const EdgeInsets.symmetric(horizontal: 10),
                 decoration: BoxDecoration(

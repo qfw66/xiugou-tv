@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../../theme/app_appearance.dart';
 import '../../theme/app_input_density.dart';
 import '../../theme/app_palette.dart';
+import '../../theme/liquid_glass.dart';
 import '../../theme/app_tokens.dart';
 import 'focus_ring.dart';
 import 'artwork_title_bar_style.dart';
@@ -18,6 +19,7 @@ class NetflixTitleSearchBar extends StatelessWidget {
     required this.onClear,
     this.isBusy = false,
     this.isAggregate = true,
+    this.hint,
     this.adaptive = false,
     this.enabled = true,
     this.overArtwork = false,
@@ -29,6 +31,7 @@ class NetflixTitleSearchBar extends StatelessWidget {
   final ValueChanged<String> onSearch;
   final VoidCallback onClear;
   final bool isBusy, isAggregate, adaptive, enabled, overArtwork;
+  final String? hint;
   final Color? artworkSample;
   final Map<ShortcutActivator, VoidCallback> suggestionShortcuts;
 
@@ -57,28 +60,40 @@ class NetflixTitleSearchBar extends StatelessWidget {
           builder: (context, ink) {
             final foreground = ink?.foreground ?? p.t1;
             final focusColor = ink?.isArtwork == true ? ink!.foreground : p.ink;
+            final glass = context.isGlass;
+            final w = MediaQuery.sizeOf(context).width;
             final style = TextStyle(
               color: available ? foreground : foreground.withValues(alpha: .38),
               shadows: ink?.shadows,
-              fontSize: AppType.label,
+              fontSize: glass
+                  ? GlassTokens.captionSearchFont(w)
+                  : AppType.label,
               height: 1.2,
               leadingDistribution: TextLeadingDistribution.even,
             );
-            return AnimatedContainer(
+            final shortHint =
+                glass &&
+                constraints.maxWidth <
+                    GlassTokens.searchWidthFor(
+                      w,
+                      MediaQuery.textScalerOf(context),
+                      7,
+                    );
+            final field = AnimatedContainer(
               key: ValueKey(
                 classic ? 'classic-title-search-field' : 'title-search-capsule',
               ),
               duration: Duration.zero,
-              width: constraints.hasBoundedWidth
-                  ? constraints.maxWidth
-                  : 420,
-              height: 32,
+              width: constraints.hasBoundedWidth ? constraints.maxWidth : 420,
+              height: glass ? GlassTokens.capsuleHeight(w) : 32,
               decoration: BoxDecoration(
-                color: fill,
+                color: glass ? Colors.transparent : fill,
                 borderRadius: BorderRadius.circular(radius),
                 border: Border.all(
                   color: focused
                       ? focusColor
+                      : glass
+                      ? Colors.transparent
                       : overArtwork
                       ? AppOverlay.line
                       : p.ctl,
@@ -95,13 +110,13 @@ class NetflixTitleSearchBar extends StatelessWidget {
               child: Row(
                 children: [
                   SizedBox(
-                    width: 32,
+                    width: glass && constraints.maxWidth >= 185 ? 36 : 32,
                     child: GestureDetector(
                       behavior: HitTestBehavior.opaque,
                       onTap: available ? focusNode.requestFocus : null,
                       child: Icon(
                         Icons.search_rounded,
-                        size: 16,
+                        size: glass ? 18 : 16,
                         color: style.color,
                         shadows: ink?.shadows,
                       ),
@@ -109,7 +124,7 @@ class NetflixTitleSearchBar extends StatelessWidget {
                   ),
                   Expanded(
                     child: SizedBox(
-                      height: 30,
+                      height: glass ? 34 : 30,
                       child: CallbackShortcuts(
                         bindings: available
                             ? {
@@ -125,82 +140,134 @@ class NetflixTitleSearchBar extends StatelessWidget {
                           // smaller decoration at the top on desktop Flutter.
                           child: Center(
                             child: TextField(
-                            controller: controller,
-                            focusNode: focusNode,
-                            enabled: available,
-                            style: style,
-                            cursorColor: foreground,
-                            strutStyle: const StrutStyle(
-                              fontSize: AppType.label,
-                              height: 1.2,
-                              forceStrutHeight: true,
-                              leadingDistribution: TextLeadingDistribution.even,
+                              controller: controller,
+                              focusNode: focusNode,
+                              enabled: available,
+                              style: style,
+                              cursorColor: foreground,
+                              strutStyle: const StrutStyle(
+                                fontSize: AppType.label,
+                                height: 1.2,
+                                forceStrutHeight: true,
+                                leadingDistribution:
+                                    TextLeadingDistribution.even,
+                              ),
+                              textAlignVertical: TextAlignVertical.center,
+                              maxLines: 1,
+                              decoration: InputDecoration(
+                                isDense: true,
+                                filled: false,
+                                hintText:
+                                    hint ??
+                                    (shortHint
+                                        ? (isAggregate ? '全网搜索' : '站内搜索')
+                                        : (isAggregate
+                                              ? '搜索全网影片…'
+                                              : '搜索当前站源…')),
+                                hintStyle: style,
+                                border: InputBorder.none,
+                                enabledBorder: InputBorder.none,
+                                disabledBorder: InputBorder.none,
+                                focusedBorder: InputBorder.none,
+                                contentPadding: EdgeInsets.zero,
+                              ),
+                              onSubmitted: available ? onSearch : null,
                             ),
-                            textAlignVertical: TextAlignVertical.center,
-                            maxLines: 1,
-                            decoration: InputDecoration(
-                              isDense: true,
-                              filled: false,
-                              hintText: isAggregate ? '搜索全网影片…' : '搜索当前站源…',
-                              hintStyle: style,
-                              border: InputBorder.none,
-                              enabledBorder: InputBorder.none,
-                              disabledBorder: InputBorder.none,
-                              focusedBorder: InputBorder.none,
-                              contentPadding: EdgeInsets.zero,
-                            ),
-                            onSubmitted: available ? onSearch : null,
-                          ),
                           ),
                         ),
                       ),
                     ),
                   ),
                   // Reserve both actions so typing never moves or narrows the field.
-                  SizedBox(
-                    width: 26,
-                    child: Visibility(
-                      visible: controller.text.isNotEmpty,
-                      maintainSize: true,
-                      maintainAnimation: true,
-                      maintainState: true,
-                      child: _SearchAction(
-                        label: '清空搜索',
-                        icon: Icons.close_rounded,
-                        onTap: available ? onClear : null,
-                        ink: ink,
-                        color: style.color!,
-                      ),
-                    ),
-                  ),
-                  SizedBox(
-                    width: 26,
-                    child: isBusy
-                        ? Center(
-                            child: SizedBox.square(
-                              dimension: 14,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: foreground,
-                                semanticsLabel: '正在搜索',
+                  if (glass &&
+                      controller.text.isEmpty &&
+                      !isBusy &&
+                      available &&
+                      !shortHint &&
+                      Theme.of(context).platform == TargetPlatform.windows)
+                    SizedBox(
+                      width: 52,
+                      child: GestureDetector(
+                        onTap: focusNode.requestFocus,
+                        child: Center(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: foreground.withValues(alpha: .10),
+                              borderRadius: BorderRadius.circular(AppRadii.xs),
+                              border: Border.all(
+                                color: foreground.withValues(alpha: .28),
                               ),
                             ),
-                          )
-                        : _SearchAction(
-                            label: '执行搜索',
-                            icon: Icons.arrow_forward_rounded,
-                            onTap:
-                                available && controller.text.trim().isNotEmpty
-                                ? () => onSearch(controller.text)
-                                : null,
-                            ink: ink,
-                            color: style.color!,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                'Ctrl K',
+                                style: style.copyWith(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
                           ),
-                  ),
+                        ),
+                      ),
+                    )
+                  else ...[
+                    SizedBox(
+                      width: 26,
+                      child: Visibility(
+                        visible: controller.text.isNotEmpty,
+                        maintainSize: true,
+                        maintainAnimation: true,
+                        maintainState: true,
+                        child: _SearchAction(
+                          label: '清空搜索',
+                          icon: Icons.close_rounded,
+                          onTap: available ? onClear : null,
+                          ink: ink,
+                          color: style.color!,
+                        ),
+                      ),
+                    ),
+                    SizedBox(
+                      width: 26,
+                      child: isBusy
+                          ? Center(
+                              child: SizedBox.square(
+                                dimension: 14,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: foreground,
+                                  semanticsLabel: '正在搜索',
+                                ),
+                              ),
+                            )
+                          : _SearchAction(
+                              label: '执行搜索',
+                              icon: Icons.arrow_forward_rounded,
+                              onTap:
+                                  available && controller.text.trim().isNotEmpty
+                                  ? () => onSearch(controller.text)
+                                  : null,
+                              ink: ink,
+                              color: style.color!,
+                            ),
+                    ),
+                  ],
                   const SizedBox(width: 4),
                 ],
               ),
             );
+            return glass
+                ? LiquidGlass(
+                    artwork: ink?.isArtwork ?? overArtwork,
+                    child: field,
+                  )
+                : field;
           },
         );
       },

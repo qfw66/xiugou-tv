@@ -61,13 +61,152 @@ class _DetailLogo {
     await provider.evict();
   }
 }
+/// Retains one decoded playback-origin full-res backdrop across player overlay
+/// unmounts so returning from playback reuses the sharp original on frame 1.
+ImageInfo? _tryCloneImageInfo(ImageInfo? frame) {
+  if (frame == null) return null;
+  try {
+    return frame.clone();
+  } on StateError {
+    return null;
+  }
+}
 
-/// Owns the first decoded frame until its caller transfers or releases it.
+class _DetailBackdropPin {
+  static ({
+    String url,
+    TmdbRouteScope? scope,
+    ImageInfo frame,
+    ImageStream? stream,
+    ImageStreamListener? listener,
+  })? _pinned;
+
+  static void retainForPlayback(
+    String? url,
+    TmdbRouteScope? scope,
+    ImageInfo? frame,
+  ) {
+    release();
+    if (url == null) return;
+    final cloned = _tryCloneImageInfo(frame);
+    if (cloned == null) return;
+    ImageStream? stream;
+    ImageStreamListener? listener;
+    final status = _artworkStatus(url, scope);
+    if (status.tracked && !status.pending) {
+      final resolved = tmdbArtworkImage(url, scope: scope)
+          .resolve(ImageConfiguration.empty);
+      var decoded = false;
+      final l = ImageStreamListener((info, synchronous) {
+        decoded = synchronous;
+        info.dispose();
+      }, onError: (_, _) {});
+      resolved.addListener(l);
+      if (decoded) {
+        stream = resolved;
+        listener = l;
+      } else {
+        resolved.removeListener(l);
+      }
+    }
+    _pinned = (
+      url: url,
+      scope: scope,
+      frame: cloned,
+      stream: stream,
+      listener: listener,
+    );
+  }
+
+  static ImageInfo? peek(String url, TmdbRouteScope? scope) {
+    final current = _pinned;
+    if (current == null ||
+        current.url != url ||
+        current.scope != scope) {
+      return null;
+    }
+    final copy = _tryCloneImageInfo(current.frame);
+    if (copy == null) return null;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (identical(_pinned, current)) release();
+    });
+    return copy;
+  }
+  static void release() {
+    final current = _pinned;
+    _pinned = null;
+    if (current == null) return;
+    current.frame.dispose();
+    if (current.stream != null && current.listener != null) {
+      current.stream!.removeListener(current.listener!);
+    }
+  }
+}
+
+/// Synchronously reads an already-decoded landscape frame from the playback pin
+/// or [ImageCache] without starting any download.
+ImageInfo? _cachedLandscapeArtwork(String url, TmdbRouteScope? scope) {
+  final pinned = _DetailBackdropPin.peek(url, scope);
+  if (pinned != null) return pinned;
+  final status = _artworkStatus(url, scope);
+  if (!status.tracked || status.pending) return null;
+  final stream = tmdbArtworkImage(url, scope: scope)
+      .resolve(ImageConfiguration.empty);
+  ImageInfo? found;
+  final listener = ImageStreamListener((frame, synchronous) {
+    if (synchronous && frame.image.width > frame.image.height) {
+      found = frame;
+    } else {
+      frame.dispose();
+    }
+  }, onError: (_, _) {});
+  stream.addListener(listener);
+  stream.removeListener(listener);
+  return found;
+}
+
+// Both NetworkImage and the routed provider use themselves as cache keys.
+ImageCacheStatus _artworkStatus(String url, TmdbRouteScope? scope) =>
+    PaintingBinding.instance.imageCache.statusForKey(
+      tmdbArtworkImage(url, scope: scope),
+    );
+String _artworkIdentity(String url) {
+  final path = TmdbImageEndpoint.requestPath(url);
+  return path == null ? url : path.substring(path.indexOf('/'));
+}
+
+String? _scenePreview(String? original, String? preview, TmdbRouteScope? scope) {
+  if (original == null) return preview;
+  final path = TmdbImageEndpoint.requestPath(original);
+  if (path == null || !path.startsWith('original/')) {
+    return original == preview ? null : preview;
+  }
+  // Derive all preview tiers from the same validated file, never a second still.
+  // Reuse already-tracked larger tiers when present; otherwise fetch the tiny
+  // w300 placeholder (matching the home hero) so the blurred backdrop appears
+  // almost immediately while the original downloads in parallel.
+  final file = path.substring('original'.length);
+  final tiny = TmdbImageEndpoint.automatic.urlFor(file, 'w300')!;
+  final medium = TmdbImageEndpoint.automatic.urlFor(file, 'w780')!;
+  final large = TmdbImageEndpoint.automatic.urlFor(file, 'w1280')!;
+  final largeStatus = _artworkStatus(large, scope);
+  final mediumStatus = _artworkStatus(medium, scope);
+  final tinyStatus = _artworkStatus(tiny, scope);
+  if (largeStatus.tracked && (!largeStatus.pending || (!mediumStatus.tracked && !tinyStatus.tracked))) {
+    return large;
+  }
+  if (mediumStatus.tracked && (!mediumStatus.pending || !tinyStatus.tracked)) {
+    return medium;
+  }
+  return tiny;
+}
+
+/// Owns the first decoded landscape frame until its caller transfers or releases it.
 class _DetailImageProbe {
-  _DetailImageProbe(String url, {bool landscape = false, TmdbRouteScope? scope})
+  _DetailImageProbe(String url, TmdbRouteScope? scope)
     : _stream = tmdbArtworkImage(url, scope: scope).resolve(ImageConfiguration.empty) {
     _listener = ImageStreamListener((frame, _) {
-      if (landscape && frame.image.width <= frame.image.height) {
+      if (frame.image.width <= frame.image.height) {
         frame.dispose();
         _finish();
       } else {
@@ -93,6 +232,10 @@ class _DetailImageProbe {
   }
 
   void _finish([ImageInfo? image]) {
+    if (_result.isCompleted) {
+      image?.dispose();
+      return;
+    }
     _deadline.cancel();
     _stream.removeListener(_listener);
     _result.complete(image);
@@ -117,27 +260,23 @@ List<String> _episodePosterUrls(
   Iterable<String?> sitePosters,
 ) {
   if (movie == null || movie.backdropFallbacks.isEmpty) return const [];
-  String identity(String url) {
-    final path = TmdbImageEndpoint.requestPath(url);
-    return path == null ? url : path.substring(path.indexOf('/'));
-  }
   final seen = <String>{
     for (final url in [movie.backdrop, movie.backdropPreview, displayedScene])
-      if (url != null) identity(url),
+      if (url != null) _artworkIdentity(url),
   };
   if (displayedScene == null) {
     // Before a scene decodes the hero displays a blurred site poster.
     for (final pic in sitePosters.whereType<String>()) {
       final source = PosterSource.parse(pic);
-      seen.add(identity(source.url));
-      if (source.fallbackUrl case final fallback?) seen.add(identity(fallback));
+      seen.add(_artworkIdentity(source.url));
+      if (source.fallbackUrl case final fallback?) seen.add(_artworkIdentity(fallback));
     }
   }
   final posters = <String>[];
   for (final raw in movie.backdropFallbacks) {
     final url = _artworkUrl(raw);
     if (url == null) continue;
-    final key = identity(url);
+    final key = _artworkIdentity(url);
     if (seen.add(key)) {
       posters.add(TmdbImageEndpoint.automatic.urlFor(key, 'w300') ?? url);
     }
@@ -175,4 +314,126 @@ Widget _sitePosterImage(
           errorBuilder: (_, _, _) => load(index + 1),
         );
   return load(0);
+}
+
+/// Keep the outgoing frame opaque until the new one has finished fading in.
+/// The loader can release its ImageInfo before the next build, so the painted
+/// frames own independent handles, not additional decodes.
+class _DetailScene extends StatefulWidget {
+  const _DetailScene({
+    super.key,
+    required this.frame,
+    required this.animate,
+    this.blurred = false,
+  });
+
+  final ImageInfo frame;
+  final bool animate;
+  final bool blurred;
+
+  @override
+  State<_DetailScene> createState() => _DetailSceneState();
+}
+
+class _DetailSceneState extends State<_DetailScene>
+    with SingleTickerProviderStateMixin {
+  late ImageInfo _current = widget.frame.clone();
+  late bool _currentBlurred = widget.blurred;
+  ImageInfo? _previous;
+  bool _previousBlurred = false;
+  late final _fade = AnimationController(
+    vsync: this,
+    value: 1,
+    duration: const Duration(milliseconds: 220),
+  )..addStatusListener((status) {
+    if (status == AnimationStatus.completed && _previous != null) {
+      setState(_releasePrevious);
+    }
+  });
+
+  void _releasePrevious() {
+    _previous?.dispose();
+    _previous = null;
+    _previousBlurred = false;
+  }
+
+  @override
+  void didUpdateWidget(_DetailScene oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final imageChanged = !_current.image.isCloneOf(widget.frame.image);
+    final blurChanged = _currentBlurred != widget.blurred;
+    if (imageChanged || blurChanged) {
+      _releasePrevious();
+      _previous = _current;
+      _previousBlurred = _currentBlurred;
+      _current = widget.frame.clone();
+      _currentBlurred = widget.blurred;
+      if (widget.animate) {
+        _fade.forward(from: 0);
+      } else {
+        _releasePrevious();
+        _fade.value = 1;
+      }
+    }
+    if (!widget.animate && _previous != null) {
+      _releasePrevious();
+      _fade.value = 1;
+    }
+  }
+
+  @override
+  void dispose() {
+    _fade.dispose();
+    _current.dispose();
+    _releasePrevious();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    Widget still(ImageInfo frame, {required bool blurred, Key? key}) {
+      if (context.isGlass) {
+        return GlassHeroStill(
+          image: frame.image,
+          imageKey: key,
+          blurred: blurred,
+        );
+      }
+      final raw = RawImage(
+        key: key,
+        image: frame.image,
+        fit: BoxFit.cover,
+        alignment: const Alignment(0, -.4),
+        filterQuality: blurred ? FilterQuality.low : FilterQuality.medium,
+      );
+      if (!blurred) return raw;
+      return ClipRect(
+        child: ImageFiltered(
+          key: key != null ? const ValueKey('detail-blurred-preview') : null,
+          imageFilter: ui.ImageFilter.blur(
+            sigmaX: 16,
+            sigmaY: 16,
+            tileMode: TileMode.clamp,
+          ),
+          child: raw,
+        ),
+      );
+    }
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        if (_previous case final old?)
+          still(old, blurred: _previousBlurred),
+        FadeTransition(
+          opacity: _fade,
+          child: still(
+            _current,
+            blurred: _currentBlurred,
+            key: const ValueKey('detail-tmdb-backdrop'),
+          ),
+        ),
+      ],
+    );
+  }
 }

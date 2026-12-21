@@ -190,7 +190,8 @@ class DataDirectoryManager {
   /// 当前数据目录（同步）。未初始化时返回默认目录，保持既有测试与工具的行为。
   static String get currentPath => _activePath ?? defaultDirectoryPath();
 
-  /// 已有的站源账号继续用原位置；随程序带来的站源目录（即使为空）优先。
+  /// 站源服务目录始终随当前应用数据目录（默认 `<installDir>/user_data/.xiugou_tv_companion`）；
+  /// 仅在数据目录尚未初始化时退回系统用户目录，不再被 C 盘旧目录劫持。
   static Directory? companionDirectory(String? systemHome) {
     final old = systemHome == null || systemHome.isEmpty
         ? null
@@ -198,7 +199,8 @@ class DataDirectoryManager {
     final active = _activePath;
     if (active == null) return old;
     final local = Directory(p.join(active, companionDirectoryName));
-    return _hasCompanionProfile(local) || old == null || !old.existsSync() ? local : old;
+    _hasCompanionProfile(local);
+    return local;
   }
 
   static bool _hasCompanionProfile(Directory dir) {

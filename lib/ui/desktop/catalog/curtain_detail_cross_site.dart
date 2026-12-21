@@ -32,8 +32,10 @@ class _CurtainCrossSiteState extends _CrossSiteDetailSectionState {
           builder: (context, constraints) {
             final width = constraints.maxWidth;
             final font = MediaQuery.textScalerOf(context).scale(AppType.body);
-            const gap = AppSpacing.md;
-            final cols = (width / (font * 24)).floor().clamp(1, 3);
+            final gap = context.isGlass ? 14.0 : AppSpacing.md;
+            final cols = context.isGlass
+                ? (width / (font * 18)).floor().clamp(1, MediaQuery.sizeOf(context).width < 980 ? 2 : 3)
+                : (width / (font * 24)).floor().clamp(1, 3);
             return Wrap(
               spacing: gap,
               runSpacing: gap,
@@ -61,15 +63,17 @@ class _CurtainCrossSiteState extends _CrossSiteDetailSectionState {
         .where((s) => s.isNotEmpty)
         .join(' · ');
     return Container(
-      decoration: BoxDecoration(
+      decoration: context.isGlass ? GlassTokens.decoration(context, radius: 22) : BoxDecoration(
         color: p.s1,
         border: Border.all(color: p.line),
         borderRadius: BorderRadius.circular(AppRadii.sm),
       ),
-      padding: const EdgeInsets.all(AppSpacing.md),
+      padding: context.isGlass
+          ? const EdgeInsets.symmetric(horizontal: 21, vertical: 18)
+          : const EdgeInsets.all(AppSpacing.md),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
-        spacing: AppSpacing.xs,
+        spacing: context.isGlass ? 8 : AppSpacing.xs,
         children: [
           Text(
             site,

@@ -3,9 +3,17 @@ import 'dart:io' show Platform;
 import '../../danmaku/danmaku_settings.dart';
 import '../../settings/models/external_player_settings.dart';
 import '../../settings/models/player_shortcut_bindings.dart';
+import 'anime4k.dart';
+import 'color_hdr_settings.dart';
 import 'corner_osd_settings.dart';
+import 'media_toolbox_settings.dart';
+import 'video_enhancement_settings.dart';
 
+export 'anime4k.dart';
+export 'color_hdr_settings.dart';
 export 'corner_osd_settings.dart';
+export 'media_toolbox_settings.dart';
+export 'video_enhancement_settings.dart';
 
 /// 可选项：显示名 + mpv 取值
 class PlayerOption {
@@ -22,6 +30,24 @@ enum HlsAdMode {
   final String label;
 }
 
+/// 自动进入画中画（小窗）模式触发时机。
+enum AutoPipMode {
+  off('关闭'),
+  onBlur('切出窗口时'),
+  onMinimize('最小化时');
+
+  const AutoPipMode(this.label);
+  final String label;
+
+  static AutoPipMode parse(Object? raw) {
+    final name = raw?.toString().trim();
+    for (final v in values) {
+      if (v.name == name) return v;
+    }
+    return AutoPipMode.off;
+  }
+}
+
 /// 播放器与解码首选项（持久化于 %APPDATA%/XiugouTV/player_settings.json）。
 ///
 /// 反序列化时做白名单 / 范围校验；缺失或无法解析的值回落默认值，
@@ -33,8 +59,29 @@ class PlayerSettings {
   /// 启动时的默认音量 (0 ~ 100)
   final double defaultVolume;
 
-  /// 启动时的默认倍速 (0.5 ~ 3.0)
+  /// 播放器软件音量上限（mpv `volume-max`：100 / 150 / 200）。
+  final int maxVolume;
+
+  /// 音频增强模式（夜间响度均衡 / 人声增强，经 mpv `af` 生效）。
+  final AudioEnhanceMode audioEnhanceMode;
+
+  /// 字幕延迟与外观样式设置（嵌套保存为 `subtitleStyle`）。
+  final SubtitleStyleSettings subtitleStyle;
+  /// 启动时的默认倍速 (0.25 ~ 3.0)
   final double defaultRate;
+
+  /// 记住播放倍速：关闭时每次起播按 [defaultRate]，开启时把手动切换的倍速写回 [defaultRate]。
+  final bool rememberPlaybackRate;
+
+  /// 开始播放时自动进入全屏（仅在首次起播进入播放状态时触发，退出全屏后不重复强拉）。
+  final bool autoFullScreenOnPlay;
+
+  /// 后台播放（窗口最小化或隐藏到托盘时继续播放）。默认关闭：隐藏/最小化自动暂停，恢复时自动续播。
+  /// 注意：返回退出播放页始终停止播放。
+  final bool backgroundPlayback;
+
+  /// 播放中自动进入画中画小窗模式。
+  final AutoPipMode autoPipMode;
 
   /// mpv `audio-channels`：auto / stereo / 5.1 / 7.1
   final String audioChannels;
@@ -44,6 +91,9 @@ class PlayerSettings {
 
   /// mpv `tone-mapping`：HDR → SDR 色调映射算法
   final String toneMapping;
+
+  /// 色彩管理与 HDR / 杜比视界高级设置（嵌套保存为 `colorHdr`）。
+  final ColorHdrSettings colorHdr;
 
   /// 画面缩放模式：`fit` / `fill` / `crop` / `16:9` / `4:3`。
   ///
@@ -77,9 +127,6 @@ class PlayerSettings {
   /// 弹幕外观与屏蔽（§43 二期），嵌套保存为 `danmaku` 对象。
   final DanmakuSettings danmaku;
 
-  /// 共享片段（§44）：2 人以上确认的片段是否自动跳过 / 静音。默认 true；
-  /// 关闭后共享片段只在「片段」抽屉里列出，1 票的提示胶囊照常出现。
-  final bool segmentsAutoApply;
   /// HLS 广告识别模式。默认自动跳过，保留已保存的模式。
   final HlsAdMode hlsAdMode;
 
@@ -137,6 +184,10 @@ class PlayerSettings {
   /// 有些源站按 UA 拦非浏览器请求：清单只给一半、或直接断连（实测 py1080p 专线）。
   /// 默认开启；若某个源反而被搞坏，可在这里关掉，回到「按站点原始请求头播放」。
   final bool browserHeaders;
+  final Anime4K anime4k;
+
+  /// 视频超分、缩放器与实验性轻量帧插值设置（嵌套保存为 `videoEnhancement`）。
+  final VideoEnhancementSettings videoEnhancement;
 
   /// 播放直链时自动识别播放方式（P1）：起播前只读清单 ≤1.2 s 判定点播 / 直播。
   ///
@@ -150,10 +201,18 @@ class PlayerSettings {
   const PlayerSettings({
     this.hwdec = 'auto-safe',
     this.defaultVolume = 100,
+    this.maxVolume = 100,
+    this.audioEnhanceMode = AudioEnhanceMode.off,
+    this.subtitleStyle = SubtitleStyleSettings.defaults,
     this.defaultRate = 1.0,
+    this.rememberPlaybackRate = false,
+    this.autoFullScreenOnPlay = false,
+    this.backgroundPlayback = false,
+    this.autoPipMode = AutoPipMode.off,
     this.audioChannels = 'auto',
     this.audioDelayMs = 0,
     this.toneMapping = 'auto',
+    this.colorHdr = ColorHdrSettings.defaults,
     this.scale = 'fit',
     this.brightness = 0,
     this.contrast = 0,
@@ -165,7 +224,6 @@ class PlayerSettings {
     this.multiplePlaybackWindows = false,
     this.danmakuEnabled = true,
     this.danmaku = DanmakuSettings.defaults,
-    this.segmentsAutoApply = true,
     this.hlsAdMode = HlsAdMode.autoSkip,
     this.showHlsAdTimeline = true,
     this.showMiniProgress = true,
@@ -185,6 +243,8 @@ class PlayerSettings {
     this.externalPlayer = ExternalPlayerSettings.defaults,
     this.autoHideCursor = true,
     this.browserHeaders = true,
+    this.anime4k = Anime4K.off,
+    this.videoEnhancement = VideoEnhancementSettings.defaults,
     this.autoDetectLiveDirectMode = true,
   });
 
@@ -209,6 +269,10 @@ class PlayerSettings {
   static const List<PlayerOption> toneMappingOptions = [
     PlayerOption('auto', '自动'),
     PlayerOption('bt.2390', 'BT.2390（标准）'),
+    PlayerOption('bt.2446a', 'BT.2446a（广播级）'),
+    PlayerOption('spline', 'Spline（平滑曲线）'),
+    PlayerOption('st2094-40', 'ST2094-40（动态高光）'),
+    PlayerOption('st2094-10', 'ST2094-10（动态）'),
     PlayerOption('hable', 'Hable（电影感）'),
     PlayerOption('mobius', 'Mobius（保留细节）'),
     PlayerOption('reinhard', 'Reinhard'),
@@ -224,11 +288,13 @@ class PlayerSettings {
     PlayerOption('4:3', '4:3'),
   ];
 
+  /// 播放器软件音量上限档位（白名单；越界回落 100）
+  static const List<int> maxVolumeOptions = [100, 150, 200];
+
   /// 长按倍速档位（白名单；越界或非档位值回落 [defaultHoldRate]）
   static const List<double> holdRateOptions = [2.0, 3.0, 4.0];
   static const double defaultHoldRate = 3.0;
-
-  static const double minRate = 0.5;
+  static const double minRate = 0.25;
   static const double maxRate = 3.0;
   static const int minAudioDelayMs = -5000;
   static const int maxAudioDelayMs = 5000;
@@ -285,10 +351,18 @@ class PlayerSettings {
     return PlayerSettings(
       hwdec: normalizeHwdec(json['hwdec']?.toString()),
       defaultVolume: number('defaultVolume', 100, 0, 100),
+      maxVolume: _pickMaxVolume(json['maxVolume']),
+      audioEnhanceMode: AudioEnhanceMode.parse(json['audioEnhanceMode']),
+      subtitleStyle: SubtitleStyleSettings.fromJson(json['subtitleStyle']),
       defaultRate: number('defaultRate', 1.0, minRate, maxRate),
+      rememberPlaybackRate: json['rememberPlaybackRate'] == true,
+      autoFullScreenOnPlay: json['autoFullScreenOnPlay'] == true,
+      backgroundPlayback: json['backgroundPlayback'] == true,
+      autoPipMode: AutoPipMode.parse(json['autoPipMode']),
       audioChannels: pick('audioChannels', audioChannelOptions, 'auto'),
       audioDelayMs: integer('audioDelayMs', 0, minAudioDelayMs, maxAudioDelayMs),
       toneMapping: pick('toneMapping', toneMappingOptions, 'auto'),
+      colorHdr: ColorHdrSettings.fromJson(json['colorHdr']),
       scale: pick('scale', scaleOptions, 'fit'),
       brightness: integer('brightness', 0, minPicture, maxPicture),
       contrast: integer('contrast', 0, minPicture, maxPicture),
@@ -301,7 +375,6 @@ class PlayerSettings {
       multiplePlaybackWindows: json['multiplePlaybackWindows'] == true,
       danmakuEnabled: json['danmakuEnabled'] != false,
       danmaku: DanmakuSettings.fromJson(json['danmaku']),
-      segmentsAutoApply: json['segmentsAutoApply'] != false,
       hlsAdMode: HlsAdMode.values.asNameMap()[json['hlsAdMode']] ?? HlsAdMode.autoSkip,
       showHlsAdTimeline: json['showHlsAdTimeline'] != false,
       showMiniProgress: json['showMiniProgress'] != false,
@@ -330,22 +403,36 @@ class PlayerSettings {
       externalPlayer: ExternalPlayerSettings.fromJson(json['externalPlayer']),
       autoHideCursor: json['autoHideCursor'] != false,
       browserHeaders: json['browserHeaders'] != false,
+      anime4k: Anime4K.parse(json['anime4k']),
+      videoEnhancement: VideoEnhancementSettings.fromJson(json['videoEnhancement']),
       autoDetectLiveDirectMode: json['autoDetectLiveDirectMode'] != false,
     );
+  }
+
+  static int _pickMaxVolume(Object? raw) {
+    final parsed = raw is num ? raw.round() : int.tryParse(raw?.toString() ?? '');
+    return parsed != null && maxVolumeOptions.contains(parsed) ? parsed : 100;
   }
 
   static double _pickHoldRate(Object? raw) {
     final parsed = raw is num ? raw.toDouble() : double.tryParse(raw?.toString() ?? '');
     return parsed != null && holdRateOptions.contains(parsed) ? parsed : defaultHoldRate;
   }
-
   Map<String, dynamic> toJson() => {
         'hwdec': hwdec,
         'defaultVolume': defaultVolume,
+        'maxVolume': maxVolume,
+        'audioEnhanceMode': audioEnhanceMode.name,
+        'subtitleStyle': subtitleStyle.toJson(),
         'defaultRate': defaultRate,
+        'rememberPlaybackRate': rememberPlaybackRate,
+        'autoFullScreenOnPlay': autoFullScreenOnPlay,
+        'backgroundPlayback': backgroundPlayback,
+        'autoPipMode': autoPipMode.name,
         'audioChannels': audioChannels,
         'audioDelayMs': audioDelayMs,
         'toneMapping': toneMapping,
+        'colorHdr': colorHdr.toJson(),
         'scale': scale,
         'brightness': brightness,
         'contrast': contrast,
@@ -357,7 +444,6 @@ class PlayerSettings {
         'multiplePlaybackWindows': multiplePlaybackWindows,
         'danmakuEnabled': danmakuEnabled,
         'danmaku': danmaku.toJson(),
-        'segmentsAutoApply': segmentsAutoApply,
         'hlsAdMode': hlsAdMode.name,
         'showHlsAdTimeline': showHlsAdTimeline,
         'showMiniProgress': showMiniProgress,
@@ -376,6 +462,8 @@ class PlayerSettings {
         'externalPlayer': externalPlayer.toJson(),
         'autoHideCursor': autoHideCursor,
         'browserHeaders': browserHeaders,
+        'anime4k': anime4k.name,
+        'videoEnhancement': videoEnhancement.toJson(),
         'autoDetectLiveDirectMode': autoDetectLiveDirectMode,
       };
 
@@ -394,17 +482,29 @@ class PlayerSettings {
       Platform.isWindows && hwdec == 'auto-safe' ? 'auto-copy' : hwdec;
 
   /// 可在播放中即时生效的 mpv 属性（音量 / 倍速仅作为启动默认值，不在此列）
-  Map<String, String> toMpvProperties() => {
+  Map<String, String> toMpvProperties({double? detectedDisplayFps}) => {
         'hwdec': mpvHwdec,
+        if (maxVolume != 100) 'volume-max': '$maxVolume',
         'audio-channels': audioChannels,
         'audio-delay': (audioDelayMs / 1000).toStringAsFixed(3),
+        if (audioEnhanceMode != AudioEnhanceMode.off)
+          'af': audioEnhanceMode.mpvAudioFilter,
+        if (subtitleStyle != SubtitleStyleSettings.defaults)
+          ...subtitleStyle.toMpvProperties(),
         'tone-mapping': toneMapping,
+        if (colorHdr != ColorHdrSettings.defaults) ...colorHdr.toMpvProperties(),
         'video-aspect-override': mpvAspectOverride,
         'brightness': '$brightness',
         'contrast': '$contrast',
         'saturation': '$saturation',
         'gamma': '$gamma',
         'cache-secs': '$cacheSecs',
+        if (Platform.isWindows || Platform.isMacOS)
+          'glsl-shaders': videoEnhancement.resolvedShaderList(anime4k: anime4k),
+        if (videoEnhancement != VideoEnhancementSettings.defaults)
+          ...videoEnhancement.toMpvProperties(
+            detectedDisplayFps: detectedDisplayFps,
+          ),
       };
 
   /// 经 JSON 往返的规范化副本（用于对 UI 输入做同样的校验）
@@ -413,10 +513,18 @@ class PlayerSettings {
   PlayerSettings copyWith({
     String? hwdec,
     double? defaultVolume,
+    int? maxVolume,
+    AudioEnhanceMode? audioEnhanceMode,
+    SubtitleStyleSettings? subtitleStyle,
     double? defaultRate,
+    bool? rememberPlaybackRate,
+    bool? autoFullScreenOnPlay,
+    bool? backgroundPlayback,
+    AutoPipMode? autoPipMode,
     String? audioChannels,
     int? audioDelayMs,
     String? toneMapping,
+    ColorHdrSettings? colorHdr,
     String? scale,
     int? brightness,
     int? contrast,
@@ -428,7 +536,6 @@ class PlayerSettings {
     bool? multiplePlaybackWindows,
     bool? danmakuEnabled,
     DanmakuSettings? danmaku,
-    bool? segmentsAutoApply,
     HlsAdMode? hlsAdMode,
     bool? showHlsAdTimeline,
     bool? showMiniProgress,
@@ -447,15 +554,25 @@ class PlayerSettings {
     ExternalPlayerSettings? externalPlayer,
     bool? autoHideCursor,
     bool? browserHeaders,
+    Anime4K? anime4k,
+    VideoEnhancementSettings? videoEnhancement,
     bool? autoDetectLiveDirectMode,
   }) {
     return PlayerSettings(
       hwdec: hwdec ?? this.hwdec,
       defaultVolume: defaultVolume ?? this.defaultVolume,
+      maxVolume: maxVolume ?? this.maxVolume,
+      audioEnhanceMode: audioEnhanceMode ?? this.audioEnhanceMode,
+      subtitleStyle: subtitleStyle ?? this.subtitleStyle,
       defaultRate: defaultRate ?? this.defaultRate,
+      rememberPlaybackRate: rememberPlaybackRate ?? this.rememberPlaybackRate,
+      autoFullScreenOnPlay: autoFullScreenOnPlay ?? this.autoFullScreenOnPlay,
+      backgroundPlayback: backgroundPlayback ?? this.backgroundPlayback,
+      autoPipMode: autoPipMode ?? this.autoPipMode,
       audioChannels: audioChannels ?? this.audioChannels,
       audioDelayMs: audioDelayMs ?? this.audioDelayMs,
       toneMapping: toneMapping ?? this.toneMapping,
+      colorHdr: colorHdr ?? this.colorHdr,
       scale: scale ?? this.scale,
       brightness: brightness ?? this.brightness,
       contrast: contrast ?? this.contrast,
@@ -467,7 +584,6 @@ class PlayerSettings {
       multiplePlaybackWindows: multiplePlaybackWindows ?? this.multiplePlaybackWindows,
       danmakuEnabled: danmakuEnabled ?? this.danmakuEnabled,
       danmaku: danmaku ?? this.danmaku,
-      segmentsAutoApply: segmentsAutoApply ?? this.segmentsAutoApply,
       hlsAdMode: hlsAdMode ?? this.hlsAdMode,
       showHlsAdTimeline: showHlsAdTimeline ?? this.showHlsAdTimeline,
       showMiniProgress: showMiniProgress ?? this.showMiniProgress,
@@ -489,6 +605,8 @@ class PlayerSettings {
       externalPlayer: externalPlayer ?? this.externalPlayer,
       autoHideCursor: autoHideCursor ?? this.autoHideCursor,
       browserHeaders: browserHeaders ?? this.browserHeaders,
+      anime4k: anime4k ?? this.anime4k,
+      videoEnhancement: videoEnhancement ?? this.videoEnhancement,
       autoDetectLiveDirectMode:
           autoDetectLiveDirectMode ?? this.autoDetectLiveDirectMode,
     );
@@ -499,10 +617,18 @@ class PlayerSettings {
       other is PlayerSettings &&
       other.hwdec == hwdec &&
       other.defaultVolume == defaultVolume &&
+      other.maxVolume == maxVolume &&
+      other.audioEnhanceMode == audioEnhanceMode &&
+      other.subtitleStyle == subtitleStyle &&
       other.defaultRate == defaultRate &&
+      other.rememberPlaybackRate == rememberPlaybackRate &&
+      other.autoFullScreenOnPlay == autoFullScreenOnPlay &&
+      other.backgroundPlayback == backgroundPlayback &&
+      other.autoPipMode == autoPipMode &&
       other.audioChannels == audioChannels &&
       other.audioDelayMs == audioDelayMs &&
       other.toneMapping == toneMapping &&
+      other.colorHdr == colorHdr &&
       other.scale == scale &&
       other.brightness == brightness &&
       other.contrast == contrast &&
@@ -514,7 +640,6 @@ class PlayerSettings {
       other.multiplePlaybackWindows == multiplePlaybackWindows &&
       other.danmakuEnabled == danmakuEnabled &&
       other.danmaku == danmaku &&
-      other.segmentsAutoApply == segmentsAutoApply &&
       other.hlsAdMode == hlsAdMode &&
       other.showHlsAdTimeline == showHlsAdTimeline &&
       other.showMiniProgress == showMiniProgress &&
@@ -533,16 +658,21 @@ class PlayerSettings {
       other.externalPlayer == externalPlayer &&
       other.autoHideCursor == autoHideCursor &&
       other.browserHeaders == browserHeaders &&
+      other.anime4k == anime4k &&
+      other.videoEnhancement == videoEnhancement &&
       other.autoDetectLiveDirectMode == autoDetectLiveDirectMode;
 
   @override
-  int get hashCode => Object.hashAll([hwdec, defaultVolume, defaultRate, audioChannels, audioDelayMs,
-      toneMapping, scale, brightness, contrast, saturation, gamma, cacheSecs, hideWindowTitleBar,
-      danmakuEnabled, danmaku, segmentsAutoApply, showMiniProgress, showPlaybackTitleLogo,
+  int get hashCode => Object.hashAll([hwdec, defaultVolume, maxVolume,
+      audioEnhanceMode, subtitleStyle, defaultRate, rememberPlaybackRate,
+      autoFullScreenOnPlay, backgroundPlayback, autoPipMode, audioChannels, audioDelayMs,
+      toneMapping, colorHdr, scale, brightness, contrast, saturation, gamma, cacheSecs, hideWindowTitleBar,
+      danmakuEnabled, danmaku, showMiniProgress, showPlaybackTitleLogo,
       hlsAdMode, showHlsAdTimeline, showResolution, cornerOsd, autoLineSwitch, autoCrossSiteSwitch,
       autoSearchOnResourceFailure,
       autoPlayNextEpisode, preloadNextEpisode,
       nextEpisodePreloadProgressPercent, nextEpisodePreloadBufferMiB, holdRate, shortcuts,
       externalPlayer, autoHideCursor, browserHeaders, autoDetectLiveDirectMode,
+      anime4k, videoEnhancement,
       independentPlaybackWindow, multiplePlaybackWindows]);
 }

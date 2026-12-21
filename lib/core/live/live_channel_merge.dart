@@ -96,14 +96,16 @@ class _ChannelGroup {
     }
     final reservedNames = lines.map((line) => line.name).toSet();
     final usedNames = <String>{};
+    final nextSuffix = <String, int>{};
     final distinctLines = <LiveLine>[];
     for (final line in lines) {
       var name = line.name;
       if (usedNames.contains(name)) {
-        var suffix = 2;
+        var suffix = nextSuffix[name] ?? 2;
         do {
           name = '${line.name}（${suffix++}）';
         } while (reservedNames.contains(name) || usedNames.contains(name));
+        nextSuffix[line.name] = suffix;
       }
       usedNames.add(name);
       distinctLines.add(LiveLine(name: name, url: line.url));

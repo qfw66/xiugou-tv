@@ -15,6 +15,7 @@ import '../../../core/push/webdav_profile_store.dart';
 import '../../../core/push/webdav_repository.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
+import '../../theme/liquid_glass.dart';
 import 'webdav_browser_dialog.dart';
 import 'app_dialog.dart';
 
@@ -424,7 +425,7 @@ class _PushStreamDialogState extends State<PushStreamDialog> {
       },
       child: CurtainDialogSurface(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 680),
+          constraints: BoxConstraints(maxWidth: context.isGlass ? 540 : 680),
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(AppSpacing.xl),
             child: Column(
@@ -446,7 +447,7 @@ class _PushStreamDialogState extends State<PushStreamDialog> {
                           Text(
                             '链接推送与直接播放',
                             style: TextStyle(
-                              fontSize: AppType.h2,
+                              fontSize: context.isGlass ? 21 : AppType.h2,
                               fontWeight: FontWeight.bold,
                               color: palette.textTitle,
                             ),
@@ -468,7 +469,7 @@ class _PushStreamDialogState extends State<PushStreamDialog> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 18),
+                SizedBox(height: context.isGlass ? 25 : 18),
                 TextField(
                   controller: _title,
                   enabled: !_busy,
@@ -478,11 +479,11 @@ class _PushStreamDialogState extends State<PushStreamDialog> {
                   ),
                   decoration: _decoration('视频标题 (可选)'),
                 ),
-                const SizedBox(height: 12),
+                SizedBox(height: context.isGlass ? 24 : 12),
                 TextField(
                   controller: _url,
                   enabled: !_busy,
-                  minLines: 2,
+                  minLines: context.isGlass ? 4 : 2,
                   maxLines: 4,
                   style: TextStyle(
                     color: palette.textMain,
@@ -645,7 +646,8 @@ class _PushStreamDialogState extends State<PushStreamDialog> {
       labelStyle: TextStyle(color: palette.textSub, fontSize: AppType.body),
       hintStyle: TextStyle(color: palette.textDim, fontSize: AppType.body),
       filled: true,
-      fillColor: palette.raised,
+      floatingLabelBehavior: context.isGlass ? FloatingLabelBehavior.always : null,
+      fillColor: context.isGlass ? GlassTokens.wash(context) : palette.raised,
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(AppRadii.md),
       ),

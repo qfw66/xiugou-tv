@@ -49,6 +49,7 @@ DanmakuTrack mergeDuplicateDanmaku(DanmakuTrack track) {
               text: '${g.base}\u200Ax\u200A${g.count}',
               mode: g.first.mode,
               color: g.first.color,
+              colors: g.first.colors,
             ),
   ]);
 }
@@ -82,7 +83,7 @@ int _order(DanmakuItem a, DanmakuItem b) {
   return c != 0 ? c : a.color - b.color;
 }
 
-bool _isWhite(DanmakuItem item) => (item.color & 0xFFFFFF) == 0xFFFFFF;
+bool _isWhite(DanmakuItem item) => !item.isColorful;
 
 // 服务端 danmu_api 拼在末尾的标记（细空格 U+200A 开头）：先合并成「x N」，再拼点赞「🔥1.2k」/「♡8」。
 final _likeTail = RegExp('\u200A(?:\u{1F525}|\uFE0F?\u2661)[0-9.]+[wk]?\$');

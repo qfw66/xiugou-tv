@@ -32,6 +32,9 @@ class LiveImportDialog extends StatefulWidget {
   final String? initialFilePath;
   final LiveTextDocument? initialRemoteDocument;
 
+  /// 从普通配置入口转交的可选备注。
+  final String? initialNote;
+
   const LiveImportDialog({
     super.key,
     required this.repository,
@@ -39,9 +42,9 @@ class LiveImportDialog extends StatefulWidget {
     this.initialInput,
     this.initialFilePath,
     this.initialRemoteDocument,
+    this.initialNote,
   }) : assert(initialInput == null || initialFilePath == null),
        assert(initialRemoteDocument == null || initialInput != null);
-
   @override
   State<LiveImportDialog> createState() => _LiveImportDialogState();
 }
@@ -51,9 +54,10 @@ class _LiveImportDialogState extends State<LiveImportDialog> {
   String? _filePath;
   final _name = TextEditingController();
   final _epg = TextEditingController();
+  final _ua = TextEditingController();
+  late final TextEditingController _note;
   bool _busy = false;
   String? _error;
-
   bool get _isHandoff =>
       widget.initialInput != null || widget.initialFilePath != null;
 
@@ -74,6 +78,7 @@ class _LiveImportDialogState extends State<LiveImportDialog> {
     super.initState();
     _filePath = widget.initialFilePath;
     _input = TextEditingController(text: _filePath ?? widget.initialInput);
+    _note = TextEditingController(text: widget.initialNote ?? '');
   }
 
   @override
@@ -81,6 +86,8 @@ class _LiveImportDialogState extends State<LiveImportDialog> {
     _input.dispose();
     _name.dispose();
     _epg.dispose();
+    _ua.dispose();
+    _note.dispose();
     super.dispose();
   }
 
@@ -96,6 +103,14 @@ class _LiveImportDialogState extends State<LiveImportDialog> {
     return value;
   }
 
+  String? _userAgent() {
+    final value = _ua.text.trim();
+    if (value.isEmpty) return null;
+    if (value.length > 2048 || RegExp(r'[\r\n\x00]').hasMatch(value)) {
+      throw const FormatException('User-Agent 不能包含换行符，且长度不超过 2048');
+    }
+    return value;
+  }
   Future<void> _run(Future<LiveSource?> Function() action) async {
     if (_busy) return;
     setState(() {
@@ -124,21 +139,38 @@ class _LiveImportDialogState extends State<LiveImportDialog> {
         return null;
       });
 
-  Future<LiveSource> _importFile(String path) =>
-      widget.repository.importFile(path, name: _name.text, epg: _epgUrl());
+  Future<LiveSource> _importFile(String path) => widget.repository.importFile(
+        path,
+        name: _name.text,
+        epg: _epgUrl(),
+        userAgent: _userAgent(),
+        note: _note.text,
+      );
 
   Future<void> _confirm() => _run(() {
         final path = _filePath;
         if (path != null) return _importFile(path);
         final value = _input.text.trim();
         if (!value.contains('\n') && _isScript(value)) return _deployScript(value);
+        final ua = _userAgent();
         final document = widget.initialRemoteDocument;
         if (document != null && value == widget.initialInput) {
           return widget.repository.importFetchedHttpPlaylist(
-              Uri.parse(value), document, name: _name.text, epg: _epgUrl());
+            Uri.parse(value),
+            document,
+            name: _name.text,
+            epg: _epgUrl(),
+            userAgent: ua,
+            note: _note.text,
+          );
         }
-        return widget.repository.importInput(value,
-            name: _name.text, epg: _epgUrl());
+        return widget.repository.importInput(
+          value,
+          name: _name.text,
+          epg: _epgUrl(),
+          userAgent: ua,
+          note: _note.text,
+        );
       });
 
   Future<String?> _pickFile() async {
@@ -200,6 +232,22 @@ class _LiveImportDialogState extends State<LiveImportDialog> {
               enabled: !_busy,
               hint: 'XMLTV / XMLTV.gz 或节目单接口',
               helper: '留空时使用清单声明的节目单。',
+            ),
+            CurtainDialogField(
+              label: 'User-Agent（可选）',
+              controller: _ua,
+              enabled: !_busy,
+              hint: '例如 qqlive',
+              helper: '留空时使用清单自带 UA；填写后用于拉取与播放该直播源。',
+            ),
+            CurtainDialogField(
+              key: const ValueKey('live-import-note-input'),
+              label: '备注（可选）',
+              controller: _note,
+              enabled: !_busy,
+              icon: Icons.edit_note_rounded,
+              hint: '例如：央视卫视、家庭主力',
+              helper: '用于区分用途或提示；留空时保留同地址已有备注',
             ),
             if (_error case final error?)
               Text(error, style: TextStyle(color: palette.danger)),

@@ -16,6 +16,46 @@ import 'browser_verification_controller.dart';
 import 'site_self_check_report.dart';
 import '../push/push_share_catalog.dart';
 
+/// 诊断只接收已知阶段，避免把服务端原文中的私有地址和请求头写入日志。
+class SpiderLoadResult {
+  const SpiderLoadResult(this.stage, [this.httpStatus]);
+
+  final String? stage;
+  final int? httpStatus;
+  bool get loaded => stage == null;
+
+  static const _stages = {
+    'resolve', 'download', 'md5', 'decrypt', 'dex2jar', 'init', 'proxy',
+    'class', 'instantiate', 'call', 'upstream', 'runtime_unsupported',
+    'fish_session', 'browser', 'interaction', 'empty', 'timeout', 'cancelled',
+  };
+
+  static SpiderLoadResult fromResponse(Response<dynamic> response) {
+    final status = response.statusCode;
+    dynamic data = response.data;
+    if (data is String) {
+      try {
+        data = jsonDecode(data);
+      } on FormatException {
+        data = null;
+      }
+    }
+    if (status == 200 && data is Map && data['code'] == 0) {
+      return const SpiderLoadResult(null, 200);
+    }
+    final stage = data is Map ? data['stage'] : null;
+    if (stage is String && _stages.contains(stage)) {
+      return SpiderLoadResult(stage, status);
+    }
+    return SpiderLoadResult(switch (status) {
+      499 => 'cancelled',
+      503 => 'overloaded',
+      504 => 'timeout',
+      _ => 'unknown',
+    }, status);
+  }
+}
+
 /// 通过本地 Java 伴随服务执行 CatVod Spider 的 API 适配层
 class CompanionSpiderApi {
   final CompanionProcessManager processManager;
@@ -89,8 +129,11 @@ class CompanionSpiderApi {
   /// ext 已在模型层规范化为 JSON 字符串（对象形态会被序列化），可直接下发。
   String _extensionJson(Site site) => site.ext ?? '';
 
-  Future<bool> loadSpider(Site site, {Duration? receiveTimeout}) async {
-    if (!processManager.isRunning) return false;
+  Future<bool> loadSpider(Site site, {Duration? receiveTimeout}) async =>
+      (await loadSpiderResult(site, receiveTimeout: receiveTimeout)).loaded;
+
+  Future<SpiderLoadResult> loadSpiderResult(Site site, {Duration? receiveTimeout}) async {
+    if (!processManager.isRunning) return const SpiderLoadResult('unavailable');
     processManager.notifyActivity();
 
     try {
@@ -100,7 +143,7 @@ class CompanionSpiderApi {
           ? initializationServerTimeout.inMilliseconds
           : (receiveTimeout - _initializationResponseMargin).inMilliseconds;
       // 非正值会使服务端回落到默认 60 秒，无法留足响应时间时不发请求。
-      if (serverBudgetMs <= 0) return false;
+      if (serverBudgetMs <= 0) return const SpiderLoadResult('budget');
       final res = await _dio.post<dynamic>(
         '${processManager.baseUrl}/spider/load',
         data: {
@@ -116,16 +159,20 @@ class CompanionSpiderApi {
         },
         options: Options(receiveTimeout: clientTimeout),
       );
-      if (res.statusCode == 200) {
-        final dynamic data =
-            res.data is String ? jsonDecode(res.data as String) : res.data;
-        if (data is Map) {
-          return data['code'] == 0;
-        }
-      }
-      return false;
+      return SpiderLoadResult.fromResponse(res);
+    } on DioException catch (error) {
+      final response = error.response;
+      if (response != null) return SpiderLoadResult.fromResponse(response);
+      return SpiderLoadResult(switch (error.type) {
+        DioExceptionType.cancel => 'cancelled',
+        DioExceptionType.connectionTimeout || DioExceptionType.receiveTimeout ||
+        DioExceptionType.sendTimeout => 'timeout',
+        _ => 'transport',
+      });
+    } on SpiderCallException {
+      return const SpiderLoadResult('proxy');
     } catch (_) {
-      return false;
+      return const SpiderLoadResult('unknown');
     }
   }
 
@@ -222,7 +269,7 @@ class CompanionSpiderApi {
 
   /// 获取首页分类与推荐视频
   Future<VodPageResult> fetchHome(Site site, {bool filter = true}) async {
-    final rawJson = await _callSpider(
+    final raw = await _callSpiderDecoded(
       site: site,
       method: 'homeContent',
       params: {'filter': filter.toString()},
@@ -230,7 +277,7 @@ class CompanionSpiderApi {
       serverTimeout: initializationServerTimeout,
       receiveTimeout: initializationReceiveTimeout,
     );
-    return _parseVodPageResult(rawJson, site: site, isHome: true);
+    return _parseVodPageResult(raw, site: site, isHome: true);
   }
 
   /// 获取分类视频列表
@@ -242,7 +289,7 @@ class CompanionSpiderApi {
       bool filter = true,
       Map<String, String> extend = const {},
       SearchCancelToken? cancelToken}) async {
-    final rawJson = await _callSpider(
+    final raw = await _callSpiderDecoded(
       site: site,
       method: 'categoryContent',
       params: {
@@ -253,7 +300,7 @@ class CompanionSpiderApi {
       },
       cancelToken: cancelToken,
     );
-    return _parseVodPageResult(rawJson, site: site);
+    return _parseVodPageResult(raw, site: site);
   }
 
   /// 获取视频详情
@@ -357,7 +404,7 @@ class CompanionSpiderApi {
       int page = 1,
       bool quick = false,
       SearchCancelToken? cancelToken}) async {
-    final rawJson = await _callSpider(
+    final raw = await _callSpiderDecoded(
       site: site,
       method: 'searchContent',
       params: {
@@ -367,7 +414,7 @@ class CompanionSpiderApi {
       },
       cancelToken: cancelToken,
     );
-    return _parseVodPageResult(rawJson, site: site);
+    return _parseVodPageResult(raw, site: site);
   }
 
   /// 获取 Spider 播放结果；不将空响应或影片标识伪装成媒体地址。
@@ -492,13 +539,35 @@ class CompanionSpiderApi {
     return '';
   }
 
+  /// 直播、动作、详情和播放仍按原始文本处理，包括非 JSON 响应。
+  Future<String> _callSpider({
+    required Site site,
+    required String method,
+    required Map<String, String> params,
+    SearchCancelToken? cancelToken,
+    Duration? receiveTimeout,
+    Duration? serverTimeout,
+    PlaybackResolveRequest? playbackRequest,
+  }) async {
+    final value = await _callSpiderDecoded(
+      site: site,
+      method: method,
+      params: params,
+      cancelToken: cancelToken,
+      receiveTimeout: receiveTimeout,
+      serverTimeout: serverTimeout,
+      playbackRequest: playbackRequest,
+    );
+    return value is String ? value : jsonEncode(value);
+  }
+
   /// 一次站源 RPC 的对外入口：transport / service 级失败先自愈，再重放一次。
   ///
   /// 自愈口径（见 [CompanionRecovery]）：先 `/health` 探测；进程确实死了（或卡死）
   /// 就重启一次，然后重放同一 RPC。只重放一次：仍然失败时抛「已自动重启但仍失败」并
   /// 带上诊断日志路径。用户取消（[cancelToken]）既不算失败也不触发重启；超时
   /// （服务还活着，只是慢）同样不触发重启。
-  Future<String> _callSpider({
+  Future<Object> _callSpiderDecoded({
     required Site site,
     required String method,
     required Map<String, String> params,
@@ -573,7 +642,7 @@ class CompanionSpiderApi {
     );
   }
 
-  Future<String> _callSpiderOnce({
+  Future<Object> _callSpiderOnce({
     required Site site,
     required String method,
     required Map<String, String> params,
@@ -674,8 +743,9 @@ class CompanionSpiderApi {
             rpcId: rpcId);
       }
       final dynamic rawData = data['data'];
-      if (rawData is String) return rawData;
-      if (rawData is Map || rawData is List) return jsonEncode(rawData);
+      if (rawData is String || rawData is Map || rawData is List) {
+        return rawData;
+      }
       throw const FormatException('站源服务未返回有效数据');
     } on DioException catch (error) {
       if (CancelToken.isCancel(error) || (cancelToken?.isCancelled ?? false)) {
@@ -739,14 +809,15 @@ class CompanionSpiderApi {
     }
   }
 
-  VodPageResult _parseVodPageResult(String rawJson,
+  VodPageResult _parseVodPageResult(Object response,
       {Site? site, bool isHome = false}) {
-    if (rawJson.isEmpty) {
+    if (response == '') {
       return const VodPageResult.empty();
     }
 
     try {
-      final dynamic decoded = jsonDecode(rawJson);
+      // Dio 通常已解析整个响应，只有 data 本身是 JSON 字符串时需要再解码。
+      final decoded = response is String ? jsonDecode(response) : response;
       if (decoded is Map<String, dynamic>) {
         final List<VodCategory> categories = [];
         if (decoded['class'] is List) {

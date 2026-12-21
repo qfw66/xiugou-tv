@@ -6,18 +6,20 @@ class _SettingsDocument extends StatefulWidget {
     required this.compact,
     required this.visible,
     required this.initialSection,
+    this.openRequestId = 0,
     required this.sections,
     required this.active,
     required this.onSectionChanged,
+    this.onAllSectionsMounted,
   });
-
   final bool compact;
   final bool visible;
   final SettingsSection? initialSection;
+  final int openRequestId;
   final Map<SettingsSection, Widget> sections;
   final ValueNotifier<SettingsSection> active;
   final ValueChanged<SettingsSection>? onSectionChanged;
-
+  final VoidCallback? onAllSectionsMounted;
   @override
   State<_SettingsDocument> createState() => _SettingsDocumentState();
 }
@@ -34,26 +36,99 @@ class _SettingsDocumentState extends State<_SettingsDocument> {
     for (final section in SettingsSection.values)
       section: FocusNode(debugLabel: 'Settings: ${section.name}'),
   };
-  FocusNode? _previousFocus;
   int _request = 0;
   bool _opening = false;
   bool _syncScheduled = false;
+  bool _mountScheduled = false;
+  bool _allMountedReported = false;
+  bool _allMountedRequested = false;
+  final _mountedSections = <SettingsSection>{};
   final _activatedControls = <SettingsSection>{};
   (SettingsSection, double)? _alignedAnchor;
+
+  SettingsSection get _initialTarget {
+    final requested = widget.initialSection;
+    if (requested != null && widget.sections.containsKey(requested)) {
+      return requested;
+    }
+    return widget.sections.keys.first;
+  }
 
   @override
   void initState() {
     super.initState();
-    _previousFocus = FocusManager.instance.primaryFocus;
     _scroll.addListener(_scheduleSync);
+    final initial = _initialTarget;
+    _mountedSections.add(initial);
+    _activatedControls.add(initial);
     if (widget.visible) {
-      _openFromHost(widget.initialSection ?? widget.sections.keys.first);
+      _openFromHost(initial);
+      _scheduleNextSectionMount();
+    }
+  }
+
+  void mountAllSections() {
+    _allMountedRequested = true;
+    var added = false;
+    for (final section in widget.sections.keys) {
+      if (_mountedSections.add(section)) added = true;
+    }
+    if (added && mounted) setState(() {});
+    _reportAllMountedIfReady();
+  }
+  void _scheduleNextSectionMount() {
+    if (_mountScheduled || !widget.visible) return;
+    final ordered = widget.sections.keys.toList(growable: false);
+    if (ordered.every(_mountedSections.contains)) {
+      _reportAllMountedIfReady();
+      return;
+    }
+    _mountScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _mountScheduled = false;
+      if (!mounted || !widget.visible) return;
+      final next = _pickNextUnmountedSection();
+      if (next == null) {
+        _reportAllMountedIfReady();
+        return;
+      }
+      setState(() => _mountedSections.add(next));
+      _scheduleNextSectionMount();
+    });
+  }
+
+  SettingsSection? _pickNextUnmountedSection() {
+    final ordered = widget.sections.keys.toList(growable: false);
+    final anchorIndex = ordered.indexOf(widget.active.value);
+    final pivot = anchorIndex < 0 ? 0 : anchorIndex;
+    SettingsSection? best;
+    var bestDistance = 1 << 20;
+    for (var i = 0; i < ordered.length; i++) {
+      final candidate = ordered[i];
+      if (_mountedSections.contains(candidate)) continue;
+      final distance = (i - pivot).abs();
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = candidate;
+      }
+    }
+    return best;
+  }
+
+  void _reportAllMountedIfReady() {
+    if (_allMountedReported) return;
+    if (widget.sections.keys.every(_mountedSections.contains)) {
+      _allMountedReported = true;
+      widget.onAllSectionsMounted?.call();
     }
   }
 
   @override
   void didUpdateWidget(covariant _SettingsDocument oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (_allMountedRequested) {
+      _mountedSections.addAll(widget.sections.keys);
+    }
     if (!widget.visible) {
       if (oldWidget.visible) {
         // Cancel a pending anchor jump so the hidden document keeps its position.
@@ -70,9 +145,16 @@ class _SettingsDocumentState extends State<_SettingsDocument> {
       }
       return;
     }
+    if (widget.sections.keys.any((s) => !_mountedSections.contains(s))) {
+      _allMountedReported = false;
+      _scheduleNextSectionMount();
+    } else if (!oldWidget.visible) {
+      _scheduleNextSectionMount();
+    }
     final initial = widget.initialSection;
     if (initial != null &&
         (initial != oldWidget.initialSection ||
+            widget.openRequestId != oldWidget.openRequestId ||
             (!oldWidget.sections.containsKey(initial) &&
                 widget.sections.containsKey(initial)))) {
       _openFromHost(initial);
@@ -163,7 +245,9 @@ class _SettingsDocumentState extends State<_SettingsDocument> {
         ? Duration.zero
         : AppMotion.durationOf(context, AppMotion.rowScroll);
     _setActive(section, report: !fromHost);
-    if (_activatedControls.add(section)) {
+    final needsMount = _mountedSections.add(section);
+    final needsActivate = _activatedControls.add(section);
+    if (needsMount || needsActivate) {
       setState(() {});
       await WidgetsBinding.instance.endOfFrame;
       if (!mounted || request != _request) return;
@@ -254,17 +338,6 @@ class _SettingsDocumentState extends State<_SettingsDocument> {
     for (final node in _headings.values) {
       node.dispose();
     }
-    final previous = _previousFocus;
-    if (previous != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        final focus = FocusManager.instance.primaryFocus;
-        if ((focus == null || focus is FocusScopeNode) &&
-            previous.context?.mounted == true &&
-            previous.canRequestFocus) {
-          previous.requestFocus();
-        }
-      });
-    }
     super.dispose();
   }
 
@@ -274,7 +347,8 @@ class _SettingsDocumentState extends State<_SettingsDocument> {
       // In a very short viewport the header must not hide all of the form.
       final titleSize = MediaQuery.textScalerOf(context).scale(AppType.h1);
       final pinHeaders =
-          constraints.maxHeight >= 3 * titleSize + AppSpacing.page;
+          constraints.maxHeight >= 3 * titleSize + AppSpacing.page &&
+          (!context.isGlass || MediaQuery.sizeOf(context).height > 410);
       return NotificationListener<ScrollMetricsNotification>(
         onNotification: (notification) {
           if (notification.depth == 0) _scheduleSync();
@@ -307,6 +381,12 @@ class _SettingsDocumentState extends State<_SettingsDocument> {
   );
 
   Widget _section(SettingsSection section, Widget panel, bool pinHeader) {
+    if (!_mountedSections.contains(section)) {
+      return SliverToBoxAdapter(
+        key: ValueKey(section),
+        child: const SizedBox(height: 120),
+      );
+    }
     final wide =
         section == SettingsSection.configSources ||
         section == SettingsSection.liveSources;
@@ -324,7 +404,7 @@ class _SettingsDocumentState extends State<_SettingsDocument> {
           : AppSpacing.page,
       maxWidth: wide ? 1180 : 760,
       pinHeader: pinHeader,
-      child: wide ? panel : SettingsFormTheme(child: panel),
+      child: SettingsFormTheme(child: panel),
     );
     final enabled = SettingsControlScope(enabled: true, child: content);
     final deferred = SettingsControlScope(enabled: false, child: content);

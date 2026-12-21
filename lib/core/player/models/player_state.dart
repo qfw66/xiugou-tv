@@ -1,3 +1,4 @@
+import '../../segments/intro_media.dart';
 import '../source_subtitle.dart';
 
 /// 播放器运行状态枚举
@@ -71,6 +72,9 @@ class MediaPlaySpec {
   final String url;
   final Map<String, String>? headers;
   final String? title;
+  /// Process-local session reference. Never an Emby token or server URL.
+  final String? embyId;
+  final IntroMedia? introMedia;
   /// 连续剧范围内共享的字幕选择键。
   final String? subtitleGroupKey;
   /// Stable site / VOD / source identity used for semantic track preferences.
@@ -93,6 +97,8 @@ class MediaPlaySpec {
     required this.url,
     this.headers,
     this.title,
+    this.embyId,
+    this.introMedia,
     this.subtitleGroupKey,
     this.trackPreferenceKey,
     PlaybackMode? mode,
@@ -113,6 +119,8 @@ class MediaPlaySpec {
     required this.url,
     this.headers,
     this.title,
+    this.embyId,
+    this.introMedia,
     this.subtitleGroupKey,
     this.trackPreferenceKey,
     this.startPosition,
@@ -130,6 +138,7 @@ class MediaPlaySpec {
     required this.url,
     this.headers,
     this.title,
+    this.embyId,
     this.subtitleGroupKey,
     this.trackPreferenceKey,
     this.startPosition,
@@ -140,7 +149,7 @@ class MediaPlaySpec {
     this.liveDanmakuSources = const [],
     this.subtitles = const [],
     this.adDomains = const [],
-  }) : mode = PlaybackMode.live;
+  }) : introMedia = null, mode = PlaybackMode.live;
 
   /// 未提供或为 null 的字段保持原值；空 headers/qualities 可清空对应集合。
   MediaPlaySpec copyWith({
@@ -148,6 +157,7 @@ class MediaPlaySpec {
     Map<String, String>? headers,
     String? title,
     PlaybackMode? mode,
+    IntroMedia? introMedia,
     String? subtitleGroupKey,
     String? trackPreferenceKey,
     bool? isLive,
@@ -165,6 +175,8 @@ class MediaPlaySpec {
       url: url ?? this.url,
       headers: headers ?? this.headers,
       title: title ?? this.title,
+      embyId: embyId,
+      introMedia: introMedia ?? this.introMedia,
       mode: mode ??
           (isLive == null
               ? this.mode
@@ -183,7 +195,7 @@ class MediaPlaySpec {
   }
 
   @override
-  String toString() => 'MediaPlaySpec(url: $url, title: $title, mode: ${mode.name}, isLive: $isLive, source: ${modeSource.name})';
+  String toString() => embyId != null ? 'MediaPlaySpec(Emby)' : 'MediaPlaySpec(url: $url, title: $title, mode: ${mode.name}, isLive: $isLive, source: ${modeSource.name})';
 }
 
 /// 视频画面分辨率尺寸

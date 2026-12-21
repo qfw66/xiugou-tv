@@ -17,17 +17,26 @@ class _SourceCapsule extends StatelessWidget {
   Widget build(BuildContext context) => ArtworkForeground(builder: _build);
 
   Widget _build(BuildContext context, ArtworkTitleBarStyle? ink) {
+    final emby = host.embySourceNav;
+    final embyActive = emby?.active == true;
     final site = host._siteLabel;
     final narrowWindow = MediaQuery.sizeOf(context).width <= 960;
     final description = [
+      if (embyActive) '当前片库：Emby · ${emby!.label}',
       '主配置：$configName',
-      if (site != null) '点播站源：$site',
+      if (!embyActive && site != null) '点播站源：$site',
       if (host.busy) '正在切换' else if (host.playbackActive) '播放中不可切换',
     ].join('，');
     return LayoutBuilder(
       builder: (context, constraints) {
         final narrow =
             narrowWindow ||
+            (context.isGlass &&
+                constraints.maxWidth <
+                    GlassTokens.sourceWidthFor(
+                      MediaQuery.textScalerOf(context),
+                      9,
+                    )) ||
             constraints.maxWidth <= DesktopConfigSourceMenu.narrowCapsuleWidth;
         final preferredWidth = !host._unified
             ? DesktopConfigSourceMenu.labelWidth
@@ -51,7 +60,9 @@ class _SourceCapsule extends StatelessWidget {
           heightFactor: 1,
           child: SizedBox(
             width: width,
-            height: DesktopConfigSourceMenu.capsuleHeight,
+            height: context.isGlass
+                ? GlassTokens.capsuleHeight(MediaQuery.sizeOf(context).width)
+                : DesktopConfigSourceMenu.capsuleHeight,
             child: Builder(
               builder: (trigger) => _button(trigger, description, content, ink),
             ),
@@ -75,12 +86,12 @@ class _SourceCapsule extends StatelessWidget {
       color: expanded
           ? palette.wash
           : host.overArtwork
-          ? AppOverlay.fill
+          ? (context.isGlass ? Colors.transparent : AppOverlay.fill)
           : Colors.transparent,
       animationDuration: Duration.zero,
       shape: StadiumBorder(
         side: BorderSide(
-          color: expanded
+          color: context.isGlass && !expanded ? Colors.transparent : expanded
               ? palette.ink
               : host.overArtwork
               ? AppOverlay.line
@@ -109,7 +120,11 @@ class _SourceCapsule extends StatelessWidget {
           color: ink?.foreground,
           onTap: open,
           borderRadius: radius,
-          child: SizedBox.expand(child: surface),
+          child: SizedBox.expand(
+            child: context.isGlass
+                ? LiquidGlass(artwork: host.overArtwork, interactive: enabled, child: surface)
+                : surface,
+          ),
         ),
       ),
     );
@@ -137,7 +152,22 @@ class _SourceCapsule extends StatelessWidget {
         shadows: ink?.shadows,
       ),
     );
-    final text = site != null && !narrow
+    final emby = host.embySourceNav;
+    final embyActive = emby?.active == true;
+    final text = embyActive
+        ? (narrow
+              ? label('Emby')
+              : Row(
+                  children: [
+                    label('Emby'),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 3),
+                      child: label('·'),
+                    ),
+                    Flexible(child: label(emby!.label)),
+                  ],
+                ))
+        : site != null && !narrow
         ? Row(
             children: [
               Flexible(child: label(configName)),
@@ -157,7 +187,14 @@ class _SourceCapsule extends StatelessWidget {
               ? MainAxisAlignment.center
               : MainAxisAlignment.start,
           children: [
-            if (site != null)
+            if (embyActive)
+              Icon(
+                Icons.video_library_outlined,
+                size: 16,
+                color: foreground,
+                shadows: ink?.shadows,
+              )
+            else if (site != null)
               TitleBarSourceIcon(
                 iconUrl: host.siteIcon,
                 headers: host.siteHeaders,

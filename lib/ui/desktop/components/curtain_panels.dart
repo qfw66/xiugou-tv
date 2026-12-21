@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../theme/app_palette.dart';
+import '../../theme/liquid_glass.dart';
 import '../../theme/app_tokens.dart';
 import 'curtain_button.dart';
 
@@ -19,7 +20,7 @@ class CurtainSettingsCard extends StatelessWidget {
     final p = context.palette;
     return Container(
       padding: const EdgeInsets.all(AppSpacing.lg),
-      decoration: BoxDecoration(
+      decoration: context.isGlass ? GlassTokens.decoration(context) : BoxDecoration(
         color: p.s1,
         border: Border.all(color: p.line),
         borderRadius: BorderRadius.circular(AppRadii.md),
@@ -152,7 +153,7 @@ class CurtainNotice extends StatelessWidget {
       CurtainNoticeKind.error => (Icons.error_outline_rounded, p.danger),
     };
     return DecoratedBox(
-      decoration: BoxDecoration(color: p.s1, border: Border.all(color: p.line),
+      decoration: context.isGlass ? GlassTokens.decoration(context, radius: 18) : BoxDecoration(color: p.s1, border: Border.all(color: p.line),
         borderRadius: BorderRadius.circular(AppRadii.sm)),
       child: Padding(padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: AppSpacing.xs),
         child: Row(children: [

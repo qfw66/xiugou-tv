@@ -142,12 +142,15 @@ Future<void> main(List<String> arguments) async {
         final scope = appScope;
         if (scope != null) {
           await scope.read(detachedPlaybackCoordinatorProvider).shutdown();
+          if (scope.exists(embyObserverProvider)) await scope.read(embyObserverProvider).stop();
+          if (scope.exists(embyPlaybackProvider)) await scope.read(embyPlaybackProvider).shutdown();
         }
         final spec = scope?.read(activePlaySpecProvider);
         Future<void>? writeProgress;
         if (scope != null && spec != null && !spec.isLive) {
           final history = scope.read(playbackHistoryTrackerProvider);
-          await history.captureExitSnapshot(spec);
+          // EmbyObserver captures before its session and relay are retired.
+          if (spec.embyId == null) await history.captureExitSnapshot(spec);
           writeProgress = history.stop();
         }
         try {
@@ -184,10 +187,11 @@ Future<void> main(List<String> arguments) async {
       AppThemeMode.system =>
         WidgetsBinding.instance.platformDispatcher.platformBrightness,
     };
-    final classic = settingsRepository.activeAppearanceProfile == AppearanceProfile.classic;
-    final initialPalette = initialBrightness == Brightness.dark
-        ? (classic ? AppPalette.classicDark : AppPalette.dark)
-        : (classic ? AppPalette.classicLight : AppPalette.light);
+    final activeProfile = settingsRepository.activeAppearanceProfile;
+    final initialPalette = AppPalette.forProfile(
+      activeProfile,
+      initialBrightness,
+    );
     await windowManager.initialize(
       backgroundColor: initialPalette.background,
       iconPath: appIconFilePath(),
@@ -234,6 +238,7 @@ Future<void> main(List<String> arguments) async {
           appScope = ProviderScope.containerOf(context, listen: false);
           if (!localServicesStarted) {
             localServicesStarted = true;
+            unawaited(appScope!.read(embyRepositoryProvider).reload());
             unawaited(appScope!.read(liveRepositoryProvider)
                 .restoreLocalServices().then<void>((_) {},
                     onError: (Object _, StackTrace __) {

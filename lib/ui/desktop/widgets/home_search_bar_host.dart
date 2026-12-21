@@ -1,12 +1,15 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/api/models/vod_models.dart' show VodSourceType;
 import '../../../core/history/search_history_repository.dart';
 import '../shell/curtain_navigation.dart';
 import '../../theme/app_appearance.dart';
 import '../../theme/app_palette.dart';
+import '../../theme/liquid_glass.dart';
 import '../../theme/app_tokens.dart';
 import 'artwork_title_bar_style.dart';
 import 'focus_ring.dart';
@@ -21,6 +24,7 @@ class HomeSearchBridge {
   final bool isSearching;
   final bool searchBusy;
   final bool isAggregate;
+  final VodSourceType sourceType;
   final ValueChanged<String>? onSearch;
   final VoidCallback? onClear;
   final VoidCallback? onSearchBack;
@@ -37,8 +41,9 @@ class HomeSearchBridge {
   final bool underlay, overArtwork;
   final Color? artworkSample;
   final ArtworkTitleBarSample? artworkRegions;
+  // Scrolling the detail artwork must not republish the whole search bridge.
+  final ValueListenable<ArtworkTitleBarSample?>? detailArtworkRegions;
   final SearchHistoryRepository? searchHistory;
-
   /// Change when the active configuration or profile changes, not on navigation.
   final Object? searchOwner;
   final VoidCallback? onSelectSearchSites;
@@ -50,6 +55,7 @@ class HomeSearchBridge {
     this.isSearching = false,
     this.searchBusy = false,
     this.isAggregate = true,
+    this.sourceType = VodSourceType.site,
     this.onSearch,
     this.onClear,
     this.onSearchBack,
@@ -67,6 +73,7 @@ class HomeSearchBridge {
     this.overArtwork = false,
     this.artworkSample,
     this.artworkRegions,
+    this.detailArtworkRegions,
     this.searchHistory,
     this.searchOwner,
     this.onSelectSearchSites,
@@ -132,7 +139,7 @@ class HomeSearchBarHost extends ConsumerWidget {
           titleSearchCapsuleWidth(MediaQuery.sizeOf(context).width) +
               kTitleSearchBackWidth,
         ),
-        height: 36,
+        height: context.isGlass ? GlassTokens.capsuleHeight(MediaQuery.sizeOf(context).width) : 36,
         child: Row(
           children: [
             SizedBox(
@@ -239,8 +246,10 @@ class InactiveTitleSearch extends StatelessWidget {
               const SizedBox(width: kTitleSearchBackWidth),
               Expanded(
                 child: Container(
-                  height: 32,
-                  decoration: BoxDecoration(
+                  height: context.isGlass ? GlassTokens.capsuleHeight(MediaQuery.sizeOf(context).width) : 32,
+                  decoration: context.isGlass
+                      ? GlassTokens.decoration(context, radius: AppRadii.pill, artwork: ink?.isArtwork == true)
+                      : BoxDecoration(
                     color: classic
                         ? Theme.of(context).brightness == Brightness.dark
                               ? const Color(0x14FFFFFF)

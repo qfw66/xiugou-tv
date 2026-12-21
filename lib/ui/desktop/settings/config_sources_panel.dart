@@ -426,7 +426,7 @@ class _ConfigSourcesPanelState extends State<ConfigSourcesPanel> {
         ),
       ],
       children: [
-        StreamBuilder(
+        _importRow(StreamBuilder(
           stream: _importPreferencesStream,
           builder: (context, _) => SettingsRow(
             title: '多仓全量导入',
@@ -439,7 +439,7 @@ class _ConfigSourcesPanelState extends State<ConfigSourcesPanel> {
               },
             ),
           ),
-        ),
+        )),
         if (_settings.configImportReadFailed)
           _SourceNotice('多仓导入偏好读取失败，按关闭处理并保护原文件。请修复后重启。', color: p.danger),
         if (_repo.currentImportIsAggregate) ...[
@@ -522,7 +522,7 @@ class _ConfigSourcesPanelState extends State<ConfigSourcesPanel> {
                   ),
           ),
         ),
-        const SizedBox(height: AppSpacing.xl),
+        SizedBox(height: context.isGlass ? 15 : AppSpacing.xl),
         if (_repo.sourceRecoveryError case final error?) ...[
           _SourceNotice(error, color: p.warning),
           const SizedBox(height: 16),
@@ -555,9 +555,9 @@ class _ConfigSourcesPanelState extends State<ConfigSourcesPanel> {
                     DecoratedBox(
                       key: const ValueKey('current-config-address'),
                       decoration: BoxDecoration(
-                        color: p.s2,
+                        color: context.isGlass ? GlassTokens.wash(context) : p.s2,
                         border: Border.all(color: p.line),
-                        borderRadius: BorderRadius.circular(AppRadii.sm),
+                        borderRadius: BorderRadius.circular(context.isGlass ? 12 : AppRadii.sm),
                       ),
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
@@ -568,6 +568,7 @@ class _ConfigSourcesPanelState extends State<ConfigSourcesPanel> {
                           currentLocation,
                           style: TextStyle(
                             fontSize: AppType.caption,
+                            fontFamily: context.isGlass ? 'Consolas' : null,
                             color: p.t2,
                           ),
                         ),
@@ -635,7 +636,7 @@ class _ConfigSourcesPanelState extends State<ConfigSourcesPanel> {
               const _SourceGroupNote('当前配置没有需要本地站点服务的站源（csp_ / .js 等），无需体检。'),
           ],
         ),
-        const SizedBox(height: AppSpacing.xl),
+        SizedBox(height: context.isGlass ? 15 : AppSpacing.xl),
         _buildHomeSiteCard(),
       ],
     );
@@ -860,3 +861,21 @@ class _ProbeLine extends StatelessWidget {
     );
   }
 }
+
+Widget _importRow(Widget child) => Builder(
+  builder: (context) => context.isGlass
+      ? Padding(
+          padding: const EdgeInsets.only(bottom: 15),
+          child: DecoratedBox(
+            decoration: GlassTokens.decoration(context),
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: SettingsPane.narrow(context) ? 13 : 18,
+                vertical: 11,
+              ),
+              child: child,
+            ),
+          ),
+        )
+      : child,
+);

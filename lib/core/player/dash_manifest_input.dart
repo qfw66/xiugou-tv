@@ -11,16 +11,6 @@ class DashManifestInput {
   DashManifestInput._(this.uri, this._server);
   final Uri uri;
   final HttpServer _server;
-
-  Future<void> openWithCleanup(Future<void> Function() open) async {
-    try {
-      await open();
-    } catch (_) {
-      await close();
-      rethrow;
-    }
-  }
-
   Future<void> close() async {
     await _server.close(force: true);
   }

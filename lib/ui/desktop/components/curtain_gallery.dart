@@ -12,6 +12,7 @@ import '../widgets/app_message.dart';
 import '../widgets/filter_pill.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/netflix_title_search_bar.dart';
+import '../widgets/app_select_menu.dart';
 import 'curtain_components.dart';
 
 Future<void> showCurtainGallery(BuildContext context) => showAppDialog<void>(
@@ -209,15 +210,10 @@ class _CurtainGalleryState extends State<CurtainGallery> {
                   ),
                   SettingsRow(
                     title: '主题来源',
-                    trailing: DropdownButton<int>(
+                    trailing: AppSelectMenu<int>(
                       value: _choice,
-                      isExpanded: true,
-                      items: const [
-                        DropdownMenuItem(value: 0, child: Text('跟随系统')),
-                        DropdownMenuItem(value: 1, child: Text('使用应用偏好')),
-                      ],
-                      onChanged: (value) =>
-                          setState(() => _choice = value ?? _choice),
+                      options: const {0: '跟随系统', 1: '使用应用偏好'},
+                      onChanged: (value) => setState(() => _choice = value),
                     ),
                   ),
                   SettingsRow(

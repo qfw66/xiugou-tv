@@ -239,6 +239,8 @@ class CrossSiteSearchService {
     required List<Site> configuredSites,
     required Set<String> allowedSiteKeys,
     required SearchCancelToken cancelToken,
+    bool excludeCurrentSiteKey = true,
+    Duration budget = detailCandidateSearchBudget,
     bool? companionRunning, // Compatibility; the host's allowlist controls I/O.
   }) async {
     if (cancelToken.isCancelled) {
@@ -248,8 +250,8 @@ class CrossSiteSearchService {
     }
     final currentSiteKey = target.siteKey;
     final title = _detailTitle(target);
-    if (currentSiteKey == null ||
-        currentSiteKey.trim().isEmpty ||
+    if ((excludeCurrentSiteKey &&
+            (currentSiteKey == null || currentSiteKey.trim().isEmpty)) ||
         !_isDetailTitleItem(target) ||
         title == null) {
       return CrossSiteDetailSearchResult(
@@ -264,7 +266,7 @@ class CrossSiteSearchService {
         continue;
       }
       configIndices[site.key] = index;
-      if (site.key != currentSiteKey &&
+      if ((!excludeCurrentSiteKey || site.key != currentSiteKey) &&
           allowedSiteKeys.contains(site.key) &&
           site.supportsSearch &&
           !site.isUnsupportedSource) {
@@ -276,17 +278,17 @@ class CrossSiteSearchService {
         status: CrossSiteSearchStatus.completed,
       );
     }
-
+    final reference = _DetailReference(target, title);
     final cancellation = _watchCancellation(cancelToken);
     try {
       final collected = await _collectSearch(
         keyword: title.keyword,
-        scoreItem: (site, item) => _detailTitleScore(target, site, item, title),
+        scoreItem: (site, item) => _detailTitleScore(reference, site, item),
         sites: selected,
         configIndices: configIndices,
         cancelToken: cancelToken,
         cancellation: cancellation.future,
-        budget: detailCandidateSearchBudget,
+        budget: budget,
       );
       if (cancelToken.isCancelled) {
         return CrossSiteDetailSearchResult(
@@ -316,22 +318,24 @@ class CrossSiteSearchService {
   }
 
   /// Fetches only the selected site's own ID and rechecks the returned identity.
-  /// Does not resolve playback.
   Future<VodDetail?> loadDetailCandidate({
     required VodItem target,
     required CrossSiteDetailCandidate candidate,
     required SearchCancelToken cancelToken,
+    bool excludeCurrentSiteKey = true,
   }) async {
     final site = candidate.site;
     final summary = candidate.item;
+    final reference = _DetailReference(target);
     if (cancelToken.isCancelled ||
-        (target.siteKey?.trim().isEmpty ?? true) ||
+        (excludeCurrentSiteKey &&
+            (target.siteKey?.trim().isEmpty ?? true)) ||
         !_isDetailTitleItem(target) ||
         site.key.trim().isEmpty ||
-        site.key == target.siteKey ||
+        (excludeCurrentSiteKey && site.key == target.siteKey) ||
         !site.supportsSearch ||
         site.isUnsupportedSource ||
-        _detailTitleScore(target, site, summary) == null) {
+        _detailTitleScore(reference, site, summary) == null) {
       return null;
     }
     final cancellation = _watchCancellation(cancelToken);
@@ -349,8 +353,8 @@ class CrossSiteSearchService {
         return null;
       }
       final verified = detail.withCardFallbacks(summary);
-      if (_detailTitleScore(target, site, verified.item) == null ||
-          _detailTitleScore(summary, site, verified.item) == null) {
+      if (_detailTitleScore(reference, site, verified.item) == null ||
+          _detailTitleScore(_DetailReference(summary), site, verified.item) == null) {
         return null;
       }
       return VodDetail(
@@ -615,16 +619,23 @@ Set<String> _detailCredits(String? value) => (value ?? '')
     .where((name) => name.isNotEmpty && !_missingCredits.contains(name))
     .toSet();
 
-int? _detailTitleScore(
-  VodItem target,
-  Site site,
-  VodItem item, [
-  _DetailTitle? targetTitle,
-]) {
+/// Scoped to a single lookup. Most unrelated hits never need credit parsing.
+class _DetailReference {
+  _DetailReference(this.item, [this._knownTitle]);
+
+  final VodItem item;
+  final _DetailTitle? _knownTitle;
+  late final title = _knownTitle ?? _detailTitle(item);
+  late final directors = _detailCredits(item.director);
+  late final actors = _detailCredits(item.actor);
+  late final type = inferCrossSiteCoarseType(item.typeName);
+}
+
+int? _detailTitleScore(_DetailReference target, Site site, VodItem item) {
   if (item.id.trim().isEmpty || !_isDetailTitleItem(item) || !_belongsToSite(item, site)) {
     return null;
   }
-  final wanted = targetTitle ?? _detailTitle(target);
+  final wanted = target.title;
   final hit = _detailTitle(item);
   if (wanted == null || hit == null || !wanted.identity.matches(hit.identity)) {
     return null;
@@ -632,12 +643,12 @@ int? _detailTitleScore(
   final yearKnown = wanted.year != null && hit.year != null;
   if (yearKnown && wanted.year != hit.year) return null;
 
-  final directors = _detailCredits(target.director);
+  final directors = target.directors;
   final otherDirectors = _detailCredits(item.director);
-  final actors = _detailCredits(target.actor);
+  final actors = target.actors;
   final otherActors = _detailCredits(item.actor);
-  final sameDirector = directors.intersection(otherDirectors).isNotEmpty;
-  final sharedActors = actors.intersection(otherActors).length;
+  final sameDirector = directors.any(otherDirectors.contains);
+  final sharedActors = actors.where(otherActors.contains).length;
   if ((directors.isNotEmpty && otherDirectors.isNotEmpty &&
           !sameDirector && sharedActors == 0) ||
       (actors.length >= 2 && otherActors.length >= 2 &&
@@ -646,7 +657,7 @@ int? _detailTitleScore(
   }
 
   final type = inferCrossSiteCoarseType(item.typeName);
-  final targetType = inferCrossSiteCoarseType(target.typeName);
+  final targetType = target.type;
   final filmSeriesConflict =
       (type == CrossSiteCoarseType.movie && targetType == CrossSiteCoarseType.series) ||
       (type == CrossSiteCoarseType.series && targetType == CrossSiteCoarseType.movie);
@@ -656,7 +667,7 @@ int? _detailTitleScore(
       (sharedActors > 2 ? 6 : sharedActors * 3) +
       (yearKnown ? 4 : 0) +
       (type != null && type == targetType ? 2 : 0) +
-      (item.name.trim() == target.name.trim() ? 1 : 0);
+      (item.name.trim() == target.item.name.trim() ? 1 : 0);
 }
 
 int _compareHits(_SearchHit left, _SearchHit right) {

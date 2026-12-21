@@ -152,6 +152,12 @@ class _NativeHlsRelay implements _NativeMediaRelay {
                 ))) {
       throw const FormatException('HLS 资源不能访问本机控制接口');
     }
+    if (_source.transfer != null) {
+      if (!_sameOrigin(target, _source.origin)) {
+        throw const FormatException('Emby 转码清单包含跨站资源');
+      }
+      return _protectedResource(target, _source.headers);
+    }
     return target;
   }
 
@@ -181,6 +187,7 @@ class _NativeHlsRelay implements _NativeMediaRelay {
       }
       final response = await request.close().timeout(_readTimeout);
       if (!const {301, 302, 303, 307, 308}.contains(response.statusCode)) {
+        _source.transfer?.checkStatus(response);
         return (response, target);
       }
       final location = response.headers.value(HttpHeaders.locationHeader);
@@ -242,7 +249,11 @@ class _NativeHlsRelay implements _NativeMediaRelay {
             line.startsWith('#EXT-X-I-FRAME-STREAM-INF:'),
       );
       if (!master && !lines.any((line) => line.trim() == '#EXT-X-ENDLIST')) {
-        throw const FormatException('原生切换仅支持完整 HLS 点播清单');
+        if (_source.transfer == null) {
+          throw const FormatException('原生切换仅支持完整 HLS 点播清单');
+        }
+        // A transcoder may publish new segments until ENDLIST arrives.
+        resource.document = null;
       }
       final ancestors = {...resource.ancestors, resource.origin, finalUri};
       String local(String raw, _HlsResourceKind kind) => _register(
@@ -449,8 +460,11 @@ class _NativeHlsRelay implements _NativeMediaRelay {
         return await response.close();
       }
       await _stream(response, upstream, upstreamClient);
-    } catch (_) {
-      if (!_closed && request.method == 'GET') failed = true;
+    } catch (error) {
+      if (!_closed && request.method == 'GET') {
+        failed = true;
+        _source.transfer?.record(error);
+      }
       try {
         response.headers.clear();
         response.persistentConnection = false;
@@ -543,9 +557,10 @@ class _NativeHlsRelay implements _NativeMediaRelay {
         throw const FormatException('HLS 分片未完整返回');
       }
       await socket.close();
-    } catch (_) {
+    } catch (error) {
       if (!_closed && !disconnected) {
         failed = true;
+        _source.transfer?.record(error);
         if (!sentHeaders) {
           try {
             socket.add(

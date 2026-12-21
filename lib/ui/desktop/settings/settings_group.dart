@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
+import '../../theme/liquid_glass.dart';
 import '../widgets/focus_ring.dart';
 import 'settings_controls.dart';
+import 'settings_glass.dart';
 import 'settings_search.dart';
 
 class SettingsGroup extends StatelessWidget {
@@ -25,7 +27,21 @@ class SettingsGroup extends StatelessWidget {
   final List<String> searchLabels;
 
   @override
-  Widget build(BuildContext context) => Column(
+  Widget build(BuildContext context) {
+    if (context.isGlass) {
+      return GlassSettingsGroup(
+        title: title,
+        action: action,
+        note: note,
+        searchDescription: searchDescription,
+        searchLabels: searchLabels,
+        children: children,
+      );
+    }
+    return _standardGroup(context);
+  }
+
+  Widget _standardGroup(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       Padding(
@@ -162,6 +178,8 @@ class SettingsRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    final glass = context.isGlass;
+    final narrow = glass && SettingsPane.narrow(context);
     final label = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -174,13 +192,15 @@ class SettingsRow extends StatelessWidget {
             color: titleColor ?? p.t1,
           ),
         ),
+        if (glass && description.isNotEmpty) const SizedBox(height: 3),
         if (description.isNotEmpty)
           Text(
             description,
             style: TextStyle(
-              fontSize: AppType.caption,
-              height: 1.5,
-              color: descriptionColor ?? p.t3,
+              fontSize: glass ? 12.5 : AppType.caption,
+              height: glass ? 1.6 : 1.5,
+              color: descriptionColor ?? (glass ? p.t2 : p.t3),
+              fontFeatures: AppType.numbers,
             ),
           ),
       ],
@@ -197,7 +217,7 @@ class SettingsRow extends StatelessWidget {
       ],
       child: ConstrainedBox(
         // Group rows add 10px above and below this 36px minimum content.
-        constraints: const BoxConstraints(minHeight: 36),
+        constraints: BoxConstraints(minHeight: glass ? 29 : 36),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -213,11 +233,16 @@ class SettingsRow extends StatelessWidget {
                   final preferredWidth = control is Switch
                       ? 56.0
                       : controlWidth;
+                  final gap = glass ? (narrow ? 8.0 : 18.0) : AppSpacing.lg;
                   final inline =
                       constraints.maxWidth >=
-                      preferredWidth + AppSpacing.lg + 155 * scale;
+                      preferredWidth + gap + 155 * scale &&
+                      (!narrow || control is Switch);
+                  final stretch = glass && !inline && control is SettingsSelect;
                   final field = ConstrainedBox(
-                    constraints: BoxConstraints(maxWidth: preferredWidth),
+                    constraints: stretch
+                        ? BoxConstraints.tightFor(width: constraints.maxWidth)
+                        : BoxConstraints(maxWidth: preferredWidth),
                     child: !controlsEnabled
                         ? SizedBox(width: preferredWidth, height: 36)
                         : control is SettingsSelect
@@ -233,11 +258,13 @@ class SettingsRow extends StatelessWidget {
                     children: [
                       if (inline) Expanded(child: label) else label,
                       SizedBox(
-                        width: inline ? AppSpacing.lg : 0,
+                        width: inline ? gap : 0,
                         height: inline ? 0 : AppSpacing.sm,
                       ),
                       Align(
-                        alignment: Alignment.centerRight,
+                        alignment: glass && !inline
+                            ? Alignment.centerLeft
+                            : Alignment.centerRight,
                         widthFactor: inline ? 1 : null,
                         child: field,
                       ),
@@ -275,10 +302,12 @@ class SettingsInfo extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(bottom: AppSpacing.lg),
       child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: p.s1,
-          borderRadius: BorderRadius.circular(AppRadii.md),
-          border: Border.all(color: p.line),
+        decoration: context.isGlass
+            ? GlassTokens.decoration(context)
+            : BoxDecoration(
+                color: p.s1,
+                borderRadius: BorderRadius.circular(AppRadii.md),
+                border: Border.all(color: p.line),
         ),
         child: Padding(
           padding: const EdgeInsets.symmetric(
@@ -289,7 +318,7 @@ class SettingsInfo extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               ExcludeSemantics(
-                child: Icon(icon, size: 16, color: color ?? p.t3),
+                child: Icon(icon, size: 16, color: color ?? (context.isGlass ? p.ink : p.t3)),
               ),
               const SizedBox(width: AppSpacing.sm),
               Expanded(

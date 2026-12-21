@@ -168,10 +168,32 @@ class FocusOutline extends StatefulWidget {
 
 class _FocusOutlineState extends State<FocusOutline> {
   bool _focused = false;
+  late bool _traditional =
+      FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
+
+  @override
+  void initState() {
+    super.initState();
+    FocusManager.instance.addHighlightModeListener(_handleHighlightModeChange);
+  }
+
+  @override
+  void dispose() {
+    FocusManager.instance.removeHighlightModeListener(
+      _handleHighlightModeChange,
+    );
+    super.dispose();
+  }
+
+  void _handleHighlightModeChange(FocusHighlightMode mode) {
+    final next = mode == FocusHighlightMode.traditional;
+    if (next != _traditional && mounted) setState(() => _traditional = next);
+  }
 
   @override
   Widget build(BuildContext context) {
     final color = widget.color ?? AppPalette.of(context).accentInk;
+    final showOutline = _focused && _traditional;
     return Focus(
       // 纯焦点信号监听：不进 Tab 顺序、不进语义树（与底栏焦点跟踪同范式）。
       canRequestFocus: false,
@@ -183,7 +205,7 @@ class _FocusOutlineState extends State<FocusOutline> {
       child: Stack(
         children: [
           widget.child,
-          if (_focused)
+          if (showOutline)
             Positioned.fill(
               child: IgnorePointer(
                 child: Padding(

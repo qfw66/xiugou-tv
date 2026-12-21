@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/scheduler.dart';
 import 'package:dio/dio.dart' show CancelToken;
 import 'dart:convert';
 import 'dart:io';
@@ -6,6 +7,14 @@ import 'dart:math' show Random;
 import 'package:window_manager/window_manager.dart' show windowManager;
 import 'core/companion/process_job.dart';
 import 'core/player/detached_playback_protocol.dart';
+import 'core/emby/emby_repository.dart';
+import 'core/emby/emby_playback.dart';
+import 'core/emby/emby_catalog.dart';
+import 'core/emby/emby_activity.dart';
+import 'core/emby/emby_search.dart';
+import 'core/emby/emby_api.dart' show EmbyException;
+import 'ui/desktop/emby/emby_catalog_controls.dart';
+import 'ui/desktop/emby/emby_settings_panel.dart';
 import 'core/player/detached_playback_storage.dart';
 import 'core/player/detached_site_api.dart';
 import 'package:file_selector/file_selector.dart';
@@ -47,6 +56,7 @@ import 'core/companion/companion_ui_channel.dart';
 import 'core/companion/companion_spider_api.dart';
 import 'core/companion/browser_verification_request.dart';
 import 'core/companion/companion_process_manager.dart';
+import 'core/cloud_drive/cloud_drive_repository.dart';
 import 'core/api/site_api.dart';
 import 'core/config/config_credentials.dart';
 import 'core/config/config_repository.dart';
@@ -67,6 +77,7 @@ import 'core/live/live_switch_reconcile.dart';
 import 'core/live/live_text_loader.dart';
 import 'core/live/epg_repository.dart';
 import 'core/history/history_match.dart';
+import 'core/history/history_resume.dart';
 import 'core/history/search_history_repository.dart';
 import 'core/danmaku/danmaku_api.dart';
 import 'core/net/http_client_factory.dart';
@@ -75,8 +86,6 @@ import 'core/danmaku/danmaku_cache.dart';
 import 'core/danmaku/danmaku_controller.dart';
 import 'core/danmaku/danmaku_settings.dart';
 import 'core/danmaku/live_danmaku_client.dart';
-import 'core/segments/segments_api.dart';
-import 'core/segments/segments_controller.dart';
 import 'core/player/models/player_settings.dart';
 import 'core/player/models/player_state.dart';
 import 'core/player/hls_playlist_probe.dart';
@@ -130,6 +139,8 @@ import 'ui/desktop/catalog/search_site_groups.dart';
 import 'ui/desktop/dialogs/depot_selection_dialog.dart';
 import 'ui/desktop/catalog/curtain_catalog_page.dart';
 import 'ui/desktop/library/curtain_library_page.dart';
+import 'ui/desktop/library/history_resume_dialog.dart';
+import 'ui/desktop/library/watch_artwork.dart';
 import 'ui/desktop/wallpaper/wallpaper_size_probe.dart';
 import 'ui/desktop/dialogs/live_channels_dialog.dart';
 import 'ui/desktop/dialogs/live_import_dialog.dart';
@@ -141,7 +152,6 @@ import 'ui/desktop/dialogs/spider_dialog_host.dart';
 import 'ui/desktop/dialogs/browser_verification_banner.dart';
 import 'ui/desktop/dialogs/update_dialog.dart';
 import 'ui/desktop/player/desktop_video_player.dart';
-import 'ui/desktop/player/segment_panel.dart';
 import 'ui/desktop/player/episode_drawer.dart';
 import 'ui/desktop/player/live_source_picker.dart';
 import 'ui/desktop/player/live_danmaku_binding.dart';
@@ -153,7 +163,7 @@ import 'ui/desktop/shell/curtain_navigation.dart';
 import 'ui/desktop/shell/curtain_welcome.dart';
 import 'ui/desktop/widgets/artwork_title_bar_style.dart';
 import 'ui/desktop/widgets/desktop_title_bar.dart'
-    show desktopTitleBarHeightOf, kDesktopTitleBarHeight;
+    show desktopTitleBarHeightOf;
 import 'ui/desktop/widgets/app_message.dart';
 import 'ui/desktop/widgets/desktop_config_source_menu.dart';
 import 'ui/desktop/widgets/desktop_window_frame.dart';
@@ -168,6 +178,7 @@ import 'ui/desktop/window/desktop_window_manager.dart';
 import 'ui/desktop/window/mac_desktop_menu.dart';
 import 'ui/theme/app_appearance.dart';
 import 'ui/theme/app_palette.dart';
+import 'ui/theme/liquid_glass.dart';
 import 'ui/theme/app_tokens.dart';
 import 'ui/theme/app_theme.dart';
 import 'ui/theme/app_theme_style.dart';
@@ -185,6 +196,7 @@ part 'playback_episode_preload.dart';
 part 'desktop_playback_controls.dart';
 part 'playback_detail_navigation.dart';
 part 'detached_playback_app.dart';
+part 'emby_actions.dart';
 
 // --- 全局依赖 Provider ---
 
@@ -266,10 +278,11 @@ final startupEntryProvider = Provider<StartupEntry>((ref) => StartupEntry.vod);
 
 /// 设置中心是否打开（独立全屏页，覆盖主视图与播放器）
 final settingsPageOpenProvider = StateProvider<bool>((ref) => false);
+final _settingsMountedProvider = StateProvider<bool>((ref) => false);
 final _classicSidebarCollapsedProvider = StateProvider<bool>((ref) => false);
 final _settingsNavigationProvider =
-    StateProvider<({SettingsSection section, int aboutRequestId})>(
-  (ref) => (section: SettingsSection.configSources, aboutRequestId: 0),
+    StateProvider<({SettingsSection section, int aboutRequestId, int openRequestId})>(
+  (ref) => (section: SettingsSection.configSources, aboutRequestId: 0, openRequestId: 0),
 );
 
 // --- 配置源徽标与切换（方案 B · Phase 1）---
@@ -397,8 +410,32 @@ final mdblistRepositoryProvider = Provider<MdblistRepository>((ref) {
   ref.onDispose(repo.dispose);
   return repo;
 });
+final cloudDriveRepositoryProvider = Provider<CloudDriveRepository>((ref) {
+  final manager = CompanionProcessManager();
+  late final CloudDriveRepository repo;
+  repo = CloudDriveRepository(
+    onSyncCompanion: (_) async {
+      await manager.synchronizeCloudAccounts();
+    },
+  );
+  Future<Map<String, dynamic>> readAccounts() async {
+    await repo.ensureLoaded();
+    return repo.companionPayload();
+  }
+
+  manager.cloudAccountsProvider = readAccounts;
+  unawaited(repo.ensureLoaded());
+  ref.onDispose(() {
+    if (identical(manager.cloudAccountsProvider, readAccounts)) {
+      manager.cloudAccountsProvider = null;
+    }
+    repo.dispose();
+  });
+  return repo;
+});
 final Provider<SiteApi> siteApiProvider = Provider<SiteApi>((ref) {
   final manager = CompanionProcessManager();
+  ref.read(cloudDriveRepositoryProvider);
   final recovery = JavaFirewallRecovery(
     platform: MethodChannelJavaFirewallPlatform(),
     currentTarget: () => manager.firewallTarget,
@@ -516,6 +553,7 @@ final liveRuntimeProvider = StateProvider<LivePlaybackRuntime?>((ref) => null);
 final _livePreviewProvider = StateProvider<bool>((ref) => false);
 final _livePreviewReturnProvider = StateProvider<int>((ref) => 0);
 final _returningPlayerProvider = StateProvider<bool>((ref) => false);
+final _playbackDetailReturnPendingProvider = StateProvider<bool>((ref) => false);
 final _autoLivePreviewProvider = StreamProvider<bool>((ref) => ref
     .watch(settingsRepositoryProvider).startupPreferencesStream
     .map((prefs) => prefs.autoPreviewLive).distinct());
@@ -644,7 +682,8 @@ final dataBackupServiceProvider = Provider<DataBackupService>((ref) {
 });
 
 final watchSnapshotStoreProvider = Provider<WatchSnapshotStore>((ref) {
-  final store = WatchSnapshotStore(DataDirectoryManager.currentPath);
+  final store = WatchSnapshotStore(DataDirectoryManager.currentPath,
+      sendThumbnail: ref.watch(detachedPlaybackClientProvider)?.sendThumbnail);
   ref.onDispose(store.dispose);
   unawaited(store.load());
   return store;
@@ -885,15 +924,6 @@ final liveDanmakuClientProvider = Provider<LiveDanmakuClient>((ref) {
   return client;
 });
 
-/// §44 共享片段加载 / 提交（全应用一份；换集由 [_SegmentsSessionSync] 驱动）。
-final segmentsControllerProvider = Provider<SegmentsController>((ref) {
-  final controller = SegmentsController(
-    api: SegmentsApi(),
-    dataDir: DataDirectoryManager.currentPath,
-  );
-  ref.onDispose(controller.dispose);
-  return controller;
-});
 
 /// 最近一次「点选集」的入参，供准备态「重试」复用（只存数据，不存闭包）。
 final pendingPlayProvider =
@@ -968,6 +998,11 @@ Future<void> startEpisodePlaybackWithIntent(
 
 /// 准备态「重试」：用同一份待播数据再跑一次。
 Future<void> retryPlayPreparation(WidgetRef ref) async {
+  final retry = ref.read(_embyRetryProvider);
+  if (retry != null && ref.read(pendingPlayProvider) == null) {
+    await retry();
+    return;
+  }
   final pending = ref.read(pendingPlayProvider);
   if (pending == null) return;
   await startEpisodePlaybackWithIntent(ref, pending.item, pending.selection,
@@ -986,6 +1021,7 @@ void _invalidatePlayPreparation(WidgetRef ref, {bool leavingPlayer = false}) {
 /// 作废在途结果并清理准备态，由调用方决定是否离开播放器。
 void cancelPlayPreparation(WidgetRef ref) {
   _invalidatePlayPreparation(ref);
+  ref.read(_embyRetryProvider.notifier).state = null;
   ref.read(pendingPlayProvider.notifier).state = null;
   ref.read(playbackIntentProvider.notifier).state = null;
 }
@@ -1029,6 +1065,19 @@ void _commitPlaybackVolume(WidgetRef ref, double value) {
   });
 }
 
+/// 记住用户手动选择的播放倍速（仅开启「记住播放倍速」时落盘到 defaultRate）。
+void _commitPlaybackRate(WidgetRef ref, double value) {
+  final repo = ref.read(settingsRepositoryProvider);
+  final settings = repo.playerSettings;
+  if (!settings.rememberPlaybackRate) return;
+  final clamped = double.parse(
+    value.clamp(PlayerSettings.minRate, PlayerSettings.maxRate).toStringAsFixed(2),
+  );
+  if ((settings.defaultRate - clamped).abs() < 0.005) return;
+  unawaited(repo.updatePlayerSettings(
+    settings.copyWith(defaultRate: clamped),
+  ));
+}
 /// 静音起播提醒的去重表（§36 / §36-R）：按「影片身份」去重，换片重新提示。
 final MutedPlaybackHintRegistry _mutedHintRegistry =
     MutedPlaybackHintRegistry();
@@ -1061,6 +1110,7 @@ class PlaybackSession {
 
   /// 同一详情页的全部播放线路（SET-12 自动换线候选）。
   final List<PlayFrom> sources;
+  final TvBoxIntro? tvBoxIntro;
 
   /// 当前线路在 [sources] 中的下标。
   final int sourceIndex;
@@ -1088,6 +1138,7 @@ class PlaybackSession {
     int? episodeNumber,
     required this.site,
     this.sources = const [],
+    this.tvBoxIntro,
     this.sourceIndex = 0,
     this.triedLines = const {},
     this.failedLines = const {},
@@ -1104,6 +1155,7 @@ class PlaybackSession {
     String? sourceName,
     List<VodEpisode>? episodes,
     List<PlayFrom>? sources,
+    TvBoxIntro? tvBoxIntro,
     int? sourceIndex,
     Set<String>? triedLines,
     Set<String>? failedLines,
@@ -1118,6 +1170,7 @@ class PlaybackSession {
             : null,
         site: site,
         sources: sources ?? this.sources,
+        tvBoxIntro: tvBoxIntro ?? this.tvBoxIntro,
         sourceIndex: sourceIndex ?? this.sourceIndex,
         triedLines: triedLines ?? this.triedLines,
         failedLines: failedLines ?? this.failedLines,
@@ -1356,6 +1409,7 @@ Future<void> _launchPlayback(WidgetRef ref, MediaPlaySpec spec,
   final committed = catalogSnapshot.rebase(spec, ref.read(liveRuntimeProvider));
   ref.read(liveRuntimeProvider.notifier).state = committed.runtime;
   ref.read(activePlaySpecProvider.notifier).state = committed.spec;
+  _observeEmby(ref, spec, committed.spec);
   if (historyRecordId != null) tracker.bindSnapshot(snapshotOwner, spec, committed.spec);
   // 起播时收起设置中心，避免视频在隐藏状态下播放
   if (!keepSettingsOpen) {
@@ -1549,6 +1603,7 @@ HistoryResumeMatch? _episodeResumeMatch(
     WidgetRef ref, VodItem item, List<VodEpisode> episodes, int index) =>
     ref.read(configRepositoryProvider).findLatestResumeCandidate(
       vodId: item.id, vodName: item.name, episodeName: episodes[index].name,
+      siteKey: item.siteKey ?? ref.read(configRepositoryProvider).selectedSite?.key,
       singleEpisode: episodes.length == 1 ||
           (episodes.isNotEmpty && episodes.every((e) => isMovieEpisodeName(e.name))),
     );
@@ -1567,10 +1622,6 @@ String? _episodeSubtitleGroupKey(VodItem item, Site? site) {
   ]);
 }
 
-bool _usesDetachedHistory(T Function<T>(ProviderListenable<T>) read) => Platform.isWindows &&
-    (read(detachedPlaybackClientProvider) != null ||
-     read(settingsRepositoryProvider,).playerSettings.independentPlaybackWindow);
-
 String? _episodeTrackPreferenceKey(
   VodItem item,
   String sourceName,
@@ -1582,6 +1633,76 @@ String? _episodeTrackPreferenceKey(
   vodId: item.id,
   sourceName: sourceName,);
 
+TvBoxIntro? _cachedTvBoxIntro(TmdbRepository tmdb, TmdbPreferences prefs,
+    VodItem item, Site? site, {_PlaybackTitleMatch? played, List<PlayFrom> sources = const []}) {
+  if (site == null || isBuiltinSite(site) || historyPushShare(item.id) != null) {
+    return null;
+  }
+  final displayed = _sameTitleMatch(played, item, site.key, prefs)
+      ? played!.movie : null;
+  return tmdb.cachedIntro(item, prefs, siteKey: site.key, displayed: displayed, sources: sources);
+}
+
+void _resolveTvBoxIntroAsync(
+  WidgetRef ref, {
+  required VodItem item,
+  required Site? site,
+  required List<PlayFrom> sources,
+  required MediaPlaySpec launchedSpec,
+  required int sessionEpoch,
+}) {
+  if (launchedSpec.isLive ||
+      launchedSpec.introMedia != null ||
+      site == null ||
+      isBuiltinSite(site) ||
+      historyPushShare(item.id) != null) {
+    return;
+  }
+  final settingsRepo = ref.read(settingsRepositoryProvider);
+  final tmdb = ref.read(tmdbRepositoryProvider);
+  final tmdbPrefs = settingsRepo.appearancePreferences.tmdb;
+  if (settingsRepo.playSkipReadFailed ||
+      !settingsRepo.playSkipPreferences.introDbEnabled ||
+      settingsRepo.historyReadFailed ||
+      settingsRepo.historyPreferences.incognito ||
+      !tmdb.hasApiKey(tmdbPrefs)) {
+    return;
+  }
+  final engine = ref.read(playerEngineProvider);
+  unawaited(() async {
+    final resolvedIntro = await tmdb.resolveIntro(
+      item,
+      tmdbPrefs,
+      siteKey: site.key,
+      sources: sources,
+    );
+    if (resolvedIntro == null || sessionEpoch != _playbackSessionEpoch) return;
+    final currentSession = ref.read(activePlaybackSessionProvider);
+    if (currentSession == null ||
+        currentSession.item.id != item.id ||
+        currentSession.site?.key != site.key) {
+      return;
+    }
+    ref.read(activePlaybackSessionProvider.notifier).state =
+        currentSession.copyWith(tvBoxIntro: resolvedIntro);
+    final ep = currentSession.episodes.elementAtOrNull(currentSession.index);
+    if (ep == null || pushFile(ep.url) != null) return;
+    final media = resolvedIntro.forEpisode(
+      item.name,
+      currentSession.sourceName,
+      currentSession.episodes,
+      ep,
+    );
+    if (media != null) {
+      engine.attachIntroMedia(launchedSpec, media);
+      if (identical(ref.read(activePlaySpecProvider), launchedSpec)) {
+        ref.read(activePlaySpecProvider.notifier).state =
+            launchedSpec.copyWith(introMedia: media);
+      }
+    }
+  }());
+}
+
 /// 构建目标集播放参数并写入历史记录（切集与详情页选集共用同一字段与记录 ID 规则）。
 ({MediaPlaySpec spec, String? recordId, HistoryResumeMatch? resumeMatch})
     _prepareEpisodePlayback(
@@ -1592,6 +1713,7 @@ String? _episodeTrackPreferenceKey(
   required int index,
   required Site? site,
   required MediaPlaySpec resolved,
+  required TvBoxIntro? intro,
   HistoryRecord? resumeRecord,
 }) {
   final episode = episodes[index];
@@ -1608,17 +1730,18 @@ String? _episodeTrackPreferenceKey(
   }
   final repo = ref.read(configRepositoryProvider);
   final file = pushFile(episode.url);
-  final detached = _usesDetachedHistory(ref.read);
-  final configIdentity = detached ? repo.currentConfigIdentity : null;
+  final configIdentity = repo.currentConfigIdentity;
   final siteKey = item.siteKey ?? site?.key;
-  final recordId = detached ? jsonEncode([configIdentity, siteKey, item.id, file?.id ?? episode.name])
-      : file == null ? HistoryRecord.buildId(item.id, episode.name) : jsonEncode([siteKey, item.id, file.id]);
+  final recordId = HistoryRecord.scopedId(
+    configIdentity, siteKey, item.id, file?.id ?? episode.name,
+  );
   final resumeMatch = resumeRecord == null && file == null
       ? _episodeResumeMatch(ref, item, episodes, index) : null;
   final existing = resumeRecord ?? resumeMatch?.record ?? (file == null ? null : repo.findHistoryById(recordId));
   final startPosition = _episodeStartAt(ref, item.id, existing);
 
   final spec = resolved.copyWith(
+    introMedia: file == null ? intro?.forEpisode(item.name, sourceName, episodes, episode) : null,
     headers: resolved.headers ?? site?.header,
     title: '${item.name} - ${episode.name} ($sourceName)',
     startPosition: startPosition,
@@ -1674,6 +1797,7 @@ Future<({String? error, HistoryResumeMatch? resumeMatch, bool missingAddress})>
     );
   }
   final site = targetSite ?? ref.read(configRepositoryProvider).selectedSite;
+  final isStale = _playbackRequestStaleGuard(ref);
   final prefs = ref.read(settingsRepositoryProvider).playerSettings;
   if (Platform.isWindows && prefs.independentPlaybackWindow && prefs.multiplePlaybackWindows &&
       ref.read(detachedPlaybackClientProvider) == null &&
@@ -1681,7 +1805,7 @@ Future<({String? error, HistoryResumeMatch? resumeMatch, bool missingAddress})>
         ref.read(configRepositoryProvider).currentConfigIdentity, site?.key ?? item.siteKey, item.id)) {
     return (error: null, resumeMatch: null, missingAddress: false);
   }
-  if (!ref.context.mounted) return (error: null, resumeMatch: null, missingAddress: false);
+  if (isStale()) return (error: null, resumeMatch: null, missingAddress: false);
   final allSources = (sources == null || sources.isEmpty)
       ? <PlayFrom>[PlayFrom(name: sourceName, episodes: episodes)]
       : sources;
@@ -1711,13 +1835,13 @@ Future<({String? error, HistoryResumeMatch? resumeMatch, bool missingAddress})>
     ...backups.take(backupLimit),
   ];
 
-  final isStale = _playbackRequestStaleGuard(ref);
   final budget = PlaybackResolutionBudget(
     attempts.length > 1
         ? PlaybackResolutionBudget.multipleLines
         : PlaybackResolutionBudget.singleLine,
     isCurrent: () => !isStale(),
   );
+  Object? primaryError;
   Object? lastError;
   Object? lastMissingAddress;
   var missingAddresses = 0;
@@ -1739,21 +1863,31 @@ Future<({String? error, HistoryResumeMatch? resumeMatch, bool missingAddress})>
     if (isStale()) return obsolete;
     if (resolved == null) {
       failed.add(candidate.key);
+      final isPrimary = identical(candidate, attempts.first);
       if (resolveError is PlaybackAddressMissing ||
           resolveError is SpiderCallException &&
               resolveError.method == 'playerContent' &&
               resolveError.stage == 'empty') {
         missingAddresses++;
         lastMissingAddress = resolveError;
+        if (isPrimary) primaryError ??= resolveError;
       } else {
+        if (isPrimary) primaryError ??= resolveError;
         lastError = resolveError;
       }
       if (budget.exhausted) break;
       continue;
     }
 
+    final intro = resolved.isLive ||
+            candidate.source.episodes.elementAtOrNull(candidate.episodeIndex) != candidate.episode
+        ? null
+        : _cachedTvBoxIntro(ref.read(tmdbRepositoryProvider),
+            ref.read(settingsRepositoryProvider).appearancePreferences.tmdb,
+            item, site, played: ref.read(_playbackTitleMatchProvider), sources: allSources);
     final prepared = _prepareEpisodePlayback(
       ref,
+      intro: intro,
       item: item,
       sourceName: candidate.source.name,
       episodes: candidate.source.episodes,
@@ -1762,29 +1896,9 @@ Future<({String? error, HistoryResumeMatch? resumeMatch, bool missingAddress})>
       resolved: resolved,
       resumeRecord: resumeRecord,
     );
-    try {
-      await _launchPlayback(
-        ref,
-        prepared.spec,
-        historyRecordId: prepared.recordId,
-        detachedSession: PlaybackSession(item: item, sourceName: candidate.source.name,
-          episodes: candidate.source.episodes, index: candidate.episodeIndex, site: site,
-          sources: allSources, sourceIndex: candidate.sourceIndex,
-          triedLines: Set.unmodifiable(tried), failedLines: Set.unmodifiable(failed)),
-        isStale: isStale,
-      );
-    } catch (error) {
-      lastError = error;
-      if (isStale()) return obsolete;
-      failed.add(candidate.key);
-      continue;
-    }
-    if (isStale()) return obsolete;
-
-    // 建立播放会话（供播放器内切集 / 自动换线）；同时作废在途的旧切换结果
-    _playbackSessionEpoch++;
     final session = PlaybackSession(
       item: item,
+      tvBoxIntro: intro,
       sourceName: candidate.source.name,
       episodes: candidate.source.episodes,
       index: candidate.episodeIndex,
@@ -1794,7 +1908,36 @@ Future<({String? error, HistoryResumeMatch? resumeMatch, bool missingAddress})>
       triedLines: Set.unmodifiable(tried),
       failedLines: Set.unmodifiable(failed),
     );
+    try {
+      await _launchPlayback(
+        ref,
+        prepared.spec,
+        historyRecordId: prepared.recordId,
+        detachedSession: session,
+        isStale: isStale,
+      );
+    } catch (error) {
+      if (identical(candidate, attempts.first)) primaryError ??= error;
+      lastError = error;
+      if (isStale()) return obsolete;
+      failed.add(candidate.key);
+      continue;
+    }
+    if (isStale()) return obsolete;
+
+    // 建立播放会话（供播放器内切集 / 自动换线）；同时作废在途的旧切换结果
+    _playbackSessionEpoch++;
     ref.read(activePlaybackSessionProvider.notifier).state = session;
+    if (!prepared.spec.isLive && intro == null && pushFile(candidate.episode.url) == null) {
+      _resolveTvBoxIntroAsync(
+        ref,
+        item: item,
+        site: site,
+        sources: allSources,
+        launchedSpec: prepared.spec,
+        sessionEpoch: _playbackSessionEpoch,
+      );
+    }
     ref.read(episodeBrowseSourceIndexProvider.notifier).state = null;
     if (!prepared.spec.isLive) {
       ref.read(autoLineSwitchProvider).arm(
@@ -1818,7 +1961,7 @@ Future<({String? error, HistoryResumeMatch? resumeMatch, bool missingAddress})>
   }
 
   return (
-    error: playResolveFailureText(lastError ?? lastMissingAddress,
+    error: playResolveFailureText(primaryError ?? lastError ?? lastMissingAddress,
         allLines: attempts.length > 1),
     resumeMatch: null,
     missingAddress: backups.length <= backupLimit &&
@@ -1944,7 +2087,15 @@ Future<bool> _autoSwitchToLine(
       return false;
     }
 
+    // 解析备用线时原片可能已经恢复。按交接时的播放位置续播，避免重复播放。
+    if (engine.status == PlaybackStatus.playing ||
+        engine.status == PlaybackStatus.buffering) {
+      final latest = engine.position;
+      if (latest > position) position = latest;
+    }
     final spec = resolved.copyWith(
+      introMedia: resolved.isLive ? null : session.tvBoxIntro?.forEpisode(
+          session.item.name, candidate.source.name, candidate.source.episodes, candidate.episode),
       headers: resolved.headers ?? session.site?.header,
       title:
           '${session.item.name} - ${candidate.episode.name} (${candidate.source.name})',
@@ -2068,6 +2219,11 @@ Future<({String? error, HistoryResumeMatch? resumeMatch})> _switchEpisode(
         }
 
         beginPlaybackInteraction(ref, interactionOrigin);
+        final embyId = ref.read(activePlaySpecProvider)?.embyId;
+        if (embyId != null) {
+          final error = await _switchEmbyEpisode(ref, session, embyId, targetIndex, interactionOrigin);
+          return (error: error, resumeMatch: null);
+        }
         final warm = ref
             .read(_episodePreloadProvider)
             .take(ref, session, targetSourceIndex, targetIndex);
@@ -2122,6 +2278,7 @@ Future<({String? error, HistoryResumeMatch? resumeMatch})> _switchEpisode(
 
         final prepared = _prepareEpisodePlayback(
           ref,
+          intro: current.tvBoxIntro,
           item: current.item,
           sourceName: targetSource.name,
           episodes: targetSource.episodes,
@@ -2140,11 +2297,23 @@ Future<({String? error, HistoryResumeMatch? resumeMatch})> _switchEpisode(
           }
         }
 
+        final resetTried = {lineSwitchKey(targetSourceIndex, targetSource.name)};
+        PlaybackSession switched(PlaybackSession base) => base.copyWith(
+          sourceName: targetSource.name,
+          sourceIndex: targetSourceIndex,
+          episodes: targetSource.episodes,
+          index: targetIndex,
+          switching: false,
+          triedLines: resetTried,
+          failedLines: const {},
+        );
+
         try {
           await _launchPlayback(
             ref,
             prepared.spec,
             historyRecordId: prepared.recordId,
+            detachedSession: switched(current),
             restoreRecordId: previousRecordId,
             preserveRate: true,
             preloaded: warm,
@@ -2179,19 +2348,7 @@ Future<({String? error, HistoryResumeMatch? resumeMatch})> _switchEpisode(
 
         final latest = ref.read(activePlaybackSessionProvider);
         if (latest != null) {
-          final resetTried = <String>{
-            lineSwitchKey(targetSourceIndex, targetSource.name),
-          };
-          ref.read(activePlaybackSessionProvider.notifier).state = latest
-              .copyWith(
-                sourceName: targetSource.name,
-                sourceIndex: targetSourceIndex,
-                episodes: targetSource.episodes,
-                index: targetIndex,
-                switching: false,
-                triedLines: resetTried,
-                failedLines: const {},
-              );
+          ref.read(activePlaybackSessionProvider.notifier).state = switched(latest);
           ref.read(episodeBrowseSourceIndexProvider.notifier).state = null;
           if (!prepared.spec.isLive) {
             ref
@@ -2438,6 +2595,10 @@ Future<({String? error, bool refreshed})> _refreshPlayback(
     final recordId =
         spec.isLive ? null : tracker.activeRecordId ?? recovery?.recordId;
     final position = resumeAfterPauseAt ?? recovery?.position ?? engine.position;
+    if (spec.embyId != null) {
+      final at = engine.status == PlaybackStatus.completed ? Duration.zero : position;
+      return await _refreshEmby(ref, spec.embyId!, at, isStale);
+    }
 
     // 刷新期间不落盘：避免解析 / seek 过渡期的位置事件把断点改小
     tracker.track(null, flushPrevious: false);
@@ -2490,6 +2651,7 @@ Future<({String? error, bool refreshed})> _refreshPlayback(
         error = '该集未返回可恢复的点播地址';
       } else {
         target = resolved.copyWith(
+          introMedia: resolved.isLive ? null : spec.introMedia,
           headers: resolved.headers ?? session.site?.header,
           title: spec.title,
           startPosition: resolved.isLive ? Duration.zero : position,
@@ -2580,6 +2742,9 @@ Future<String?> _replayFromStart(WidgetRef ref, MpvPlayerEngine engine) async {
       ref.read(playerRefreshBusyProvider) ||
       (ref.read(activePlaybackSessionProvider)?.switching ?? false)) {
     return null;
+  }
+  if (ref.read(activePlaySpecProvider)?.embyId != null) {
+    return (await _refreshPlayback(ref, resumeAfterPauseAt: Duration.zero)).error;
   }
   final epoch = _playbackSessionEpoch;
   final tracker = ref.read(playbackHistoryTrackerProvider);
@@ -2805,36 +2970,21 @@ void openSettingsPage(WidgetRef ref, {SettingsSection section = SettingsSection.
     return;
   }
   final navigation = ref.read(_settingsNavigationProvider.notifier);
-  final aboutRequestId = navigation.state.aboutRequestId;
+  final current = navigation.state;
   navigation.state = (
     section: section,
     aboutRequestId: section == SettingsSection.about
-        ? aboutRequestId + 1
-        : aboutRequestId,
+        ? current.aboutRequestId + 1
+        : current.aboutRequestId,
+    openRequestId: current.openRequestId + 1,
   );
+  ref.read(_settingsMountedProvider.notifier).state = true;
   ref.read(settingsPageOpenProvider.notifier).state = true;
 }
 
 void _closeSettingsPage(WidgetRef ref) {
   ref.read(settingsPageOpenProvider.notifier).state = false;
   ref.read(autoLineSwitchProvider).resumePendingAttempt();
-}
-
-Future<void> _reloadDesktopConfig(WidgetRef ref) async {
-  final busy = ref.read(_desktopConfigSwitchBusyProvider.notifier);
-  if (busy.state || ref.read(activePlaySpecProvider) != null ||
-      ref.read(playbackIntentProvider) != null || ref.read(liveEntryLoadingProvider)) {
-    return;
-  }
-  busy.state = true;
-  try {
-    await ref.read(configRepositoryProvider).reloadCurrent();
-    showAppMessage('已重新加载当前配置', type: AppMessageType.success);
-  } catch (error) {
-    showAppMessage('重新加载配置失败：$error', type: AppMessageType.error);
-  } finally {
-    if (busy.mounted) busy.state = false;
-  }
 }
 
 final _pushShareDraftProvider = StateProvider<String>((ref) => '');
@@ -3387,6 +3537,7 @@ class ConfigDialog extends StatefulWidget {
 
 class _ConfigDialogState extends State<ConfigDialog> {
   final _controller = TextEditingController();
+  final _noteController = TextEditingController();
   bool _isLoading = false;
   bool _isPickingFile = false;
   bool _isHandingOff = false;
@@ -3397,9 +3548,9 @@ class _ConfigDialogState extends State<ConfigDialog> {
   @override
   void dispose() {
     _controller.dispose();
+    _noteController.dispose();
     super.dispose();
   }
-
   /// 多仓选择回调（URL / 粘贴 / 本地文件三条路径共用同一选择弹窗）
   Future<int?> _selectDepot(List<DepotEntry> entries) => showAppDialog<int>(
         context: context,
@@ -3415,10 +3566,11 @@ class _ConfigDialogState extends State<ConfigDialog> {
       return;
     }
 
+    final note = _noteController.text;
     await _runLoad(
       () => widget.liveRepository == null
-          ? widget.repository.loadFromInput(input, selectDepot: _selectDepot)
-          : widget.repository.loadInputOrHandoff(input, selectDepot: _selectDepot),
+          ? widget.repository.loadFromInput(input, selectDepot: _selectDepot, note: note)
+          : widget.repository.loadInputOrHandoff(input, selectDepot: _selectDepot, note: note),
       host: _inputHost(input),
     );
   }
@@ -3450,6 +3602,33 @@ class _ConfigDialogState extends State<ConfigDialog> {
       var configPath = selectedPath;
       if (p.extension(selectedPath).toLowerCase() == '.zip') {
         final importer = CatLocalPackageImporter(
+          selectEntry: (paths) async {
+            if (!mounted) throw const DepotSelectionCancelled();
+            final index = await showAppDialog<int>(
+              context: context,
+              barrierDismissible: false,
+              builder: (_) => DepotSelectionDialog(
+                localPackage: true,
+                entries: [
+                  for (final path in paths)
+                    DepotEntry(name: p.posix.basename(path), url: path),
+                ],
+              ),
+            );
+            if (!mounted || index == null) throw const DepotSelectionCancelled();
+            return index;
+          },
+          confirmPartial: (message) async {
+            if (!mounted) throw const DepotSelectionCancelled();
+            final confirmed = await confirmCurtainAction(
+              context: context,
+              title: '跳过缺失项继续导入？',
+              message: message,
+              confirmLabel: '继续导入',
+              destructive: false,
+            );
+            if (!mounted || !confirmed) throw const DepotSelectionCancelled();
+          },
           confirmScripts: (count, {required startsService}) async {
             if (!mounted) throw const DepotSelectionCancelled();
             final confirmed = await confirmCurtainAction(
@@ -3467,10 +3646,11 @@ class _ConfigDialogState extends State<ConfigDialog> {
         configPath = (await importer.import(selectedPath)).configPath;
         if (!mounted) return;
       }
+      final note = _noteController.text;
       if (widget.liveRepository != null && configPath == selectedPath) {
-        await widget.repository.loadFileOrHandoff(configPath, selectDepot: _selectDepot);
+        await widget.repository.loadFileOrHandoff(configPath, selectDepot: _selectDepot, note: note);
       } else {
-        await widget.repository.loadFromFile(configPath, selectDepot: _selectDepot);
+        await widget.repository.loadFromFile(configPath, selectDepot: _selectDepot, note: note);
       }
     });
   }
@@ -3517,6 +3697,7 @@ class _ConfigDialogState extends State<ConfigDialog> {
         _isLoading = false;
         _isHandingOff = true;
       });
+      final initialNote = _noteController.text.trim();
       final imported = await showAppDialog<LiveSource>(
         context: context,
         builder: (_) => LiveImportDialog(
@@ -3524,6 +3705,7 @@ class _ConfigDialogState extends State<ConfigDialog> {
           initialInput: handoff.input,
           initialFilePath: handoff.filePath,
           initialRemoteDocument: handoff.remoteDocument,
+          initialNote: initialNote.isEmpty ? null : initialNote,
         ),
       );
       if (!mounted) return;
@@ -3638,6 +3820,15 @@ class _ConfigDialogState extends State<ConfigDialog> {
               hint: 'https://example.com/tv.json',
               helper: '支持地址、JSON / Base64 与直播清单',
             ),
+            CurtainDialogField(
+              key: const ValueKey('config-source-note-input'),
+              label: '备注（可选）',
+              controller: _noteController,
+              enabled: !_busy,
+              icon: Icons.edit_note_rounded,
+              hint: '例如：主力源、4K 备用',
+              helper: '用于区分用途或提示；留空时保留同地址已有备注',
+            ),
             AggregateImportSwitch(repository: widget.repository, enabled: !_busy),
             LayoutBuilder(builder: (context, size) {
               final picker = CurtainButton(
@@ -3696,7 +3887,14 @@ class _EpisodeAdvanceWatcherState extends ConsumerState<_EpisodeAdvanceWatcher> 
   /// 单订阅流（部分测试替身）已被播放器内部消费时的回退时钟。
   Timer? _timer;
   MediaPlaySpec? _startedSpec;
-  MediaPlaySpec? _beforeEndingSpec;
+  Timer? _endingTimer;
+  MediaPlaySpec? _endingSpec;
+
+  void _cancelEnding() {
+    _endingTimer?.cancel();
+    _endingTimer = null;
+    _endingSpec = null;
+  }
   MediaPlaySpec? _triggeredSpec;
 
   @override
@@ -3704,7 +3902,10 @@ class _EpisodeAdvanceWatcherState extends ConsumerState<_EpisodeAdvanceWatcher> 
     super.initState();
     _preload = ref.read(_episodePreloadProvider);
     _settingsSubscription = ref.read(settingsRepositoryProvider)
-        .playerSettingsStream.listen((_) => _preload.cancelIfObsolete());
+        .playerSettingsStream.listen((settings) {
+      if (!settings.autoPlayNextEpisode) _cancelEnding();
+      _preload.cancelIfObsolete();
+    });
     if (widget.engine.status == PlaybackStatus.playing) {
       _startedSpec = widget.engine.currentSpec;
     }
@@ -3725,7 +3926,16 @@ class _EpisodeAdvanceWatcherState extends ConsumerState<_EpisodeAdvanceWatcher> 
     unawaited(_settingsSubscription?.cancel());
     _preload.cancel();
     _timer?.cancel();
+    _cancelEnding();
     super.dispose();
+  }
+
+  bool _isAutoNextSuppressed() {
+    try {
+      return widget.engine.suppressAutoNextEpisode;
+    } on UnimplementedError {
+      return false;
+    }
   }
 
   PlaybackSession? _eligibleSession(MediaPlaySpec spec) {
@@ -3733,6 +3943,7 @@ class _EpisodeAdvanceWatcherState extends ConsumerState<_EpisodeAdvanceWatcher> 
     if (session == null ||
         !session.hasNext ||
         session.switching ||
+        _isAutoNextSuppressed() ||
         !identical(ref.read(activePlaySpecProvider), spec) ||
         ref.read(settingsPageOpenProvider) ||
         ref.read(playbackIntentProvider) != null ||
@@ -3746,6 +3957,7 @@ class _EpisodeAdvanceWatcherState extends ConsumerState<_EpisodeAdvanceWatcher> 
 
   void _onStatus(PlaybackStatus status) {
     if (!mounted) return;
+    if (status != PlaybackStatus.playing) _cancelEnding();
     if (status == PlaybackStatus.error || status == PlaybackStatus.idle) {
       _preload.cancel();
     } else {
@@ -3768,29 +3980,37 @@ class _EpisodeAdvanceWatcherState extends ConsumerState<_EpisodeAdvanceWatcher> 
     if (!mounted) return;
     _preload.cancelIfObsolete();
     final spec = widget.engine.currentSpec;
+    if (!identical(spec, _endingSpec) && _endingTimer != null) _cancelEnding();
     if (spec == null || spec.isLive) return;
     final session = _eligibleSession(spec);
-    if (session == null) return;
+    if (session == null) return _cancelEnding();
     if (position > Duration.zero &&
         widget.engine.status == PlaybackStatus.playing) {
       _startedSpec = spec;
-      _preload.onProgress(ref, widget.engine, spec, session, position);
+      if (spec.embyId == null) _preload.onProgress(ref, widget.engine, spec, session, position);
     }
-    final preferences =
-        ref.read(settingsRepositoryProvider).playSkipPreferences;
-    if (!preferences.enabled) return;
-    final entry = preferences.entryFor(session.item.id);
-    if (entry == null || entry.endingMs <= 0) return;
-    final duration = widget.engine.duration;
-    if (duration <= Duration.zero) return;
-    final endAt = duration - Duration(milliseconds: entry.endingMs);
-    if (endAt <= Duration.zero) return;
+    if (!_inEnding(session, position)) return _cancelEnding();
+    if (_endingTimer != null || identical(spec, _triggeredSpec)) return;
+    _endingSpec = spec;
+    _endingTimer = Timer(const Duration(seconds: 2), () {
+      _cancelEnding();
+      if (!mounted || !identical(widget.engine.currentSpec, spec)) return;
+      final latest = _eligibleSession(spec);
+      if (latest != null && latest.index == session.index &&
+          _inEnding(latest, widget.engine.position)) {
+        _advance(spec, latest);
+      }
+    });
+  }
 
-    if (position < endAt) {
-      _beforeEndingSpec = spec;
-    } else if (identical(_beforeEndingSpec, spec)) {
-      _advance(spec, session);
-    }
+  bool _inEnding(PlaybackSession session, Duration position) {
+    final repo = ref.read(settingsRepositoryProvider);
+    final skip = repo.playSkipPreferences;
+    if (!skip.enabled || !repo.playerSettings.autoPlayNextEpisode ||
+        widget.engine.status != PlaybackStatus.playing) return false;
+    final tail = skip.entryFor(session.item.id)?.endingMs ?? 0;
+    final start = widget.engine.duration - Duration(milliseconds: tail);
+    return tail > 0 && start > Duration.zero && position > start;
   }
 
   void _advance(MediaPlaySpec spec, PlaybackSession session) {
@@ -3805,7 +4025,11 @@ class _EpisodeAdvanceWatcherState extends ConsumerState<_EpisodeAdvanceWatcher> 
 
   @override
   Widget build(BuildContext context) {
-    ref.listen(activePlaySpecProvider, (_, _) => _preload.cancelIfObsolete());
+    ref.listen(activePlaySpecProvider, (_, _) {
+      _cancelEnding();
+      _preload.cancelIfObsolete();
+    });
+    ref.listen(playSkipPreferencesProvider, (_, _) => _cancelEnding());
     ref.listen(activePlaybackSessionProvider, (_, _) => _preload.cancelIfObsolete());
     ref.listen(playbackSourceChangeProvider, (_, _) => _preload.cancelIfObsolete());
     ref.listen(playerRefreshBusyProvider, (_, _) => _preload.cancelIfObsolete());
@@ -3835,54 +4059,6 @@ Future<void> _handleResetPlayerData(
   );
 }
 
-/// §44 把播放会话同步给共享片段加载器：片名 + 当前集变化 → load；无会话 / 直播 → clear。
-class _SegmentsSessionSync extends StatefulWidget {
-  const _SegmentsSessionSync({
-    required this.session,
-    required this.controller,
-    required this.child,
-  });
-
-  final PlaybackSession? session;
-  final SegmentsController controller;
-  final Widget child;
-
-  @override
-  State<_SegmentsSessionSync> createState() => _SegmentsSessionSyncState();
-}
-
-class _SegmentsSessionSyncState extends State<_SegmentsSessionSync> {
-  @override
-  void initState() {
-    super.initState();
-    _sync();
-  }
-
-  @override
-  void didUpdateWidget(_SegmentsSessionSync old) {
-    super.didUpdateWidget(old);
-    _sync();
-  }
-
-  void _sync() {
-    final session = widget.session;
-    if (session == null || session.episodes.isEmpty) {
-      widget.controller.clear();
-      return;
-    }
-    final index = session.index.clamp(0, session.episodes.length - 1);
-    unawaited(widget.controller.load(
-      title: session.item.name,
-      episodeName: session.episodes[index].name,
-      episodeCount: session.episodes.length,
-      // 集名认不出集号时按选集位置兜底（「正片」「彩蛋」这类）
-      episodeIndex: index,
-    ));
-  }
-
-  @override
-  Widget build(BuildContext context) => widget.child;
-}
 
 /// §43 把播放会话同步给弹幕加载器：
 /// 站点 + 影片 + 当前集变化 → load（同片同集不重复拉；换线不变）；
@@ -3905,6 +4081,20 @@ class _DanmakuSessionSync extends StatefulWidget {
 }
 
 class _DanmakuSessionSyncState extends State<_DanmakuSessionSync> {
+  static Object? _identityOf(PlaybackSession? session) {
+    if (session == null || session.episodes.isEmpty) return null;
+    final index = session.index.clamp(0, session.episodes.length - 1);
+    return (
+      session.site?.key ?? '',
+      session.item.id,
+      session.item.name,
+      session.item.year,
+      session.episodes.length,
+      index,
+      session.episodes[index].name,
+    );
+  }
+
   @override
   void initState() {
     super.initState();
@@ -3914,7 +4104,11 @@ class _DanmakuSessionSyncState extends State<_DanmakuSessionSync> {
   @override
   void didUpdateWidget(_DanmakuSessionSync old) {
     super.didUpdateWidget(old);
-    _sync();
+    if (old.enabled != widget.enabled ||
+        !identical(old.controller, widget.controller) ||
+        _identityOf(old.session) != _identityOf(widget.session)) {
+      _sync();
+    }
   }
 
   void _sync() {
@@ -3960,6 +4154,9 @@ class _PlayerPrefsBinding extends StatefulWidget {
       double holdRate,
       bool autoHideCursor,
       bool autoPlayNext,
+      bool autoFullScreenOnPlay,
+      bool backgroundPlayback,
+      AutoPipMode autoPipMode,
       PlayerShortcutBindings shortcuts) builder;
 
   const _PlayerPrefsBinding({
@@ -3973,8 +4170,26 @@ class _PlayerPrefsBinding extends StatefulWidget {
 }
 
 class _PlayerPrefsBindingState extends State<_PlayerPrefsBinding> {
+  static bool _sameBindingFields(PlayerSettings a, PlayerSettings b) =>
+      a.scale == b.scale &&
+      a.hideWindowTitleBar == b.hideWindowTitleBar &&
+      a.danmakuEnabled == b.danmakuEnabled &&
+      a.danmaku == b.danmaku &&
+      a.showMiniProgress == b.showMiniProgress &&
+      a.showHlsAdTimeline == b.showHlsAdTimeline &&
+      a.showResolution == b.showResolution &&
+      a.cornerOsd == b.cornerOsd &&
+      a.showPlaybackTitleLogo == b.showPlaybackTitleLogo &&
+      a.holdRate == b.holdRate &&
+      a.autoHideCursor == b.autoHideCursor &&
+      a.autoPlayNextEpisode == b.autoPlayNextEpisode &&
+      a.autoFullScreenOnPlay == b.autoFullScreenOnPlay &&
+      a.backgroundPlayback == b.backgroundPlayback &&
+      a.autoPipMode == b.autoPipMode &&
+      a.shortcuts == b.shortcuts;
+
   late final Stream<PlayerSettings> _stream =
-      widget.repository.playerSettingsStream;
+      widget.repository.playerSettingsStream.distinct(_sameBindingFields);
 
   @override
   Widget build(BuildContext context) {
@@ -4007,6 +4222,9 @@ class _PlayerPrefsBindingState extends State<_PlayerPrefsBinding> {
               settings.holdRate,
               settings.autoHideCursor,
               settings.autoPlayNextEpisode,
+              settings.autoFullScreenOnPlay,
+              settings.backgroundPlayback,
+              settings.autoPipMode,
               settings.shortcuts
             );
           });
@@ -4440,6 +4658,7 @@ class XiugouTvApp extends ConsumerWidget {
     final activeSiteIcon = currentSite?.iconUrl ??
         (returnedIcon?.identity == iconIdentity ? returnedIcon?.icon : null);
     final playbackConfig = ref.watch(vodConfigProvider);
+    final embyConnected = ref.watch(_embyConnectedProvider);
     final activePlaySpec = ref.watch(activePlaySpecProvider);
     final liveEntryLoading = ref.watch(liveEntryLoadingProvider);
     final prepareIntent = ref.watch(playbackIntentProvider);
@@ -4448,8 +4667,6 @@ class XiugouTvApp extends ConsumerWidget {
     // §43 弹幕：加载器 + 本次播放的开关覆盖
     final danmakuController = ref.watch(danmakuControllerProvider);
     final danmakuOverride = ref.watch(danmakuSessionOverrideProvider);
-    // §44 共享片段（未配置服务时整套不挂）
-    final segmentsController = ref.watch(segmentsControllerProvider);
     // ⑤-2/⑤-3 直播运行态：仅直播播放时下发给抽屉层与切台快捷键
     final liveRuntime = ref.watch(liveRuntimeProvider);
     // 按点播播放的直播频道也算直播页：抽屉、切台、播放方式照常可用；
@@ -4493,6 +4710,7 @@ class XiugouTvApp extends ConsumerWidget {
       navigatorKey: desktopCloseNavigatorKey,
       title: '修狗TV',
       debugShowCheckedModeBanner: false,
+      themeAnimationDuration: Duration.zero,
       theme: buildAppTheme(
         brightness: Brightness.light, palette: AppPalette.light, profile: profile,
         style: themeStyle,
@@ -4538,6 +4756,7 @@ class XiugouTvApp extends ConsumerWidget {
             final search = menuRef.watch(homeSearchBridgeProvider.select((bridge) {
               final welcome = playbackConfig.sites.isEmpty &&
                   playbackConfig.lives.isEmpty &&
+                  !embyConnected && !bridge.isSearching &&
                   bridge.destination != CurtainDestination.library &&
                   bridge.destination != CurtainDestination.live;
               return bridge.visible && !welcome ? bridge.searchFocusNode : null;
@@ -4562,11 +4781,17 @@ class XiugouTvApp extends ConsumerWidget {
             child: Builder(
               builder: (ctx) {
                 final searchBridge = ref.watch(homeSearchBridgeProvider);
-                final welcome = playbackConfig.sites.isEmpty && playbackConfig.lives.isEmpty &&
+                final welcome = playbackConfig.sites.isEmpty &&
+                    playbackConfig.lives.isEmpty &&
+                    !embyConnected &&
+                    !searchBridge.isSearching &&
                     searchBridge.destination != CurtainDestination.library &&
-                    searchBridge.destination != CurtainDestination.live && !showSettings && !showPlayer;
+                    searchBridge.destination != CurtainDestination.live &&
+                    !showSettings &&
+                    !showPlayer;
                 final mainVisible = !welcome && !showPlayer && !showSettings;
-                final settingsNavigation = showSettings
+                final settingsMounted = showSettings || ref.watch(_settingsMountedProvider);
+                final settingsNavigation = settingsMounted
                     ? ref.watch(_settingsNavigationProvider)
                     : null;
                 return DesktopWindowFrame(
@@ -4596,6 +4821,9 @@ class XiugouTvApp extends ConsumerWidget {
                   artworkRegions: !classic && mainVisible
                       ? searchBridge.artworkRegions
                       : null,
+                  detailArtworkRegions: !classic && mainVisible
+                      ? searchBridge.detailArtworkRegions
+                      : null,
                   activeSiteName: activeSiteName,
                   activeSiteIcon: activeSiteIcon,
                   activeSiteHeaders: currentSite?.header,
@@ -4614,8 +4842,8 @@ class XiugouTvApp extends ConsumerWidget {
                           siteHeaders: currentSite?.header,
                           onSelectSite: () => showSiteSelectorDialog(innerContext, ref),
                           liveSourceNav: mainVisible ? _buildLiveSourceNav(ref) : null,
+                          embySourceNav: mainVisible ? _buildEmbySourceNav(ref) : null,
                           onDefaultHome: searchBridge.onDefaultHome,
-                          onReloadConfig: iconRepository.currentSourceLocation == null ? null : () => _reloadDesktopConfig(ref),
                           onRefreshContent: searchBridge.refreshBusy ? null : searchBridge.onRefresh,
                           onSelect: (entry, {required navigateDepot, required tryBeginCommit, required cancelToken}) =>
                               _switchDesktopConfig(
@@ -4645,10 +4873,23 @@ class XiugouTvApp extends ConsumerWidget {
                     showSettings: showSettings,
                     settingsView: settingsNavigation != null
                         ? SettingsPage(
+                            embyPanel: EmbySettingsPanel(
+                              repository: ref.read(embyRepositoryProvider),
+                              settingsRepository:
+                                  ref.read(settingsRepositoryProvider),
+                              onOpen: () {
+                                _closeSettingsPage(ref);
+                                ref.read(_embyOpenProvider.notifier).state++;
+                              },
+                            ),
                             initialSection: settingsNavigation.section,
                             aboutRequestId: settingsNavigation.aboutRequestId,
+                            visible: showSettings,
+                            openRequestId: settingsNavigation.openRequestId,
                             companionSpiderApi:
                                 ref.read(siteApiProvider).companionSpiderApi,
+                            cloudDriveRepository:
+                                ref.read(cloudDriveRepositoryProvider),
                             liveRepository: ref.read(liveRepositoryProvider),
                             hasWindowBack: true,
                             playerSettingsApplication:
@@ -4712,7 +4953,7 @@ class XiugouTvApp extends ConsumerWidget {
                                   child: _PlayerPrefsBinding(
                                     repository:
                                         ref.read(settingsRepositoryProvider),
-                                    logoSession: activePlaySpec != null &&
+                                    logoSession: activePlaySpec != null && activePlaySpec.embyId == null &&
                                             !livePage && prepareIntent == null
                                         ? activeSession
                                         : null,
@@ -4729,14 +4970,11 @@ class XiugouTvApp extends ConsumerWidget {
                                             holdRate,
                                             autoHideCursor,
                                             autoPlayNext,
+                                            autoFullScreenOnPlay,
+                                            backgroundPlayback,
+                                            autoPipMode,
                                             shortcuts) =>
-                                        _SegmentsSessionSync(
-                                      session:
-                                          !segmentsServiceConfigured || livePage
-                                              ? null
-                                              : activeSession,
-                                      controller: segmentsController,
-                                      child: _DanmakuSessionSync(
+                                        _DanmakuSessionSync(
                                         session:
                                             livePage ? null : activeSession,
                                         // §43 弹幕可选：本次构建未配置弹幕服务且用户没填自定义地址时，不加载、不挂入口
@@ -4781,6 +5019,7 @@ class XiugouTvApp extends ConsumerWidget {
                                           },
                                           builder: (_, liveDanmakuNav) =>
                                               DesktopVideoPlayer(
+                                            introSettings: livePage ? null : ref.read(settingsRepositoryProvider),
                                             onTogglePlayback: () => togglePlaybackFromUi(ref),
                                             onHoldBaseRateChanged: (rate) =>
                                                 _holdBaseRate = rate,
@@ -4807,6 +5046,8 @@ class XiugouTvApp extends ConsumerWidget {
                                             qualityNav: activePlaySpec ==
                                                         null ||
                                                     (!livePage &&
+                                                        activePlaySpec.embyId ==
+                                                            null &&
                                                         activeSession ==
                                                             null) ||
                                                     activePlaySpec
@@ -4821,10 +5062,18 @@ class XiugouTvApp extends ConsumerWidget {
                                                     selectedIndex:
                                                         activePlaySpec
                                                             .qualityIndex,
-                                                    label:
-                                                        livePage ? '线路' : '清晰度',
+                                                    label: livePage
+                                                        ? '线路'
+                                                        : activePlaySpec
+                                                                    .embyId !=
+                                                                null
+                                                            ? '版本'
+                                                            : '清晰度',
                                                     busy: refreshBusy ||
                                                         autoSwitchBusy ||
+                                                        sourceChange?.kind ==
+                                                            PlaybackSourceChangeKind
+                                                                .quality ||
                                                         (activeSession
                                                                 ?.switching ??
                                                             false),
@@ -4837,8 +5086,8 @@ class XiugouTvApp extends ConsumerWidget {
                                                                     switchPlaybackQualityProvider)(
                                                                 index)),
                                                   ),
-                                            externalNav: activePlaySpec ==
-                                                        null ||
+                                            externalNav: activePlaySpec == null ||
+                                                    activePlaySpec.embyId != null ||
                                                     prepareIntent != null
                                                 ? null
                                                 : PlayerExternalNav(
@@ -5016,50 +5265,6 @@ class XiugouTvApp extends ConsumerWidget {
                                                 livePage ? null : activeSession,
                                                 playerContext,
                                                 playSkipPreferences),
-                                            // §44 共享片段：与本地片头片尾是两个独立功能
-                                            segmentsNav:
-                                                !segmentsServiceConfigured ||
-                                                        activeSession == null ||
-                                                        livePage
-                                                    ? null
-                                                    : PlayerSegmentsNav(
-                                                        state:
-                                                            segmentsController,
-                                                        onSubmit:
-                                                            segmentsController
-                                                                .submit,
-                                                        onFeedback:
-                                                            segmentsController
-                                                                .feedback,
-                                                        autoApply: ref
-                                                            .read(
-                                                                settingsRepositoryProvider)
-                                                            .playerSettings
-                                                            .segmentsAutoApply,
-                                                        onAutoApplyChanged:
-                                                            (v) {
-                                                          final repo = ref.read(
-                                                              settingsRepositoryProvider);
-                                                          unawaited(repo
-                                                              .updatePlayerSettings(repo
-                                                                  .playerSettings
-                                                                  .copyWith(
-                                                                      segmentsAutoApply:
-                                                                          v
-                                                                  )
-                                                            ));
-                                                        },
-                                                        localOpeningMs: playSkipPreferences
-                                                                .enabled
-                                                            ? (playSkipPreferences
-                                                                    .entryFor(
-                                                                        activeSession
-                                                                            .item
-                                                                            .id)
-                                                                    ?.openingMs ??
-                                                                0)
-                                                            : 0,
-                                                      ),
                                             // §16 起播准备态：解析期间页内骨架 / 失败可重试
                                             preparing: prepareIntent,
                                             onRetryPrepare: prepareIntent
@@ -5077,6 +5282,16 @@ class XiugouTvApp extends ConsumerWidget {
                                             onVolumeCommitted: (value) =>
                                                 _commitPlaybackVolume(
                                                     ref, value),
+                                            onRateCommitted: (value) =>
+                                                _commitPlaybackRate(
+                                                    ref, value),
+                                            autoFullScreenOnPlay:
+                                                autoFullScreenOnPlay,
+                                            backgroundPlayback:
+                                                backgroundPlayback,
+                                            autoPipMode: autoPipMode,
+                                            playerForegroundActive:
+                                                !showSettings,
                                             onMutedPlaybackDetected: () =>
                                                 _showMutedHintForSpec(ref),
                                             replayNav: PlayerReplayNav(
@@ -5116,7 +5331,6 @@ class XiugouTvApp extends ConsumerWidget {
                                     ),
                                   ),
                                 ),
-                              ),
                               if (liveEntryLoading)
                                 const _LiveEntryLoadingOverlay(),
                             ],
@@ -5268,7 +5482,10 @@ class _WallpaperBackdropState extends ConsumerState<WallpaperBackdrop> {
     return Stack(
       fit: StackFit.expand,
       children: [
-        ColoredBox(color: palette.background),
+        if (context.isGlass)
+          DecoratedBox(decoration: GlassTokens.backdrop(context))
+        else
+          ColoredBox(color: palette.background),
         FutureBuilder<String?>(
           future: _resolved,
           builder: (context, snapshot) {
@@ -5280,20 +5497,27 @@ class _WallpaperBackdropState extends ConsumerState<WallpaperBackdrop> {
             final cacheWidth = physicalWidth <= 0
                 ? null
                 : ((physicalWidth / 512).ceil() * 512).clamp(512, 2560);
+            final image = Image.file(
+              File(path),
+              fit: BoxFit.cover,
+              filterQuality: FilterQuality.medium,
+              cacheWidth: cacheWidth,
+              gaplessPlayback: true,
+              excludeFromSemantics: true,
+              errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+            );
+            if (context.isGlass && MediaQuery.highContrastOf(context)) {
+              return const SizedBox.shrink();
+            }
             return Stack(
               fit: StackFit.expand,
               children: [
-                Image.file(
-                  File(path),
-                  fit: BoxFit.cover,
-                  filterQuality: FilterQuality.medium,
-                  cacheWidth: cacheWidth,
-                  gaplessPlayback: true,
-                  excludeFromSemantics: true,
-                  errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                if (context.isGlass) GlassWallpaper(image: image) else image,
+                ColoredBox(
+                  color: context.isGlass
+                      ? palette.bg.withValues(alpha: .76)
+                      : palette.scrim,
                 ),
-                // 遮罩随主题：深色 55% 黑，浅色 55% 白（固定值，不提供滑杆）
-                ColoredBox(color: palette.scrim),
               ],
             );
           },
@@ -5320,38 +5544,99 @@ class DesktopShell extends StatelessWidget {
     this.settingsView,
   });
 
+  Widget _layer({required bool visible, required Widget child}) => Offstage(
+    offstage: !visible,
+    child: ExcludeFocus(
+      excluding: !visible,
+      child: TickerMode(
+        enabled: visible,
+        child: Semantics(
+          container: true,
+          explicitChildNodes: true,
+          child: Overlay.wrap(child: child),
+        ),
+      ),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final settingsVisible = showSettings && settingsView != null;
     return Stack(
       fit: StackFit.expand,
       children: [
-        // 隐藏层与其浮层必须共享语义生命周期，同时禁止隐藏层持有键盘焦点。
-        Offstage(
-          offstage: showPlayer || settingsVisible,
-          child: ExcludeFocus(
-            excluding: showPlayer || settingsVisible,
-            child: TickerMode(
-              enabled: !showPlayer && !settingsVisible,
-              child: Overlay.wrap(child: mainView),
-            ),
-          ),
-        ),
+        // 隐藏层与其浮层必须共享语义生命周期，同时禁止隐藏层持有键盘焦点；
+        // 独立语义边界与显式子节点可防止跨层及 OverlayPortal 向上合并后在关闭时破坏语义树。
+        _layer(visible: !showPlayer && !settingsVisible, child: mainView),
         if (showPlayer && playerView != null)
-          Offstage(
-            offstage: settingsVisible,
-            child: ExcludeFocus(
-              excluding: settingsVisible,
-              child: TickerMode(
-                enabled: !settingsVisible,
-                child: Overlay.wrap(child: playerView!),
-              ),
+          _layer(visible: !settingsVisible, child: playerView!),
+        if (settingsView != null)
+          _layer(
+            visible: settingsVisible,
+            child: _SettingsEntrance(
+              visible: settingsVisible,
+              child: settingsView!,
             ),
           ),
-        if (settingsVisible) settingsView!,
       ],
     );
   }
+}
+
+/// 轻量合成层进场过渡：仅在设置页从隐藏切入可见时播放一次短淡入与微幅上浮。
+class _SettingsEntrance extends StatefulWidget {
+  const _SettingsEntrance({required this.visible, required this.child});
+
+  final bool visible;
+  final Widget child;
+
+  @override
+  State<_SettingsEntrance> createState() => _SettingsEntranceState();
+}
+
+class _SettingsEntranceState extends State<_SettingsEntrance>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    value: widget.visible ? 1.0 : 0.0,
+  );
+  late final Animation<double> _opacity = CurvedAnimation(
+    parent: _controller,
+    curve: AppMotion.ease,
+  );
+  late final Animation<Offset> _slide = Tween<Offset>(
+    begin: const Offset(0, 0.012),
+    end: Offset.zero,
+  ).animate(_opacity);
+
+  @override
+  void didUpdateWidget(covariant _SettingsEntrance oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.visible && !oldWidget.visible) {
+      final duration = AppMotion.durationOf(context, AppMotion.fast);
+      if (duration == Duration.zero) {
+        _controller.value = 1.0;
+      } else {
+        _controller
+          ..duration = duration
+          ..forward(from: 0.0);
+      }
+    } else if (!widget.visible && oldWidget.visible) {
+      _controller.stop();
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => FadeTransition(
+        opacity: _opacity,
+        child: SlideTransition(position: _slide, child: widget.child),
+      );
 }
 
 /// 桌面主体视图（左侧垂直导航面板 + 顶部搜索栏 + 站源动态分类滚动条 + 影视海报瀑布流）
@@ -5368,12 +5653,130 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
   /// 搜索框焦点（聚焦时外框高亮；B3）
   final FocusNode _searchFocusNode = FocusNode();
   bool _libraryOpen = false;
+  EmbyCatalog? _embyCatalog;
+  ({EmbyVideo card, String owner, String selected, EmbyCatalogDetail? detail})? _embyOrigin;
+  String? _embyAccountKey;
+  final _searchEmbyVideos = <String, EmbyVideo>{};
+  EmbyCatalog? _savedEmbyCatalog;
+  bool _preferEmbyCatalog = false;
+  bool? _embyContinueCollapsedOverride;
+  bool _embyFiltersExpanded = false;
+  final _embyViewStates = <String, VodDetailViewState>{};
+  int _embyDetailGeneration = 0;
+
+  WatchArtwork _watchArtwork(WidgetRef viewRef, EmbyActivitySnapshot activity) {
+    final prefs = viewRef.watch(appearancePreferencesProvider.select(
+        (value) => value.valueOrNull?.tmdb)) ??
+        viewRef.read(settingsRepositoryProvider).appearancePreferences.tmdb;
+    return WatchArtwork(
+      store: viewRef.watch(watchSnapshotStoreProvider),
+      configIdentity: viewRef.read(configRepositoryProvider).currentConfigIdentity,
+      activity: activity,
+      emby: viewRef.read(embyRepositoryProvider),
+      backdropScope: prefs,
+      loadBackdrop: (item) async {
+        final url = await _homepageStill(item, item.siteKey == builtinDoubanSite.key, prefs);
+        if (url == null || url.isEmpty) return null;
+        return ResizeImage(tmdbArtworkImage(url), width: 512);
+      },
+    );
+  }
+
+  Future<void> _removeEmbyHistory(HistoryRecord record) async {
+    final repo = ref.read(embyRepositoryProvider);
+    final activity = ref.read(_embyActivityProvider);
+    final item = activity.videos[record.vodId];
+    if (!record.isEmby || item == null || record.siteKey != 'emby:${repo.current?.key}' ||
+        repo.current?.key != activity.ownerKey || !activity.history.any((r) =>
+            r.id == record.id && r.timestamp == record.timestamp && r.positionMs == record.positionMs)) {
+      throw const EmbyException('历史已更新，请重新选择。');
+    }
+    await repo.removeHistory(item);
+  }
+
+  Future<void> _removeEmbyFavorite(VodItem item) async {
+    final repo = ref.read(embyRepositoryProvider);
+    if (item.sourceType != VodSourceType.emby || item.siteKey != 'emby:${repo.current?.key}') {
+      throw const EmbyException('Emby 账号已切换，请刷新后重试。');
+    }
+    final video = ref.read(_embyActivityProvider).videos[item.id];
+    if (video == null) throw const EmbyException('该条目已更新，请刷新后重试。');
+    await repo.setUserFlag(video, isFavorite: true, enabled: false);
+  }
+
+  void _openEmby() {
+    _leaveCatalogDetail();
+    _leaveLiveWorkspace();
+    _contentGeneration++;
+    _cancelSearchStream();
+    _cancelCategoryRequest();
+    _searchReturnState = null;
+    _searchController.clear();
+    _searchFocusNode.unfocus();
+    final previous = _embyCatalog ?? _savedEmbyCatalog;
+    final catalog = previous ?? EmbyCatalog(ref.read(embyRepositoryProvider));
+    _preferEmbyCatalog = true;
+    _savedEmbyCatalog = null;
+    if (_embyCatalog == null) catalog.addListener(_onEmbyCatalogChanged);
+    setState(() {
+      _libraryOpen = _siteHomeOpen = _homeCollectionOpen = _isSearching = false;
+      _folderRoot = null;
+      _embyCatalog = catalog;
+      _embyAccountKey = catalog.repo.current?.key;
+      _embyOrigin = null;
+    });
+    ref.read(_embyCatalogActiveProvider.notifier).state = true;
+    if (previous == null) unawaited(catalog.refresh());
+  }
+
+  void _onEmbyCatalogChanged() {
+    final catalog = _embyCatalog;
+    if (!mounted || catalog == null) return;
+    if (_embyAccountKey != catalog.repo.current?.key || !catalog.connected) {
+      _embyAccountKey = catalog.repo.current?.key;
+      _embyOrigin = null;
+      if (!_isSearching) _searchController.clear();
+      _leaveCatalogDetail();
+    }
+    setState(() {});
+    if (_isSearching || !catalog.hasMore) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || catalog != _embyCatalog || !_gridScrollController.hasClients) return;
+      if (_gridScrollController.position.extentAfter < 320) unawaited(catalog.more());
+    });
+  }
+
+  void _leaveEmbyCatalog() {
+    if (_embyCatalog == null) return;
+    _embyCatalog!.removeListener(_onEmbyCatalogChanged);
+    _savedEmbyCatalog = _embyCatalog;
+    _embyCatalog = null;
+    _embyAccountKey = null;
+    _embyOrigin = null;
+    _searchController.clear();
+    _loadedSiteIdentity = null;
+    ref.read(_embyCatalogActiveProvider.notifier).state = false;
+  }
+
+  void _backInEmby() {
+    final catalog = _embyCatalog;
+    if (catalog == null) return;
+    unawaited(catalog.back());
+    _searchController.text = catalog.query ?? '';
+  }
+  void _connectEmby() {
+    if (ref.read(embyRepositoryProvider).current?.loggedIn == true) {
+      _openEmby();
+    } else {
+      openSettingsPage(ref, section: SettingsSection.emby);
+    }
+  }
   bool _liveNavigationActive = false;
   bool _pastHero = false;
   bool _pastHeroUpdateScheduled = false;
   bool? _pendingPastHero;
   bool _detailArtwork = true;
-  ArtworkTitleBarSample? _detailArtworkSample;
+  final _detailArtworkSample = ValueNotifier<ArtworkTitleBarSample?>(null);
   ArtworkTitleBarSample? _homeArtworkSample;
   double _homeArtworkScrollOffset = 0;
   late final _homeArtworkSampler = ArtworkTitleBarSampler((sample) {
@@ -5390,6 +5793,7 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
   bool _homeFeedReady = false;
   String? _homeFeedError;
   SearchCancelToken? _homeFeedRequest;
+  final Map<String, SearchCancelToken> _homeRowRequests = {};
   StreamSubscription<void>? _homePreferenceSubscription;
 
   Site get _homepageSite {
@@ -5414,7 +5818,153 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
       : _home || (_homeCollectionOpen && !_isSearching)
           ? CurtainDestination.home : CurtainDestination.catalog;
 
+  Widget? _embySourceControl(VodConfig config) {
+    final repo = ref.watch(embyRepositoryProvider);
+    if (_embyCatalog == null && repo.accounts.isEmpty) return null;
+    return embySourceMenu(
+      repo: repo, catalog: _embyCatalog, onOpen: _connectEmby,
+      onManage: () => openSettingsPage(ref, section: SettingsSection.emby),
+      onBack: _backInEmby, onRefresh: _reloadCurrentView,
+      onSites: config.sites.isEmpty ? null : _returnToSiteCatalog,
+    );
+  }
+
+  void _returnToSiteCatalog() {
+    _preferEmbyCatalog = false;
+    _leaveCatalogDetail();
+    _leaveEmbyCatalog();
+    unawaited(loadSiteData());
+  }
+
+  Future<void> _openEmbyCard(VodItem item, {bool fromFavorites = false}) async {
+    final repo = ref.read(embyRepositoryProvider);
+    if (repo.current?.loggedIn != true || item.siteKey != 'emby:${repo.current?.key}') return;
+    final catalog = _embyCatalog;
+    final video = (fromFavorites ? null : _isSearching ? _searchEmbyVideos[item.id] : catalog?.videoFor(item)) ??
+        ref.read(_embyActivityProvider).videos[item.id];
+    if (video == null) return;
+    if (item.isFolder) {
+      _searchController.clear();
+      if (catalog == null || _isSearching || _libraryOpen) _openEmby();
+      await _embyCatalog?.enter(item, folder: video);
+    } else {
+      if (fromFavorites) return _openEmbyActivity(video);
+      await _showEmbyDetail(video);
+    }
+  }
+
+  Future<void> _openEmbyActivity(EmbyVideo item) async {
+    final repo = ref.read(embyRepositoryProvider);
+    final owner = repo.current;
+    final generation = ++_embyDetailGeneration;
+    try {
+      final root = await repo.activityRoot(item);
+      if (!mounted || repo.current != owner || generation != _embyDetailGeneration) return;
+      await _showEmbyDetail(root, selectedId: item.type == 'Episode' && item.hasProgress ? item.id : null);
+    } catch (error) {
+      if (mounted && repo.current == owner && generation == _embyDetailGeneration) {
+        showAppMessage(embyMessage(error), type: AppMessageType.error);
+      }
+    }
+  }
+
+  Future<void> _showEmbyDetail(EmbyVideo card, {String? selectedId, EmbyCatalogDetail? cachedDetail}) async {
+    final generation = ++_embyDetailGeneration;
+    final owner = ref.read(embyRepositoryProvider).current;
+    final trail = <EmbyVideo>[card];
+    while (mounted && generation == _embyDetailGeneration && trail.isNotEmpty &&
+        ref.read(embyRepositoryProvider).current == owner) {
+      EmbyVideo? next;
+      var playing = false;
+      await _presentEmbyItem(trail.last, selectedId: trail.length == 1 ? selectedId : null,
+          cachedDetail: trail.length == 1 ? cachedDetail : null,
+          onPlay: () => playing = true, onSimilar: (item) {
+        if (!mounted || next != null || generation != _embyDetailGeneration) return;
+        next = item;
+        Navigator.of(context, rootNavigator: true).pop();
+      });
+      if (playing) return;
+      if (next == null) {
+        trail.removeLast();
+      } else {
+        trail.add(next!);
+      }
+    }
+  }
+
+  Future<void> _presentEmbyItem(EmbyVideo card, {String? selectedId, EmbyCatalogDetail? cachedDetail,
+      required VoidCallback onPlay, required ValueChanged<EmbyVideo> onSimilar}) async {
+    final repo = ref.read(embyRepositoryProvider);
+    final owner = repo.current;
+    bool current() => mounted && repo.current == owner;
+    if (!current() || owner == null || !owner.loggedIn) return;
+    final generation = _embyDetailGeneration;
+    try {
+      final fallback = cachedDetail != null && !cachedDetail.video.offline ? cachedDetail : null;
+      final cached = repo.details.read(card.id) ?? fallback;
+      if (cached != null && identical(cached, fallback) && cached.complete) {
+        repo.details.put(card.id, cached);
+      }
+      final data = cached ?? (await loadWithDialog<EmbyCatalogDetail>(context: context,
+          label: '正在打开《${card.title}》…', useLoadingGif: true,
+          load: () => loadEmbyDetail(repo, card))).value;
+      if (!mounted || !current() || generation != _embyDetailGeneration || data == null) return;
+      if (data.video.offline) {
+        showAppMessage('Emby 离线，请检查服务器连接后重试。', type: AppMessageType.warning);
+        return;
+      }
+      Future<void> play(EmbyVideo target, bool restart) async {
+        if (!current()) return;
+        onPlay();
+        try {
+          final result = await loadWithDialog<EmbyVideo>(context: context,
+              label: '正在读取播放版本…', load: () => repo.detail(target.id));
+          if (!mounted || !current()) return;
+          final video = result.value;
+          if (result.cancelled || video == null || video.offline) {
+            if (video?.offline == true) showAppMessage('Emby 服务器已离线。', type: AppMessageType.warning);
+            unawaited(_showEmbyDetail(card, selectedId: target.id));
+            return;
+          }
+          EmbySource? source = video.sources.singleOrNull;
+          if (video.sources.length > 1) {
+            final remembered = ref.read(_embySelectedVersionsProvider)[video.id];
+            source =
+                video.sources.where((s) => s.id == remembered).firstOrNull ??
+                video.sources.first;
+          }
+          if (source != null && video.sources.length > 1) {
+            _rememberEmbyVersion(ref.read, video.id, source.id);
+          }
+          _playbackOriginDetail = null;
+          _playbackOriginSite = null;
+          _playbackOriginTmdbScope = null;
+          _embyOrigin = (card: card, owner: owner.key, selected: video.id, detail: data);
+          await _playEmby(ref, video, source, restart, data.playbackQueue(target));
+          if (current() && ref.read(activePlaySpecProvider) == null &&
+              ref.read(playbackIntentProvider) == null) {
+            _embyOrigin = null;
+          }
+        } catch (error) {
+          if (current()) showAppMessage(embyMessage(error), type: AppMessageType.error);
+        }
+      }
+      final view = _embyViewStates.remove(card.id) ?? VodDetailViewState();
+      _embyViewStates[card.id] = view;
+      if (_embyViewStates.length > 32) _embyViewStates.remove(_embyViewStates.keys.first);
+      final binding = EmbyDetailBinding(data, repo, play, selectedId: selectedId, state: view,
+          selectedVersions: ref.read(_embySelectedVersionsProvider),
+          onSimilar: (i) { if (current()) onSimilar(data.similar[i]); });
+      await _showDetailDialogWithCurrentEpisode(data.vod, null, binding.presentation.currentEpisode, emby: binding);
+    } catch (error) {
+      if (current()) showAppMessage(embyMessage(error), type: AppMessageType.error);
+    }
+  }
+
   void _navigate(CurtainDestination target) {
+    _embyDetailGeneration++;
+    if (_isSearching) _exitSearchToCatalog();
+    if (target != CurtainDestination.catalog) _leaveEmbyCatalog();
     _leaveCatalogDetail();
     if (target != CurtainDestination.live) _leaveLiveWorkspace();
     switch (target) {
@@ -5422,7 +5972,13 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
         // The active site is independent of the top-level destination.
         _returnHome();
       case CurtainDestination.catalog:
-        final reload = _home || _homeCollectionOpen || _isSearching;
+        if (_embyCatalog != null) return;
+        if ((_preferEmbyCatalog || ref.read(vodConfigProvider).sites.isEmpty) &&
+            ref.read(embyRepositoryProvider).current?.loggedIn == true) {
+          _openEmby();
+          return;
+        }
+        final reload = _home || _homeCollectionOpen || _isSearching || _loadedSiteIdentity == null;
         setState(() {
           _libraryOpen = false;
           _siteHomeOpen = false;
@@ -5445,18 +6001,40 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
     ));
   }
 
-  Widget _buildLibrary(WidgetRef viewRef, {bool? classicModalFavorites}) =>
-      CurtainLibraryPage(
+  Widget _buildLibrary(WidgetRef viewRef, {bool? classicModalFavorites}) {
+    final activity = viewRef.watch(_embyActivityProvider);
+    final history = activity.withHistory(viewRef.watch(historyProvider));
+    final config = viewRef.watch(vodConfigProvider);
+    final identity = viewRef.read(configRepositoryProvider).currentConfigIdentity;
+    return CurtainLibraryPage(
         repository: viewRef.watch(configRepositoryProvider),
         settings: viewRef.watch(settingsRepositoryProvider),
-        history: viewRef.watch(historyProvider),
-        favorites: viewRef.watch(favoritesProvider),
+        history: history,
+        favorites: [...viewRef.watch(favoritesProvider), ...activity.favorites],
+        artwork: _watchArtwork(viewRef, activity),
+        favoriteImageFor: (item) {
+          if (item.sourceType != VodSourceType.emby ||
+              item.siteKey != 'emby:${activity.ownerKey}') {
+            return null;
+          }
+          final emby = viewRef.read(embyRepositoryProvider);
+          if (emby.current?.key != activity.ownerKey || emby.current?.loggedIn != true) return null;
+          return embyArtwork(emby, activity.videos[item.id]?.rootCard, allowUntaggedPoster: true);
+        },
+        onRemoveEmbyFavorite: _removeEmbyFavorite,
+        onRemoveEmbyHistory: _removeEmbyHistory,
         liveFavorites: viewRef.watch(liveFavoritesProvider),
+        embyEntry: _EmbyEntry(compact: classicModalFavorites != null, onOpen: () {
+          if (classicModalFavorites != null) Navigator.pop(viewRef.context);
+          _connectEmby();
+        }),
         classicModalFavorites: classicModalFavorites,
         onResume: _resumeHistoryRecord,
+        needsHistorySearch: (record) => needsHistorySearch(record, identity, config),
         onOpenFavorite: (item) => _onItemClicked(item, fromFavorites: true),
         onPlayLive: _playLiveFavorite,
       );
+  }
   final ScrollController _categoryScrollController = ScrollController();
 
   /// 海报网格的滚动控制器：豆瓣首页据此判断「内容有没有撑满一屏」（§19）
@@ -5491,7 +6069,7 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
   /// 本次聚合搜索的取消令牌：点叉 / 换站 / 发起新搜索 / 销毁时取消，
   /// 把「取消」一直传到站源请求，真正停掉在途 HTTP（§18）。
   SearchCancelToken? _searchCancelToken;
-  final Set<String> _searchSeenKeys = <String>{};
+  List<SearchSiteGroup>? _searchHitGroups;
   final _searchFirstHits = <String, int>{};
   int _searchCompleted = 0;
   int _searchTotal = 0;
@@ -5500,6 +6078,7 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
   String _submittedSearch = '';
   final _searchResponded = <String, SearchSiteGroup>{};
   final _failedSearchSites = <String, ({Site site, Object error})>{};
+  Site? _embySearchTarget;
 
   String? _loadedSiteIdentity;
   int _contentGeneration = 0;
@@ -5530,8 +6109,7 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
 
   /// 普通站源分类页的翻页状态（§30）。豆瓣首页那条无限滚动线不覆盖普通站源，
   /// 分类标签永远停在 `pg=1` 一页（上游 CMS 默认 20 条），这就是「每标签只显示 20 部」的根因。
-  /// 这里独立一套游标，不与豆瓣链路共用状态。
-  static const int _maxCategoryPages = 50;
+  /// 这里独立一套游标，不与豆瓣链路共用状态；靠接口分页信号与去重零新增收敛，不设人工页数上限。
   int _categoryPage = 1;
   bool _categoryHasMore = false;
   bool _categoryLoadingMore = false;
@@ -5570,6 +6148,7 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
   /// 从「详情/选集弹窗」起播时记住来源：退出播放器后要回到这个弹窗，而不是首页。
   VodDetail? _playbackOriginDetail;
   Site? _playbackOriginSite;
+  TmdbRouteScope? _playbackOriginTmdbScope;
 
   /// §15：最近一次播放会话的只读副本。
   ///
@@ -5577,6 +6156,14 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
   /// 用户也可能从首页重新打开同一部片——两条路径都要知道「上次播到第几集」。
   /// 副本只供详情弹窗判定当前集，不参与播放器逻辑。
   PlaybackSession? _lastPlayedSession;
+  String? _lastPlayedConfig;
+
+  PlaybackSession? _detailSession(PlaybackSession? active) {
+    if (_lastPlayedConfig != ref.read(configRepositoryProvider).currentConfigIdentity) {
+      return null;
+    }
+    return active ?? _lastPlayedSession;
+  }
   bool _restoringDetailDialog = false;
   WidgetBuilder? _cinematicPage;
   LocalHistoryEntry? _detailHistory;
@@ -5598,6 +6185,7 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
   /// 取消在途的增量搜索：停止接收后续批次，并**取消站源请求**（否则用户点叉
   /// 之后几十个站源仍会在后台跑完，纯属浪费——§18）。
   void _cancelSearchStream() {
+    if (!_isSearching) _searchEmbyVideos.clear();
     _searchSub?.cancel();
     _searchSub = null;
     _searchCancelToken?.cancel();
@@ -5651,7 +6239,7 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
         _searchSiteGroupKey = null;
         _searchNotice = null;
       });
-      if (origin.loading && origin.items.isEmpty && !origin.siteHome) {
+      if (_embyCatalog == null && origin.loading && origin.items.isEmpty && !origin.siteHome) {
         unawaited(loadSiteData(category: origin.category, preserveCategories: true));
       }
       return;
@@ -5665,6 +6253,7 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
   }
 
   void _returnHome({bool defaultSite = false}) {
+    _leaveEmbyCatalog();
     _leaveLiveWorkspace();
     final repository = ref.read(configRepositoryProvider);
     final home = _homepageSite;
@@ -5693,8 +6282,9 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
           setState(() {
             _cinematicPage = null;
             _detailHistory = null;
-            _detailArtworkSample = null;
+            _detailArtworkSample.value = null;
           });
+          _syncSearchBridge(immediate: true);
         }
         closed.complete();
       },
@@ -5704,13 +6294,15 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
       _detailHistory = entry;
       _cinematicPage = page;
       _detailArtwork = true;
-      _detailArtworkSample = null;
+      _detailArtworkSample.value = null;
     });
+    _syncSearchBridge(immediate: true);
     return closed.future;
   }
 
   void _synchronizeSite() {
     if (!mounted) return;
+    if (_embyCatalog != null) return;
     if (_homeCollectionOpen && !_isDoubanHome) {
       _returnHome();
       return;
@@ -5810,9 +6402,10 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
     _homeArtworkSampler.update(frame?.image, viewport: viewport, alignment: alignment, masks: masks);
   }
 
-  void _syncSearchBridge() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+  void _syncSearchBridge({bool immediate = false}) {
+    void apply() {
       if (!mounted) return;
+      final emby = _isSearching ? null : _embyCatalog;
       final searchPrefs = ref.read(searchPreferencesProvider).valueOrNull ??
           const SearchPreferences();
       ref.read(homeSearchBridgeProvider.notifier).state = HomeSearchBridge(
@@ -5837,7 +6430,7 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
                 ref.read(configRepositoryProvider), ref.read(settingsRepositoryProvider)),
         isSearching: _isSearching && _cinematicPage == null && !_libraryOpen && !_liveNavigationActive,
         searchBusy: _searchBusy,
-        isAggregate: searchPrefs.aggregate,
+        isAggregate: searchPrefs.aggregate || ref.read(_embyConnectedProvider),
         onSearch: (text) async {
           final client = ref.read(detachedPlaybackClientProvider);
           if (client != null) {
@@ -5865,7 +6458,7 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
         onSearchBack: _isSearching && _cinematicPage == null && !_libraryOpen && !_liveNavigationActive
             ? _exitSearchToCatalog : null,
         onRefresh: _reloadCurrentView,
-        refreshBusy: _homeUnderlay ? _homeFeedRequest != null : _isLoading,
+        refreshBusy: emby?.loading ?? (_homeUnderlay ? _homeFeedRequest != null : _isLoading),
         visible: true,
         destination: _destination,
         onNavigate: _navigate,
@@ -5875,18 +6468,27 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
         overArtwork: _cinematicPage != null
             ? _detailArtwork
             : _homeUnderlay && !_pastHero && _siteHomeFeed.hasFeature,
-        artworkRegions: _cinematicPage != null && _detailArtwork
+        detailArtworkRegions: _cinematicPage != null && _detailArtwork
             ? _detailArtworkSample
-            : _homeUnderlay && !_pastHero && _siteHomeFeed.hasFeature
+            : null,
+        artworkRegions: _cinematicPage == null && _homeUnderlay && !_pastHero && _siteHomeFeed.hasFeature
             ? _homeArtworkSample?.scrolled(_homeArtworkScrollOffset)
             : null,
         onDetailBack: _cinematicPage == null ? null : _leaveCatalogDetail,
       );
-    });
+    }
+    if (immediate &&
+        SchedulerBinding.instance.schedulerPhase !=
+            SchedulerPhase.persistentCallbacks) {
+      apply();
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) => apply());
   }
 
   @override
   void dispose() {
+    _detailArtworkSample.dispose();
     // 刻意不在 dispose 里复位 homeSearchBridgeProvider：主视图在整个应用
     // 生命周期内只会随 ProviderScope 一起销毁（播放页 / 设置页都是 Offstage，
     // 不卸载它），那一刻标题栏也不在了；而在 dispose 之后再碰 ref 会抛
@@ -5902,8 +6504,11 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
     _cancelSearchStream();
     _cancelCategoryRequest();
     _homeFeedRequest?.cancel();
+    _cancelHomeRowRequests();
     unawaited(_homePreferenceSubscription?.cancel());
     _homeScroll.dispose();
+    _embyCatalog?.dispose();
+    _savedEmbyCatalog?.dispose();
     _searchController.dispose();
     _searchFocusNode.removeListener(_onSearchFocusChanged);
     _searchFocusNode.dispose();
@@ -5933,6 +6538,7 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
     final config = ref.read(configRepositoryProvider).currentVodConfig;
     if (config.sites.isEmpty && config.lives.isEmpty) {
       _homeFeedRequest?.cancel();
+      _cancelHomeRowRequests();
       setState(() {
         _homeFeedIdentity = null;
         _homeFeedRequest = null;
@@ -5949,6 +6555,7 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
     if (!forceRefresh && !changed &&
         (_homeFeedReady || _homeFeedRequest != null)) return;
     _homeFeedRequest?.cancel();
+    _cancelHomeRowRequests();
     final request = SearchCancelToken();
     setState(() {
       _homeFeedIdentity = identity;
@@ -5978,11 +6585,14 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
         final categories = [for (final category in doubanCategories)
           VodCategory(id: category.id, name: category.name)];
         final rows = <String, List<VodItem>>{};
+        final pagination = <String, HomeCategoryPageState>{};
         List<VodItem>? billboard;
         Object? failure;
         void update() => publish(SiteHomeFeed(
-          categories: categories, rows: Map.unmodifiable(rows),
+          categories: categories,
+          rows: Map.unmodifiable(rows),
           recommendations: billboard ?? const [],
+          pagination: Map.unmodifiable(pagination),
         ));
         await Future.wait<void>([
           () async {
@@ -6002,6 +6612,10 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
               final page = await douban.fetchPage(category.id, start: 0,
                 count: _doubanPageSize, forceRefresh: forceRefresh);
               rows[category.id] = [for (final movie in page.items) movie.toVodItem()];
+              pagination[category.id] = HomeCategoryPageState(
+                nextCursor: page.nextStart,
+                hasMore: page.hasMore,
+              );
               update();
             } catch (error) {
               failure ??= error;
@@ -6028,19 +6642,160 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
     }
   }
 
-  Future<String?> _homepageStill(
+  void _cancelHomeRowRequests() {
+    for (final token in _homeRowRequests.values) {
+      token.cancel();
+    }
+    _homeRowRequests.clear();
+  }
+
+  /// 首页各分类横向轨道分页续载：支持豆瓣 5 类与普通站源分类轨道，不设条数/页数硬上限。
+  Future<void> _loadMoreHomeCategory(VodCategory category) async {
+    if (!mounted || category.id.isEmpty) return;
+    final identity = _homeFeedIdentity;
+    if (identity == null || identity != _homepageIdentity) return;
+    final current = _siteHomeFeed.pagination[category.id];
+    if (current == null || !current.hasMore || current.loadingMore) return;
+
+    final site = _homepageSite;
+    final douban = isBuiltinSite(site);
+    final token = SearchCancelToken();
+    _homeRowRequests.remove(category.id)?.cancel();
+    _homeRowRequests[category.id] = token;
+
+    bool accepts() =>
+        mounted &&
+        identical(_homeRowRequests[category.id], token) &&
+        !token.isCancelled &&
+        _homeFeedIdentity == identity &&
+        _homepageIdentity == identity;
+
+    void updateRow({
+      List<VodItem>? items,
+      required HomeCategoryPageState pageState,
+    }) {
+      final feed = _siteHomeFeed;
+      final nextRows = items == null
+          ? feed.rows
+          : Map<String, List<VodItem>>.unmodifiable({
+              ...feed.rows,
+              category.id: items,
+            });
+      final nextPagination = Map<String, HomeCategoryPageState>.unmodifiable({
+        ...feed.pagination,
+        category.id: pageState,
+      });
+      setState(() {
+        _siteHomeFeed = feed.copyWith(
+          rows: nextRows,
+          pagination: nextPagination,
+        );
+      });
+    }
+
+    updateRow(pageState: current.copyWith(loadingMore: true));
+
+    try {
+      if (douban) {
+        final page = await ref.read(doubanRepositoryProvider).fetchPage(
+          category.id,
+          start: current.nextCursor,
+          count: _doubanPageSize,
+        );
+        if (!accepts()) return;
+        final existing = _siteHomeFeed.rows[category.id] ?? const <VodItem>[];
+        final known = <String>{for (final item in existing) item.id};
+        final fresh = <VodItem>[
+          for (final item in page.items)
+            if (known.add(item.id)) item.toVodItem(),
+        ];
+        updateRow(
+          items: fresh.isEmpty ? existing : [...existing, ...fresh],
+          pageState: HomeCategoryPageState(
+            nextCursor: page.nextStart,
+            hasMore: page.hasMore && fresh.isNotEmpty,
+            loadingMore: false,
+          ),
+        );
+      } else {
+        final result = await ref.read(siteApiProvider).fetchCategory(
+          site,
+          categoryId: category.id,
+          page: current.nextCursor,
+          cancelToken: token,
+        );
+        if (!accepts()) return;
+        final existing = _siteHomeFeed.rows[category.id] ?? const <VodItem>[];
+        final seen = <String>{for (final item in existing) searchItemKey(item)};
+        final appended = <VodItem>[];
+        appendUniqueSearchItems(
+          appended,
+          seen,
+          [
+            for (final item in result.list)
+              item.copyWith(siteKey: site.key, siteName: site.name),
+          ],
+        );
+        final updated = appended.isEmpty ? existing : [...existing, ...appended];
+        updateRow(
+          items: updated,
+          pageState: HomeCategoryPageState(
+            nextCursor: current.nextCursor + 1,
+            hasMore: appended.isNotEmpty &&
+                SiteHomeFeed.declaresMorePages(result, updated.length),
+            loadingMore: false,
+          ),
+        );
+      }
+    } catch (error) {
+      if (!accepts()) return;
+      updateRow(pageState: current.copyWith(loadingMore: false));
+      showAppMessage('「${category.name}」加载更多失败：$error',
+          type: AppMessageType.error);
+    } finally {
+      if (identical(_homeRowRequests[category.id], token)) {
+        _homeRowRequests.remove(category.id);
+      }
+    }
+  }
+
+  Future<List<String>> _homepageStills(
       VodItem item, bool douban, TmdbPreferences prefs) async {
+    var tmdbTransientFailure = false;
     if (prefs.cinematic) {
       try {
-        final movie = await ref.read(tmdbRepositoryProvider).lookup(item, prefs);
-        final still = movie?.backdrop ?? movie?.backdropPreview;
-        if (still != null) return still;
+        final movie = await ref
+            .read(tmdbRepositoryProvider)
+            .lookup(item, prefs, throwOnTransientError: true);
+        final stills = movie?.preferredHeroBackdrops ?? const <String>[];
+        if (stills.isNotEmpty) return stills;
+      } on TmdbTransientException {
+        tmdbTransientFailure = true;
       } catch (_) {
         // The current source remains usable without TMDB artwork.
       }
     }
-    if (!douban || !mounted) return null;
-    return ref.read(doubanRepositoryProvider).stillUrlFor(item.id);
+    if (douban && mounted) {
+      final doubanStill =
+          (await ref.read(doubanRepositoryProvider).stillUrlFor(item.id))
+              ?.trim() ??
+          '';
+      if (doubanStill.isNotEmpty) return [doubanStill];
+    }
+    if (tmdbTransientFailure) {
+      throw const TmdbTransientException('TMDB 剧照暂不可用，等待退避重试');
+    }
+    return const [];
+  }
+
+  Future<String?> _homepageStill(
+      VodItem item, bool douban, TmdbPreferences prefs) async {
+    try {
+      final stills = await _homepageStills(item, douban, prefs);
+      return stills.firstOrNull;
+    } on TmdbTransientException {
+      return null;
+    }
   }
 
   /// 豆瓣片库的分类首屏；首页数据不参与此处翻页。
@@ -6185,7 +6940,8 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
       if (notification.depth == 0) {
         final height = NetflixHomeView.heroExtentOf(context,
             viewportHeight: notification.metrics.viewportDimension);
-        final past = notification.metrics.pixels >= height - kDesktopTitleBarHeight;
+        final past = notification.metrics.pixels >=
+            height - desktopTitleBarHeightOf(context);
         if ((_homeArtworkScrollOffset - notification.metrics.pixels).abs() >= 4) {
           _homeArtworkScrollOffset = notification.metrics.pixels;
           _syncSearchBridge();
@@ -6281,10 +7037,8 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
   /// 只认站源自己给出的信号：`pagecount > 当前页`，或声明了 `total`
   /// 且已展示条数还没到 `total`。两者都没声明就判到底 —— 宁可不翻，
   /// 也不要对着不支持 `pg` 的站源无限空转。
-  static bool _declaresMorePages(VodPageResult page, int shown) {
-    if (page.pageCount > page.page) return true;
-    return page.pageCount <= 1 && page.total > shown;
-  }
+  static bool _declaresMorePages(VodPageResult page, int shown) =>
+      SiteHomeFeed.declaresMorePages(page, shown);
 
   /// 首屏落地后重置分类页翻页状态。
   ///
@@ -6319,10 +7073,6 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
     if (category == null || category.id.isEmpty) return;
     final pageKey = _categoryPageKey;
     if (pageKey == null || pageKey != _categoryPageKeyFor(category)) return;
-    if (_categoryPage >= _maxCategoryPages) {
-      setState(() => _categoryHasMore = false);
-      return;
-    }
 
     final generation = _contentGeneration;
     final identity = _currentSiteIdentity();
@@ -6356,8 +7106,7 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
         _items = [..._items, ...appended];
         _categoryPage = requested;
         _categoryLoadingMore = false;
-        _categoryHasMore =
-            requested < _maxCategoryPages && _declaresMorePages(result, shown);
+        _categoryHasMore = _declaresMorePages(result, shown);
       });
       // 一次翻页可能还是撑不满一屏，继续补。
       _maybeFillCategoryPage();
@@ -6389,6 +7138,7 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
   /// - 当指定 category 时：拉取对应分类的视频数据并刷新瀑布流。
   Future<void> loadSiteData(
       {VodCategory? category,
+      SiteHomeFeed? visibleFeed,
       bool preserveCategories = false,
       bool forceRefresh = false,
       bool switchingSite = false}) async {
@@ -6578,11 +7328,18 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
         });
 
         VodPageResult catRes;
+        final home = _homepageCatalog;
         if (category.id.isNotEmpty) {
           catRes = await siteApi.fetchCategory(site,
               categoryId: category.id,
               extend: _filterExtendFor(category),
               cancelToken: cancelToken);
+        } else if (!forceRefresh && identical(visibleFeed, _siteHomeFeed) &&
+            identity != null && identity == _homeFeedIdentity &&
+            _homeFeedReady && _homeFeedRequest == null && _homeFeedError == null &&
+            home != null && home.list.isNotEmpty) {
+          // 仅从当前推荐行进入「查看全部」时沿用屏幕上的这一页。
+          catRes = home;
         } else {
           catRes = await siteApi.runForegroundJavaRequest(requestedSite, () => siteApi.fetchHome(requestedSite),
             operation: '重试 ${requestedSite.name}', isCancelled: () => !_acceptContent(generation, identity));
@@ -6625,10 +7382,11 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
     }
   }
 
-  /// 搜索：聚合开时逐站增量渲染（先完成先显示）；聚合关时仅检索当前站源（不受支持时明确提示且不发起请求）
+  /// TVBox 站点范围沿用搜索偏好，已登录的 Emby 并行参与同一轮搜索。
   Future<void> _handleSearch(String keyword,
       {bool forceAggregate = false, String? excludingSiteKey}) async {
     final query = keyword.trim();
+    if (query.isNotEmpty) _embyDetailGeneration++;
     unawaited(ref.read(detachedPlaybackCoordinatorProvider).synchronizeSearch().catchError((_) {}));
     if (query.isEmpty) {
       _clearSearchInput();
@@ -6648,8 +7406,10 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
     final isAggregate =
         forceAggregate || _isDoubanHome || settings.searchPreferences.aggregate;
     _cancelSearchStream();
+    final emby = _embySearchTarget = embySearchSite(ref.read(embyRepositoryProvider).current);
+    _searchEmbyVideos.clear();
     _cancelCategoryRequest();
-    _searchSeenKeys.clear();
+    _searchHitGroups = null;
     if (_searchScrollController.hasClients) _searchScrollController.jumpTo(0);
     _searchFirstHits.clear();
     _searchCompleted = 0;
@@ -6662,23 +7422,24 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
     setState(() {
       _libraryOpen = false;
       // 聚合搜索不再整块转圈：结果区边到边显示，进度由站点栏尾部胶囊承担
-      _isLoading = !isAggregate;
+      _isLoading = !isAggregate && emby == null;
       _errorMessage = null;
       _searchNotice = null;
       _selectedCategory = null;
       _searchSiteGroupKey = null;
       _isSearching = true;
-      _searchPending = isAggregate;
-      _searchIsAggregate = isAggregate;
+      _searchPending = _searchIsAggregate = isAggregate || emby != null;
       _items = [];
     });
 
     try {
       final searchEngine = ref.read(searchEngineProvider);
-      if (isAggregate) {
-        final targets = _aggregateSearchTargets(excludingSiteKey: excludingSiteKey);
+      final site = config.selectedSite;
+      if (isAggregate || emby != null) {
+        final targets = isAggregate ? _aggregateSearchTargets(excludingSiteKey: excludingSiteKey)
+            : [if (site != null && site.key != excludingSiteKey && searchEngine.supportsSearch(site)) site];
         final preferences = settings.searchPreferences;
-        if (targets.isEmpty &&
+        if (targets.isEmpty && emby == null &&
             preferences.aggregate &&
             preferences.aggregateSitesFor(config.currentConfigIdentity)?.isEmpty == true) {
           setState(() {
@@ -6691,14 +7452,15 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
         final cancelToken = SearchCancelToken(allowJavaFirewallRecovery: true);
         _searchCancelToken = cancelToken;
         _listenToSearch(
-          searchEngine.searchAllIncremental(targets, query, cancelToken: cancelToken),
+          searchWithEmby(engine: searchEngine, sites: targets, emby: emby,
+              repo: ref.read(embyRepositoryProvider), query: query, cancel: cancelToken,
+              videos: _searchEmbyVideos),
           generation: generation,
           identity: identity,
         );
         return;
       }
 
-      final site = config.selectedSite;
       if (site == null) {
         if (_acceptContent(generation, identity)) {
           setState(() {
@@ -6743,7 +7505,9 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
       unawaited(_handleSearch(_submittedSearch));
       return;
     }
-    final targets = [for (final entry in _failedSearchSites.values) entry.site];
+    final failed = _failedSearchSites.values.map((entry) => entry.site).toList();
+    final emby = failed.where((site) => identical(site, _embySearchTarget)).firstOrNull;
+    final targets = failed.where((site) => !identical(site, emby)).toList();
     _cancelSearchStream();
     final token = _searchCancelToken = SearchCancelToken(allowJavaFirewallRecovery: true);
     final generation = ++_contentGeneration;
@@ -6752,11 +7516,12 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
       _searchNotice = null;
       _searchPending = true;
       _searchCompleted = 0;
-      _searchTotal = targets.length;
+      _searchTotal = failed.length;
     });
     try {
-      _listenToSearch(ref.read(searchEngineProvider).searchAllIncremental(
-        targets, _submittedSearch, cancelToken: token), generation: generation,
+      _listenToSearch(searchWithEmby(engine: ref.read(searchEngineProvider), sites: targets,
+        emby: emby, repo: ref.read(embyRepositoryProvider), query: _submittedSearch,
+        cancel: token, videos: _searchEmbyVideos), generation: generation,
         identity: _currentSiteIdentity());
     } catch (error) {
       setState(() {
@@ -6781,12 +7546,14 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
     required int generation,
     required String? identity,
   }) {
-    final query = _submittedSearch;
+    final results = RankedSearchResults(_submittedSearch)..addAll(_items);
     _searchSub = stream.listen(
       (batch) {
         if (!_acceptContent(generation, identity)) return;
-        final ranked = mergeRankedSearchItems(_items, _searchSeenKeys, batch.items, query);
+        results.addAll(batch.items);
+        final ranked = results.items;
         if (ranked.length > _items.length) {
+          _searchHitGroups = null;
           final groupKey = searchSiteGroupKey(batch.items.first);
           _searchFirstHits.putIfAbsent(groupKey, () => _searchFirstHits.length);
         }
@@ -6839,7 +7606,7 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
     );
   }
 
-  TmdbCardPreview? _preloadCard(VodItem item, Site site) {
+  TmdbCardPreview? _preloadCard(VodItem item, Site? site) {
     _finishCardPreview(_cardPreview);
     if (_classicAppearance) return null;
     final prefs = ref.read(settingsRepositoryProvider).appearancePreferences.tmdb;
@@ -6848,7 +7615,7 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
     }
     final preview = _cardPreview = ref
         .read(tmdbRepositoryProvider)
-        .preloadCard(item, prefs, allowPosterOnly: !site.usesCompanion);
+        .preloadCard(item, prefs, allowPosterOnly: site?.usesCompanion != true);
     final pending = preview?.movie;
     if (preview != null && pending != null) {
       unawaited(pending.then((movie) {
@@ -6919,6 +7686,10 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
   Future<void> _onItemClicked(VodItem item, {bool fromFavorites = false}) async {
     if (_searchBusy) _stopSearch();
     if (_isSearching) _searchFocusNode.unfocus();
+    if (item.sourceType == VodSourceType.emby) {
+      await _openEmbyCard(item, fromFavorites: fromFavorites);
+      return;
+    }
     final hasFavoriteSite = fromFavorites && item.siteKey?.isNotEmpty == true;
     // 豆瓣首页是导航层：点片不进详情，直接拿片名去已启用站源全局搜索（§17）
     if ((_home ? isBuiltinSite(_homepageSite) : _isDoubanHome) &&
@@ -7273,6 +8044,15 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
 
   /// 原地刷新当前视图：文件夹浏览中刷新该层，否则重拉当前分类。
   void _reloadCurrentView() {
+    if (_isSearching && _embyCatalog != null) _exitSearchToCatalog();
+    if (_home || _libraryOpen) ref.read(embyRepositoryProvider).refreshed();
+    if (_libraryOpen) return;
+    if (_embyCatalog case final catalog?) {
+      catalog.repo.clearMediaCache();
+      catalog.repo.refreshed();
+      unawaited(catalog.refresh(keepRows: true));
+      return;
+    }
     _cardPreview?.cancel();
     _leaveCatalogDetail();
     final folder = _folderBrowserKey.currentState;
@@ -7361,25 +8141,26 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
   /// 同时记住起播来源：用户从选集里点某一集后，弹窗会先关闭、进入播放器；
   /// 退出播放器时应回到这个弹窗继续选集，而不是掉回首页。
   Future<void> _showDetailDialog(VodDetail detail, Site? site,
-      {TmdbCardPreview? preview, _PlaybackTitleMatch? played}) {
+      {TmdbCardPreview? preview, _PlaybackTitleMatch? played, TmdbRouteScope? reuseScope}) {
     return _showDetailDialogWithCurrentEpisode(
       detail,
       site,
       currentEpisodeForDetail(
         // 关播后会话已清空：优先用保留副本，同站同片才命中。
-        session: _lastPlayedSession ?? ref.read(activePlaybackSessionProvider),
+        session: _detailSession(ref.read(activePlaybackSessionProvider)),
         vodId: detail.item.id,
         siteKey: site?.key,
       ),
       preview: preview,
       played: played,
+      reuseScope: reuseScope,
     );
   }
 
   /// 打开弹窗并**显式**指定当前集：`null` 即零高亮，不再回落推断。
   Future<void> _showDetailDialogWithCurrentEpisode(
       VodDetail detail, Site? site, CurrentEpisode? currentEpisode,
-      {TmdbCardPreview? preview, _PlaybackTitleMatch? played}) {
+      {TmdbCardPreview? preview, _PlaybackTitleMatch? played, TmdbRouteScope? reuseScope, EmbyDetailBinding? emby}) {
     final classic = _classicAppearance;
     final repo = ref.read(configRepositoryProvider);
     final favoriteItem = site == null
@@ -7401,13 +8182,20 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
     final webPages = isMediaDetail && site != null && !_hasVodPlaybackOrShare(detail)
         ? siteDetailPageCandidates(site, detail.item.id)
         : const <Uri>[];
-    final history = latestHistoryForDetail(repo.historyRecords,
-        vodId: detail.item.id, siteKey: site?.key);
-    final enrichTmdb = initialPrefs.cinematic && cinematicDetails;
+    final owner = repo.currentConfigIdentity;
+    bool inCurrentConfig(HistoryRecord record) =>
+        record.configIdentity == null || record.configIdentity == owner;
+    final history = emby != null ? null : latestHistoryForDetail(
+      repo.historyRecords.where(inCurrentConfig), vodId: detail.item.id, siteKey: site?.key,
+    );
+    final needsFilm = emby == null || emby.native.needsMetadata(detail.item, emby.backdrop);
+    final needsEpisodes = emby == null || !classic && emby.data.missingEpisodes;
+    final canSupplement = cinematicDetails || emby != null && isMediaDetail;
+    final enrichTmdb = initialPrefs.cinematic && canSupplement && needsFilm;
     final initialTmdb = enrichTmdb ? ref.read(tmdbRepositoryProvider) : null;
     var detailScope = initialTmdb == null
         ? null
-        : TmdbImageRouter.shared.openScope(reuse: preview?.route);
+        : TmdbImageRouter.shared.openScope(reuse: preview?.route ?? reuseScope);
     TmdbMovie? displayedMatch = enrichTmdb &&
             _sameTitleMatch(played, detail.item, site?.key, initialPrefs)
         ? played!.movie
@@ -7482,7 +8270,7 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
         final mdblist = mdblistPrefs.ratingsEnabled && cinematicDetails
             ? detailRef.read(mdblistRepositoryProvider)
             : null;
-        final tmdb = prefs.cinematic && cinematicDetails
+        final tmdb = prefs.cinematic && canSupplement && (needsFilm || needsEpisodes)
           ? detailRef.read(tmdbRepositoryProvider)
           : null;
       final scope = tmdb == null
@@ -7495,41 +8283,68 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
         preloaded = null;
         displayedMatch = null;
       }
-      final records = detailRef.watch(historyProvider);
-      final playbackSession = detailRef.watch(activePlaybackSessionProvider) ?? _lastPlayedSession;
-      final latest = latestHistoryForDetail(records, vodId: detail.item.id, siteKey: site?.key) ?? history;
-      final episode = currentEpisodeForDetail(session: playbackSession,
+      if (emby != null) {
+        detailRef.watch(embyRepositoryProvider.select((r) => r.library.version));
+        emby.sync();
+        detailRef.listen(embyRepositoryProvider.select((repo) => repo.current), (_, account) {
+          if (account == emby.owner || !context.mounted) return;
+          if (classic) {
+            Navigator.of(context).maybePop();
+          } else {
+            _leaveCatalogDetail();
+          }
+        });
+      }
+      final records = emby?.presentation.records ??
+          detailRef.watch<List<HistoryRecord>>(historyProvider).where(inCurrentConfig);
+      final playbackSession = emby != null ? null :
+          _detailSession(detailRef.watch(activePlaybackSessionProvider));
+      final latest = emby != null ? emby.presentation.historySelection?.resumeRecord
+          : latestHistoryForDetail(records, vodId: detail.item.id, siteKey: site?.key) ?? history;
+      final episode = emby != null ? currentEpisode : currentEpisodeForDetail(session: playbackSession,
           vodId: detail.item.id, siteKey: site?.key) ?? currentEpisode;
       return VodDetailDialog(
         // Keep the mounted detail and update its playback data when the player closes.
         // 原地换站时重建详情状态，不能沿用另一站的收藏、选集和分享链接。
         key: ValueKey(favoriteItem.favoriteIdentity),
         detail: detail,
+        nativeDetail: emby?.native,
         siteDetailPages: webPages,
-        isFavorite: repo.isFavorite(favoriteItem),
+        sourceLabel: emby == null ? null : 'Emby',
+        posterImage: emby?.poster,
+        backdropImage: emby?.backdrop,
+        extraActions: emby?.actions,
+        isFavorite: emby?.favorite ?? repo.isFavorite(favoriteItem),
         currentEpisode: episode,
         lastWatched: latest,
-        historySelection: latest == null ? null : _locateHistorySelection(detail, latest),
-        episodeHistory: [for (final record in records)
+        historySelection: emby != null ? emby.presentation.historySelection
+            : latest == null ? null : _locateHistorySelection(detail, latest),
+        episodeHistory: emby?.presentation.records ?? [for (final record in records)
           if (record.vodId == detail.item.id && record.siteKey == site?.key) record],
         failedLines: playbackSession != null && playbackSession.item.id == detail.item.id &&
             playbackSession.site?.key == site?.key ? playbackSession.failedLines : const {},
-        onResumeHistory: _resumeHistoryRecord,
+        onResumeHistory: emby == null ? _resumeHistoryRecord : emby.resume,
         cachedCinematicMetadata: displayedMatch ??= tmdb?.cachedForDetail(
             favoriteItem, prefs, sources: detail.sources),
-        loadCinematicMetadata: tmdb == null
+        loadCinematicMetadata: tmdb == null || !needsFilm
             ? null
             : (cancel) => loadMetadata(tmdb, prefs, cancel, scope),
-        reloadCinematicMetadata: tmdb == null
+        reloadCinematicMetadata: tmdb == null || !needsFilm
             ? null
             : (cancel) => loadMetadata(tmdb, prefs, cancel, scope, refresh: true),
-        loadCinematicSeason: tmdb == null
+        loadCinematicSeason: tmdb == null || !needsEpisodes
             ? null
             : (id, season, cancel) =>
                 tmdb.loadSeasonEpisodes(id, season, prefs, cancel: cancel, scope: scope),
-        loadCinematicSeries: tmdb == null
+        loadCinematicSeries: tmdb == null || !needsEpisodes
             ? null
-            : (cancel, onMatched) => tmdb.lookupEpisodeSeries(
+            : (cancel, onMatched) {
+              final series = emby?.data.video;
+              if (series != null && series.type == 'Series' && series.tmdbId > 0) {
+                return Future<TmdbSeriesIdentity?>.value((id: series.tmdbId,
+                    seasonNumbers: emby!.native.seasonNumbers.values.toSet().toList()));
+              }
+              return tmdb.lookupEpisodeSeries(
                 favoriteItem,
                 prefs,
                 sources: detail.sources,
@@ -7544,17 +8359,18 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
                   }
                 },
                 scope: scope,
-              ),
+              );
+            },
         cinematicEpisodeStill: episodeCache == null
             ? null
             : (url) => tmdbEpisodeStillImage(url, episodeCache, scope: scope),
-        cinematicPreferences: prefs.cinematic && cinematicDetails ? prefs : null,
+        cinematicPreferences: tmdb == null ? null : prefs,
         tmdbScope: scope,
-        loadDoubanMetadata: cinematicDetails
+        loadDoubanMetadata: cinematicDetails && emby == null
             ? (cancel) => ref.read(doubanRepositoryProvider)
                 .detailMetadataFor(detail.item, cancel: cancel)
             : null,
-        loadDoubanBackdrops: cinematicDetails
+        loadDoubanBackdrops: cinematicDetails && emby == null
             ? (subject, cancel) => ref.read(doubanRepositoryProvider)
                 .detailBackdropsFor(subject, cancel: cancel)
             : null,
@@ -7578,6 +8394,18 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
           if (!configStillMatches()) {
             return CrossSiteDetailSearchResult(status: CrossSiteSearchStatus.cancelled);
           }
+          final cacheKey = (favoriteItem.siteKey, detail.item.id);
+          final cached = _detailSiteChoices[cacheKey];
+          if (cached != null &&
+              identical(cached.configuration, sourceConfig) &&
+              cached.allowedSiteKeys.length == allowedSiteKeys.length &&
+              cached.allowedSiteKeys.containsAll(allowedSiteKeys) &&
+              cached.result.status == CrossSiteSearchStatus.completed &&
+              DateTime.now().difference(cached.cachedAt) < const Duration(minutes: 10)) {
+            _detailSiteChoices.remove(cacheKey);
+            _detailSiteChoices[cacheKey] = cached;
+            return cached.result;
+          }
           final result = await detailSearch.searchDetailCandidates(
             target: target.copyWith(siteKey: favoriteItem.siteKey),
             configuredSites: sourceConfig.sites,
@@ -7590,10 +8418,15 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
           }
           if (!token.isCancelled && result.status != CrossSiteSearchStatus.cancelled) {
             _detailSiteChoices.removeWhere((_, entry) => !identical(entry.configuration, sourceConfig));
+            _detailSiteChoices.remove(cacheKey);
             if (_detailSiteChoices.length >= 16) _detailSiteChoices.remove(_detailSiteChoices.keys.first);
-            _detailSiteChoices[(favoriteItem.siteKey, detail.item.id)] =
-                _DetailSiteCandidates(sourceConfig,
-                    target.copyWith(siteKey: favoriteItem.siteKey), result.candidates);
+            _detailSiteChoices[cacheKey] = _DetailSiteCandidates(
+              sourceConfig,
+              target.copyWith(siteKey: favoriteItem.siteKey),
+              result,
+              Set<String>.unmodifiable(allowedSiteKeys),
+              DateTime.now(),
+            );
           }
           return result;
         },
@@ -7613,7 +8446,7 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
           }
         },
         onOpenUrl: ref.read(installerLauncherProvider).openUrl,
-        onToggleFavorite: () async {
+        onToggleFavorite: emby != null ? emby.toggleFavorite : () async {
           try {
             await repo.toggleFavorite(favoriteItem);
             return null;
@@ -7623,9 +8456,10 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
             return '收藏保存失败，请稍后重试';
           }
         },
-        onPlayEpisode: (selection) {
+        onPlayEpisode: emby != null ? emby.select : (selection) {
           _playbackOriginDetail = detail;
           _playbackOriginSite = site;
+          _playbackOriginTmdbScope = detailScope;
           final matched = displayedMatch;
           ref.read(_playbackTitleMatchProvider.notifier).state = matched == null
               ? null : (item: detail.item, siteKey: site?.key, settings: prefs,
@@ -7644,22 +8478,47 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
   /// 播放器退出后恢复「选集弹窗」。只对「从详情弹窗起播」的会话生效；
   /// 从历史/直播等入口起播时来源为空，行为与以前一致（回主视图）。
   Future<void> _restorePlaybackOriginDetail() async {
+    final origin = _embyOrigin;
+    if (origin != null) {
+      _embyOrigin = null;
+      final pending = ref.read(_playbackDetailReturnPendingProvider.notifier);
+      pending.state = true;
+      try {
+        await Future<void>.delayed(Duration.zero);
+        if (mounted && ref.read(embyRepositoryProvider).current?.key == origin.owner &&
+            ref.read(activePlaySpecProvider) == null &&
+            ref.read(playbackIntentProvider) == null) {
+          await _showEmbyDetail(origin.card, selectedId: origin.selected, cachedDetail: origin.detail);
+        }
+      } finally {
+        if (pending.mounted) pending.state = false;
+      }
+      return;
+    }
     final detail = _playbackOriginDetail;
     if (detail == null || _restoringDetailDialog) return;
     final site = _playbackOriginSite;
+    final reuseScope = _playbackOriginTmdbScope;
     final played = ref.read(_playbackTitleMatchProvider);
-    ref.read(_playbackTitleMatchProvider.notifier).state = null;
     _playbackOriginDetail = null;
     _playbackOriginSite = null;
-    if (_cinematicPage != null) return;
+    _playbackOriginTmdbScope = null;
+    ref.read(_playbackTitleMatchProvider.notifier).state = null;
     _restoringDetailDialog = true;
+    final pending = ref.read(_playbackDetailReturnPendingProvider.notifier);
+    pending.state = true;
     try {
-      // 等播放器层先完成一次重建，避免与「隐藏播放器」抢同一帧
+      // 播放层先完成隐藏并恢复详情，交接期间不露出目录分类条。
       await Future<void>.delayed(Duration.zero);
-      if (!mounted || ref.read(activePlaySpecProvider) != null ||
-          ref.read(playbackIntentProvider) != null) return;
-      unawaited(_showDetailDialog(detail, site, played: played));
+      if (!mounted ||
+          ref.read(activePlaySpecProvider) != null ||
+          ref.read(playbackIntentProvider) != null ||
+          _cinematicPage != null) {
+        return;
+      }
+      await _showDetailDialog(detail, site, played: played, reuseScope: reuseScope);
     } finally {
+      if (pending.mounted) pending.state = false;
       _restoringDetailDialog = false;
     }
   }
@@ -7754,15 +8613,86 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
     );
   }
 
-  Future<void> _resumeHistoryRecord(HistoryRecord record) async {
-    final detached = ref.read(detachedPlaybackCoordinatorProvider);
-    if (await detached.focusMatching(record.configIdentity ?? ref.read(configRepositoryProvider).currentConfigIdentity,
-        record.siteKey, record.vodId) || !mounted) return;
+  Future<void> _searchHistoryInCurrentConfig(
+    HistoryRecord record,
+    ConfigRepository repo,
+    bool Function() isStale,
+  ) async {
+    final config = repo.currentVodConfig;
+    final target = VodItem(id: '', name: record.vodName, pic: '');
+    final service = CrossSiteSearchService(
+      searchEngine: ref.read(searchEngineProvider),
+      siteApi: ref.read(siteApiProvider),
+    );
+    bool allowed(Site site) => !isStale() &&
+        _aggregateSearchTargets().any((current) => identical(current, site));
+
+    final choice = await showHistoryResumeDialog(
+      context: context,
+      repository: repo,
+      record: record,
+      search: (token) async {
+        if (isStale()) {
+          return CrossSiteDetailSearchResult(status: CrossSiteSearchStatus.cancelled);
+        }
+        final sites = _aggregateSearchTargets();
+        final result = await service.searchDetailCandidates(
+          target: target,
+          configuredSites: config.sites,
+          allowedSiteKeys: sites.map((site) => site.key).toSet(),
+          excludeCurrentSiteKey: false,
+          cancelToken: token,
+          budget: sites.any((site) => site.usesCompanion)
+              ? SearchEngine.companionSiteTimeout : SearchEngine.siteTimeout,
+        );
+        return isStale() ? CrossSiteDetailSearchResult(
+          status: CrossSiteSearchStatus.cancelled,
+        ) : result;
+      },
+      load: (candidate, token) async {
+        if (!allowed(candidate.site)) return null;
+        final detail = await service.loadDetailCandidate(
+          target: target,
+          candidate: candidate,
+          excludeCurrentSiteKey: false,
+          cancelToken: token,
+        );
+        return allowed(candidate.site) ? detail : null;
+      },
+    );
+    if (choice == null || !allowed(choice.site)) return;
     ref.read(_playbackTitleMatchProvider.notifier).state = null;
+    _playbackOriginDetail = choice.detail;
+    _playbackOriginSite = choice.site;
+    _playbackOriginTmdbScope = null;
+    await startEpisodePlaybackWithIntent(
+      ref, choice.detail.item, choice.selection, targetSite: choice.site,
+    );
+  }
+
+  Future<void> _resumeHistoryRecord(HistoryRecord record) async {
+    if (record.isEmby) {
+      final activity = ref.read(_embyActivityProvider);
+      if (record.siteKey != 'emby:${activity.ownerKey}') return;
+      final video = activity.videos[record.vodId];
+      if (video != null) await _openEmbyActivity(video);
+      return;
+    }
+    final detached = ref.read(detachedPlaybackCoordinatorProvider);
     final repo = ref.read(configRepositoryProvider);
     final isPlaybackStale = _playbackRequestStaleGuard(ref);
     final generation = _contentGeneration;
     bool isStale() => generation != _contentGeneration || isPlaybackStale();
+    if (needsHistorySearch(record, repo.currentConfigIdentity, repo.currentVodConfig)) {
+      await _searchHistoryInCurrentConfig(record, repo, isStale);
+      return;
+    }
+    if (await detached.focusMatching(
+          record.configIdentity ?? repo.currentConfigIdentity, record.siteKey, record.vodId,
+        ) || isStale()) {
+      return;
+    }
+    ref.read(_playbackTitleMatchProvider.notifier).state = null;
     Site? site;
     if (record.siteKey != null && record.siteKey!.isNotEmpty) {
       final matches =
@@ -7803,6 +8733,7 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
           // 退出播放器后回到「选集详情」而不是首页。
           _playbackOriginDetail = detail;
           _playbackOriginSite = site;
+          _playbackOriginTmdbScope = null;
           await startEpisodePlaybackWithIntent(
             ref,
             historyPushShare(record.vodId) == null ? detail.item : detail.item.copyWith(name: record.vodName),
@@ -7819,6 +8750,7 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
     }
     _playbackOriginDetail = null;
     _playbackOriginSite = null;
+    _playbackOriginTmdbScope = null;
 
     MediaPlaySpec? resolvedSpec;
     if (record.episodeUrl.isNotEmpty) {
@@ -7893,6 +8825,7 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
   }
 
   Future<void> _showLiveWorkspace() async {
+    _leaveEmbyCatalog();
     _searchFocusNode.unfocus();
     _leaveCatalogDetail();
     _liveFavoriteGeneration++;
@@ -8161,20 +9094,29 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
   @override
   Widget build(BuildContext context) {
     final page = _cinematicPage;
+    final detailReturnPending = ref.watch(_playbackDetailReturnPendingProvider);
     return IndexedStack(
       sizing: StackFit.expand,
       index: page == null ? 0 : 1,
       children: [
-        Padding(
-          padding: EdgeInsets.only(top: DesktopWindowFrame.detailOriginInsetOf(context)),
-          child: _buildCatalog(context),
+        Offstage(
+          offstage: detailReturnPending,
+          child: ExcludeFocus(
+            excluding: detailReturnPending,
+            child: TickerMode(
+              enabled: !detailReturnPending,
+              child: Padding(
+                padding: EdgeInsets.only(top: DesktopWindowFrame.detailOriginInsetOf(context)),
+                child: _buildCatalog(context),
+              ),
+            ),
+          ),
         ),
         if (page != null)
           NotificationListener<DetailArtworkPaletteChanged>(
             onNotification: (event) {
-              if (identical(_cinematicPage, page) &&
-                  _detailArtworkSample != event.regions) {
-                setState(() => _detailArtworkSample = event.regions);
+              if (identical(_cinematicPage, page)) {
+                _detailArtworkSample.value = event.regions;
               }
               return true;
             },
@@ -8182,7 +9124,9 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
               onNotification: (event) {
                 if (identical(_cinematicPage, page) &&
                     _detailArtwork != event.visible) {
-                  setState(() => _detailArtwork = event.visible);
+                  _detailArtwork = event.visible;
+                  _syncSearchBridge(immediate: true);
+                  WidgetsBinding.instance.ensureVisualUpdate();
                 }
                 return true;
               },
@@ -8197,7 +9141,13 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
     ref.listen<int>(playbackDetailSiteRequestProvider, (_, __) {
       unawaited(_openRandomPlaybackSite());
     });
-    ref.listen<Site?>(currentSiteProvider, (_, __) => _synchronizeSite());
+    ref.listen<Site?>(currentSiteProvider, (before, after) {
+      if (_embyCatalog != null && before?.key != after?.key && after != null) {
+        _returnToSiteCatalog();
+      } else {
+        _synchronizeSite();
+      }
+    });
     ref.listen<VodConfig>(vodConfigProvider, (_, __) {
       _synchronizeSite();
       _syncHomepage();
@@ -8205,7 +9155,15 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
     });
     // §15：保留最近一次播放会话，供关播后 / 重新打开详情时判定当前集。
     ref.listen<PlaybackSession?>(activePlaybackSessionProvider, (_, next) {
-      if (next != null) _lastPlayedSession = next;
+      if (next == null) return;
+      if (next.item.sourceType != VodSourceType.emby) {
+        _lastPlayedSession = next;
+        _lastPlayedConfig = ref.read(configRepositoryProvider).currentConfigIdentity;
+      } else if (!next.switching && _embyOrigin != null) {
+        final origin = _embyOrigin!;
+        final selected = Uri.decodeComponent(next.episodes[next.index].url.substring('emby:'.length));
+        _embyOrigin = (card: origin.card, owner: origin.owner, selected: selected, detail: origin.detail);
+      }
     });
     // 设置「分类页筛选条默认展开」一改，丢掉页面上的临时展开 / 收起，按新默认显示。
     ref.listen<AsyncValue<SearchPreferences>>(searchPreferencesProvider,
@@ -8214,6 +9172,14 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
       final after = next.valueOrNull?.filterBarExpanded;
       if (before != null && after != null && before != after) {
         setState(() => _filterBarExpandedOverride = null);
+      }
+    });
+    ref.listen<AsyncValue<AppearancePreferences>>(appearancePreferencesProvider,
+        (previous, next) {
+      final before = previous?.valueOrNull?.embyContinueExpanded;
+      final after = next.valueOrNull?.embyContinueExpanded;
+      if (before != null && after != null && before != after) {
+        setState(() => _embyContinueCollapsedOverride = null);
       }
     });
     ref.listen<PlaybackIntent?>(playbackIntentProvider, (previous, next) {
@@ -8237,6 +9203,19 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
       if (next != null) _ensureProxyRecovery();
     });
 
+    ref.listen(_embyOpenProvider, (_, _) => _openEmby());
+    ref.listen(_tvBoxCatalogOpenProvider, (_, _) => _returnToSiteCatalog());
+    ref.listen(embyRepositoryProvider.select((repo) => repo.current), (before, after) {
+      _embyOrigin = null;
+      _searchEmbyVideos.clear();
+      _embyDetailGeneration++;
+      _embyViewStates.clear();
+      ref.read(_embySelectedVersionsProvider.notifier).state = const {};
+      _savedEmbyCatalog?.dispose();
+      _savedEmbyCatalog = null;
+      if (after?.loggedIn != true) _preferEmbyCatalog = false;
+      if (_isSearching) _exitSearchToCatalog();
+    });
     ref.listen(settingsPageOpenProvider, (_, _) => _syncSearchBridge());
     final config = ref.watch(vodConfigProvider);
     _syncSearchBridge();
@@ -8253,7 +9232,8 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
         if (_isSearching) destination,
       ],
     );
-    final welcome = !_liveNavigationActive && !_libraryOpen &&
+    final welcome = !_liveNavigationActive && !_libraryOpen && !_isSearching &&
+        _embyCatalog == null && !ref.watch(_embyConnectedProvider) &&
         config.sites.isEmpty && config.lives.isEmpty;
     if (!_classicAppearance || welcome) return child;
     return ClassicDesktopLayout(
@@ -8278,7 +9258,7 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
 
     // 搜索态：由结果本地派生站点分组与筛选；非搜索态保持原分类内容。
     final hitGroups = _isSearching
-        ? groupSearchResultsBySite(_items, firstHitOrder: _searchFirstHits)
+        ? (_searchHitGroups ??= groupSearchResultsBySite(_items, firstHitOrder: _searchFirstHits))
         : const <SearchSiteGroup>[];
     final hitKeys = hitGroups.map((group) => group.key).toSet();
     final searchSiteGroups = [
@@ -8292,9 +9272,14 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
             searchSiteGroups.any((group) => group.key == _searchSiteGroupKey)
         ? _searchSiteGroupKey
         : null;
-    final visibleItems = _isSearching
-        ? filterSearchResultsBySite(_items, activeSearchSiteKey)
-        : _items;
+    final filtered = _isSearching ? filterSearchResultsBySite(_items, activeSearchSiteKey) : _items;
+    final visibleItems = !_isSearching || _searchEmbyVideos.isEmpty ? filtered : [
+      for (final item in filtered)
+        if (item.sourceType == VodSourceType.emby && _searchEmbyVideos.containsKey(item.id))
+          embyCatalogCard(ref.read(embyRepositoryProvider).library.apply(_searchEmbyVideos[item.id]!),
+              item.siteKey!.substring(5))
+        else item,
+    ];
     // 分类筛选（待办第 20 条）：搜索态与豆瓣首页不显示。
     final currentFilters = _isSearching || _isDoubanHome
         ? const <VodFilter>[]
@@ -8306,10 +9291,15 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
     final filterBarExpanded =
         _filterBarExpandedOverride ?? searchPrefs.filterBarExpanded;
 
-    if (!_libraryOpen && config.sites.isEmpty && config.lives.isEmpty) {
+    final emby = _isSearching ? null : _embyCatalog;
+    final activity = ref.watch(_embyActivityProvider);
+    if (emby == null && !_isSearching && !_libraryOpen && config.sites.isEmpty &&
+        config.lives.isEmpty && activity.history.isEmpty) {
       final hasLibrary = ref.watch(historyProvider).isNotEmpty || ref.watch(favoritesProvider).isNotEmpty ||
-          ref.watch(liveFavoritesProvider).isNotEmpty;
+          ref.watch(liveFavoritesProvider).isNotEmpty || activity.favorites.isNotEmpty;
       return CurtainWelcome(onConfigure: () => showConfigDialog(context, ref),
+          onEmby: _connectEmby,
+          embyConnected: ref.watch(embyRepositoryProvider.select((r) => r.current?.loggedIn == true)),
           onLive: _showLiveWorkspace, onPush: _showPushDialog, onLibrary: hasLibrary ? () => _navigate(CurtainDestination.library) : null);
     }
     if (_libraryOpen) {
@@ -8319,24 +9309,30 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
       final site = _homepageSite;
       final douban = isBuiltinSite(site);
       final feed = _siteHomeFeed;
-      final history = ref.watch(historyProvider);
-      final store = history.isEmpty ? null : ref.watch(watchSnapshotStoreProvider);
-      final configIdentity = ref.read(configRepositoryProvider).currentConfigIdentity;
+      final localHistory = ref.watch(historyProvider);
+      final history = activity.withHistory(localHistory);
       final tmdbPrefs = ref.watch(appearancePreferencesProvider.select(
             (value) => value.valueOrNull?.tmdb,
           )) ?? ref.read(settingsRepositoryProvider).appearancePreferences.tmdb;
 
-      Widget home() => NetflixHomeView(
+      final home = NetflixHomeView(
         key: PageStorageKey(_homepageIdentity),
         categoryItemsMap: feed.rows,
         categories: feed.categories,
         billboardItems: feed.recommendations,
+        categoryHasMore: {
+          for (final entry in feed.pagination.entries)
+            entry.key: entry.value.hasMore,
+        },
+        categoryLoadingMore: {
+          for (final entry in feed.pagination.entries)
+            if (entry.value.loadingMore) entry.key,
+        },
+        onLoadMoreCategory: _loadMoreHomeCategory,
         siteName: site.name,
         history: history,
-        historyImageFor: (record) {
-          final file = store?.fileFor(configIdentity, record);
-          return file == null ? null : FileImage(file);
-        },
+        configIdentity: ref.read(configRepositoryProvider).currentConfigIdentity,
+        watchArtwork: history.isEmpty ? null : _watchArtwork(ref, activity),
         loadResumePoster: (siteKey, vodId) =>
             _resumePosters.load(config, siteKey, vodId),
         onResume: _resumeHistoryRecord,
@@ -8361,9 +9357,10 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
           });
           final repo = ref.read(configRepositoryProvider);
           if (repo.selectedSite != site) repo.selectSite(site);
-          unawaited(loadSiteData(category: category, preserveCategories: true));
+          unawaited(loadSiteData(category: category, preserveCategories: true,
+            visibleFeed: feed));
         },
-        stillUrlFor: (item) => _homepageStill(item, douban, tmdbPrefs),
+        stillUrlsFor: (item) => _homepageStills(item, douban, tmdbPrefs),
         stillScope: tmdbPrefs,
         synopsisFor: douban ? (item) => ref.read(doubanRepositoryProvider).introFor(item.id) : null,
         imageProviderFor: douban ? _doubanPosterFor : null,
@@ -8373,10 +9370,7 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
       );
       return KeyedSubtree(
         key: const ValueKey('main-catalog-content'),
-        child: store == null ? home() : ValueListenableBuilder<int>(
-          valueListenable: store.revision,
-          builder: (_, _, _) => home(),
-        ),
+        child: home,
       );
     }
 
@@ -8385,8 +9379,30 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
         loadCandidates: _loadRatingCandidates, onOpen: _openRatingPick);
     final filtersActive = currentFilterSelection.isNotEmpty;
     final canRetrySearch = _isSearching && !_searchBusy && _searchFailed > 0;
-    final results = CurtainCatalogResults(
+    final results = emby != null ? CurtainCatalogResults(
+      items: emby.items, onItem: _onItemClicked,
+      imageProviderFor: (item) => embyArtwork(emby.repo, emby.videoFor(item)),
+      loading: emby.loading, loadingMore: emby.loadingMore, error: emby.error,
+      list: _catalogList, onListChanged: (value) => setState(() => _catalogList = value),
+      emptyTitle: !emby.connected ? '请登录 Emby' : emby.query != null ? '没有找到相关影片' : emby.hasActiveFilters ? '当前筛选条件下暂无内容' : '此分类暂无内容',
+      emptyIcon: Icons.video_library_outlined,
+      emptyAction: !emby.connected ? '管理账号' : emby.query != null ? '清空搜索' : emby.hasActiveFilters ? '清除筛选' : '刷新',
+      onEmptyAction: !emby.connected ? _connectEmby : emby.query != null ? _backInEmby : emby.hasActiveFilters ? () => unawaited(emby.resetFilters()) : _reloadCurrentView,
+      onRetry: _reloadCurrentView, scrollController: _gridScrollController,
+      onScroll: (event) {
+        if (event.metrics.axis == Axis.vertical && event.metrics.extentAfter < 320) {
+          unawaited(emby.more());
+        }
+        return false;
+      },
+    ) : CurtainCatalogResults(
       items: visibleItems,
+      imageProviderFor: !_isSearching ? null : (item) {
+        if (item.sourceType != VodSourceType.emby) return null;
+        final repo = ref.read(embyRepositoryProvider);
+        if (item.siteKey != 'emby:${repo.current?.key}') return null;
+        return embyArtwork(repo, _searchEmbyVideos[item.id]);
+      },
       onItem: _onItemClicked,
       onItemSearch: _searchCatalogItem,
       loading: _isLoading,
@@ -8442,18 +9458,75 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
         onRetry: _searchBusy || _searchFailed == 0 ? null : _retryFailedSearch,
       );
     } else {
+      final embyContinue = emby != null &&
+              emby.connected &&
+              !emby.inSubfolder &&
+              emby.query == null
+          ? activity.continueWatching
+          : const <HistoryRecord>[];
+      final embyContinueExpandedDefault = ref.watch(
+            appearancePreferencesProvider
+                .select((value) => value.valueOrNull?.embyContinueExpanded),
+          ) ??
+          ref
+              .read(settingsRepositoryProvider)
+              .appearancePreferences
+              .embyContinueExpanded;
+      final embyContinueCollapsed =
+          _embyContinueCollapsedOverride ?? !embyContinueExpandedDefault;
+      final Widget? embyBeforeCategories =
+          emby != null && emby.connected && embyContinue.isNotEmpty
+          ? EmbyContinueStrip(
+              repo: emby.repo,
+              records: embyContinue,
+              videos: activity.videos,
+              collapsed: embyContinueCollapsed,
+              onToggle: () => setState(
+                () => _embyContinueCollapsedOverride = !embyContinueCollapsed,
+              ),
+              onResume: _resumeHistoryRecord,
+            )
+          : null;
+      final Widget? embyBeforeResults = emby != null && emby.connected
+          ? EmbyBreadcrumbBar(
+              catalog: emby,
+              onBack: _backInEmby,
+              onRoot: () => unawaited(emby.clearFolders()),
+              onCrumb: (index) => unawaited(emby.popToBreadcrumb(index)),
+              onResetFilters: () => unawaited(emby.resetFilters()),
+            )
+          : null;
       content = CurtainBrowsePage(
-        sourceName: _homeCollectionOpen || site == null || !isBuiltinSite(site)
-            ? site?.name : null, categories: _categories, categoryId: _selectedCategory?.id,
+        key: emby == null ? null : PageStorageKey((_embyAccountKey, emby.location)),
+        sourceName: emby != null ? null : _homeCollectionOpen || site == null || !isBuiltinSite(site)
+            ? site?.name : null,
+        sourceControl: _homeCollectionOpen ? null : _embySourceControl(config),
+        beforeCategories: embyBeforeCategories,
+        beforeResults: embyBeforeResults,
+        categories: emby?.categories ?? _categories,
+        categoryId: emby == null ? _selectedCategory?.id : emby.activeCategoryId,
         categoryScroll: _categoryScrollController,
         onCategory: (category) {
           _searchController.clear();
+          if (emby != null) {
+            unawaited(emby.selectCategory(category.id));
+            return;
+          }
           unawaited(loadSiteData(category: category, preserveCategories: true));
         },
-        filters: currentFilters, selection: currentFilterSelection,
-        filtersExpanded: filterBarExpanded,
-        onToggleFilters: () => setState(() => _filterBarExpandedOverride = !filterBarExpanded),
-        onFilters: _onFilterChanged, results: results, ratingPick: ratingPick,
+        filters: emby == null ? currentFilters : emby.filterDefinitions,
+        selection: emby == null ? currentFilterSelection : emby.filterSelection,
+        filtersExpanded: emby == null ? filterBarExpanded : _embyFiltersExpanded,
+        onToggleFilters: () => setState(() {
+          if (emby != null) {
+            _embyFiltersExpanded = !_embyFiltersExpanded;
+          } else {
+            _filterBarExpandedOverride = !filterBarExpanded;
+          }
+        }),
+        onFilters: emby == null ? _onFilterChanged : (next) => unawaited(emby.setFilters(next)),
+        results: results,
+        ratingPick: emby == null ? ratingPick : const SizedBox.shrink(),
         onRefresh: _reloadCurrentView,
         onBackToRecommendations: _classicAppearance && _homeCollectionOpen ? _returnHome : null,
         onSource: _homeCollectionOpen ? null

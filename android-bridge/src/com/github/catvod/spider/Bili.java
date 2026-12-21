@@ -325,8 +325,10 @@ public class Bili extends Spider {
             throw new IllegalArgumentException("Bilibili 播放 ID 格式无效");
         }
         if (cid <= 0) throw new IllegalStateException("Bilibili 未返回可播放分 P");
+        String biliCookie = com.fongmi.companion.CloudAccountRegistry.cookieFor("bilibili");
+        int qn = (biliCookie != null && !biliCookie.isEmpty()) ? 80 : 64;
         JSONObject playback = requestData("/x/player/playurl?" + query + "&cid=" + cid
-                + "&qn=64&fnval=1&fnver=0&fourk=0");
+                + "&qn=" + qn + "&fnval=1&fnver=0&fourk=0");
         JSONArray urls = playback.optJSONArray("durl");
         if (urls == null || urls.length() == 0) {
             throw new IllegalStateException("Bilibili 未返回直连媒体，可能需要登录或该视频不可播放");
@@ -381,6 +383,10 @@ public class Bili extends Spider {
         Map<String, String> h = new HashMap<>();
         h.put("User-Agent", Util.CHROME);
         h.put("Referer", "https://www.bilibili.com");
+        String cookie = com.fongmi.companion.CloudAccountRegistry.cookieFor("bilibili");
+        if (cookie != null && !cookie.isEmpty()) {
+            h.put("Cookie", cookie);
+        }
         return h;
     }
 }

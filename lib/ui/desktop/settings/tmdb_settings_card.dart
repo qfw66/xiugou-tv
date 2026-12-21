@@ -23,8 +23,8 @@ class TmdbSettingsCard extends StatefulWidget {
 class _TmdbSettingsCardState extends State<TmdbSettingsCard> {
   late final _key = TextEditingController(text: widget.preferences.apiKey);
   bool _saving = false;
+  bool _obscureKey = true;
   String? _error, _feedback;
-
   @override
   void dispose() {
     _key.dispose();
@@ -117,9 +117,16 @@ class _TmdbSettingsCardState extends State<TmdbSettingsCard> {
                   label: '个人 TMDB API Key',
                   child: TextField(
                     controller: _key,
-                    obscureText: true,
+                    obscureText: _obscureKey,
                     autocorrect: false,
                     enableSuggestions: false,
+                    enableIMEPersonalizedLearning: false,
+                    style: TextStyle(
+                      fontFamily: AppType.monoFamily,
+                      fontFamilyFallback: AppType.monoFallback,
+                      fontSize: AppType.label,
+                      color: context.palette.t1,
+                    ),
                     onSubmitted: (_) => _save(applyKey: true),
                     onChanged: (_) {
                       if (_feedback != null || _error != null) {
@@ -130,9 +137,21 @@ class _TmdbSettingsCardState extends State<TmdbSettingsCard> {
                       }
                     },
                     decoration: InputDecoration(
+                      labelText: 'TMDB v3 API Key',
                       hintText: '32 位 v3 API Key',
                       errorText: _error,
                       errorMaxLines: 3,
+                      suffixIcon: IconButton(
+                        tooltip: _obscureKey ? '显示密钥' : '隐藏密钥',
+                        onPressed: () =>
+                            setState(() => _obscureKey = !_obscureKey),
+                        icon: Icon(
+                          _obscureKey
+                              ? Icons.visibility_outlined
+                              : Icons.visibility_off_outlined,
+                          size: 18,
+                        ),
+                      ),
                     ),
                   ),
                 ),

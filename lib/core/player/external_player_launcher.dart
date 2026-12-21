@@ -64,6 +64,7 @@ class ExternalPlayerLauncher {
     required ExternalPlayerSettings settings,
     required MediaPlaySpec spec,
     Duration position = Duration.zero,
+    bool hdrPassthrough = false,
   }) {
     validateExecutable(settings.executablePath);
     _validateUrl(spec.url);
@@ -93,6 +94,12 @@ class ExternalPlayerLauncher {
         }
         arguments.add(spec.url);
       case ExternalPlayerKind.mpv:
+        if (hdrPassthrough) {
+          arguments.addAll(const [
+            '--vo=gpu-next',
+            '--target-colorspace-hint=yes',
+          ]);
+        }
         if (hasPosition) arguments.add('--start=${_seconds(position)}');
         if (title != null && title.isNotEmpty) {
           arguments.add('--force-media-title=$title');

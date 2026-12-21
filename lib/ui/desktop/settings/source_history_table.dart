@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
+import '../../theme/liquid_glass.dart';
 import '../widgets/focus_ring.dart';
+import 'settings_glass.dart';
 
 class SourceCollectionCard extends StatelessWidget {
   const SourceCollectionCard({
@@ -18,11 +20,23 @@ class SourceCollectionCard extends StatelessWidget {
   final List<Widget> actions;
 
   @override
-  Widget build(BuildContext context) => Column(
+  Widget build(BuildContext context) {
+    if (!context.isGlass) return _content(context);
+    final inset = SettingsPane.narrow(context) ? 10.0 : 14.0;
+    return DecoratedBox(
+      decoration: GlassTokens.decoration(context),
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(inset, 12, inset, 6),
+        child: _content(context),
+      ),
+    );
+  }
+
+  Widget _content(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       toolbar,
-      const SizedBox(height: 16),
+      SizedBox(height: context.isGlass ? 9 : 16),
       ConstrainedBox(
         constraints: const BoxConstraints(minHeight: 28),
         child: Wrap(
@@ -47,7 +61,7 @@ class SourceCollectionCard extends StatelessWidget {
           ],
         ),
       ),
-      const SizedBox(height: 16),
+      SizedBox(height: context.isGlass ? 9 : 16),
       body,
     ],
   );
@@ -124,6 +138,7 @@ class _SourceHistoryTableState extends State<SourceHistoryTable> {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    final glass = context.isGlass;
     final start = _page * _pageSize;
     final end = (start + _pageSize).clamp(0, widget.itemCount);
     final label = widget.config ? '配置源' : '直播源';
@@ -144,14 +159,14 @@ class _SourceHistoryTableState extends State<SourceHistoryTable> {
       label: '$label历史',
       container: true,
       child: Material(
-        color: p.s1,
+        color: glass ? Colors.transparent : p.s1,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppRadii.md),
-          side: BorderSide(color: p.line),
+          side: glass ? BorderSide.none : BorderSide(color: p.line),
         ),
         clipBehavior: Clip.antiAlias,
         child: Padding(
-          padding: const EdgeInsets.all(1),
+          padding: glass ? EdgeInsets.zero : const EdgeInsets.all(1),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -159,11 +174,17 @@ class _SourceHistoryTableState extends State<SourceHistoryTable> {
                 _pageControls(context, start, end),
                 rule(),
               ],
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 8,
-                ),
+              if (!glass || !SettingsPane.narrow(context))
+              Container(
+                decoration: glass
+                    ? BoxDecoration(
+                        color: GlassTokens.wash(context),
+                        borderRadius: BorderRadius.circular(9),
+                      )
+                    : null,
+                padding: glass
+                    ? const EdgeInsets.symmetric(horizontal: 6, vertical: 5)
+                    : const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(minHeight: 20),
                   child: LayoutBuilder(
@@ -192,7 +213,7 @@ class _SourceHistoryTableState extends State<SourceHistoryTable> {
                   ),
                 ),
               ),
-              rule(),
+              if (!glass) rule(),
               Column(
                 key: widget.scrollKey,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -233,13 +254,15 @@ class SourceTableColumns extends StatelessWidget {
           .clamp(1.0, 3.0);
 
   static bool fits(BuildContext context, double width, {required bool config}) {
+    if (context.isGlass && SettingsPane.narrow(context)) return false;
     final extra = scale(context) - 1;
     return width >= (config ? 564 + extra * 255 : 400 + extra * 128);
   }
 
   @override
   Widget build(BuildContext context) {
-    const gap = SizedBox(width: 12);
+    final glass = context.isGlass;
+    final gap = SizedBox(width: glass ? (SettingsPane.widthOf(context) <= 905 ? 4 : 8) : 12);
     final factor = scale(context);
     return Row(
       children: [
@@ -247,9 +270,10 @@ class SourceTableColumns extends StatelessWidget {
         gap,
         Expanded(child: name),
         gap,
-        if (config) ...[SizedBox(width: 72 * factor, child: type), gap],
+        if (config && !glass) ...[SizedBox(width: 72 * factor, child: type), gap],
         SizedBox(width: (config ? 64 : 72) * factor, child: category),
         gap,
+        if (config && glass) ...[SizedBox(width: 60 * factor, child: type), gap],
         if (config) ...[SizedBox(width: 84 * factor, child: status), gap],
         SizedBox(
           width: (config ? 140 : 148) + (factor - 1) * 48,
@@ -286,8 +310,8 @@ class SourceTableBadge extends StatelessWidget {
             ? p.wash
             : outlined
             ? Colors.transparent
-            : p.s2,
-        border: outlined ? Border.all(color: p.lineStrong) : null,
+            : (context.isGlass ? GlassTokens.wash(context) : p.s2),
+        border: context.isGlass ? Border.all(color: p.line) : (outlined ? Border.all(color: p.lineStrong) : null),
         borderRadius: BorderRadius.circular(AppRadii.pill),
       ),
       child: Row(
@@ -328,7 +352,7 @@ class SourceHistoryEmpty extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.palette;
     return CustomPaint(
-      painter: _SourceEmptyBorder(p.lineStrong),
+      painter: context.isGlass ? null : _SourceEmptyBorder(p.lineStrong),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
         child: Column(
@@ -521,14 +545,16 @@ ButtonStyle sourceTextActionStyle(
     visualDensity: VisualDensity.standard,
     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
     shape: const WidgetStatePropertyAll(StadiumBorder()),
-    textStyle: const WidgetStatePropertyAll(
-      TextStyle(fontSize: AppType.caption, fontWeight: FontWeight.w500),
+    textStyle: WidgetStatePropertyAll(
+      context.isGlass
+          ? Theme.of(context).textTheme.labelSmall?.copyWith(fontWeight: FontWeight.w500)
+          : const TextStyle(fontSize: AppType.caption, fontWeight: FontWeight.w500),
     ),
     foregroundColor: WidgetStateProperty.fromMap({
       WidgetState.disabled: p.t3.withValues(alpha: .65),
       WidgetState.any: secondary ? p.t1 : p.ink,
     }),
-    side: secondary
+    side: secondary || context.isGlass
         ? WidgetStateProperty.resolveWith(
             (states) => BorderSide(
               color: states.contains(WidgetState.disabled)
@@ -540,7 +566,7 @@ ButtonStyle sourceTextActionStyle(
     backgroundColor: WidgetStateProperty.fromMap({
       WidgetState.pressed: p.wash,
       WidgetState.hovered: secondary ? p.s3 : p.wash,
-      WidgetState.any: secondary ? p.s2 : Colors.transparent,
+      WidgetState.any: context.isGlass ? GlassTokens.wash(context) : (secondary ? p.s2 : Colors.transparent),
     }),
     overlayColor: const WidgetStatePropertyAll(Colors.transparent),
   );

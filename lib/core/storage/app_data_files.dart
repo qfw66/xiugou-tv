@@ -30,6 +30,9 @@ enum AppDataCategory {
 
   /// 随资料迁移，但不参与默认目录选择，也不随备份导出。
   guideState,
+
+  /// 可从当前账号服务器重新获取的本机缓存，不随备份导出。
+  serverCache,
 }
 
 class AppDataFile {
@@ -115,6 +118,25 @@ const List<AppDataFile> appDataFiles = [
     sensitive: true,
   ),
   AppDataFile('webdav_connections.lock', AppDataCategory.credentials),
+  AppDataFile(
+    'cloud_drive_credentials.bin',
+    AppDataCategory.credentials,
+    sensitive: true,
+  ),
+  AppDataFile('cloud_drive_credentials.lock', AppDataCategory.credentials),
+  AppDataFile(
+    'emby_profiles.bin',
+    AppDataCategory.credentials,
+    sensitive: true,
+  ),
+  AppDataFile('emby_profiles.lock', AppDataCategory.credentials),
+  AppDataFile('emby_servers.json', AppDataCategory.preference, sensitive: true),
+  AppDataFile('emby_recent.json', AppDataCategory.history, sensitive: true),
+  AppDataFile(
+    'emby_favorites.json',
+    AppDataCategory.serverCache,
+    sensitive: true,
+  ),
 ];
 
 /// 文件名集合，供临时文件基名白名单使用。
@@ -122,12 +144,13 @@ final Set<String> appDataFileNames = Set<String>.unmodifiable(
   appDataFiles.map((file) => file.name),
 );
 
-/// 备份白名单：排除窗口状态、本机凭据和本目录的引导决定。
+/// 备份白名单：排除窗口状态、本机凭据、服务端缓存和本目录的引导决定。
 List<AppDataFile> get backupAppDataFiles => appDataFiles
     .where(
       (file) =>
           file.category != AppDataCategory.window &&
           file.category != AppDataCategory.credentials &&
+          file.category != AppDataCategory.serverCache &&
           file.category != AppDataCategory.guideState,
     )
     .toList(growable: false);

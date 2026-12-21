@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import '../../../core/live/live_playback_mode.dart';
 import '../../../core/player/models/player_state.dart';
 import '../../theme/app_tokens.dart';
+import '../../theme/liquid_glass.dart';
+import 'player_glass.dart';
 import '../widgets/focus_ring.dart';
 
 /// 直播页左上角「播放方式」胶囊的视图模型；文案、忙碌态、回调都由宿主装配。
@@ -109,12 +111,11 @@ class _PlaybackModeBadgeState extends State<PlaybackModeBadge> {
       choice = await showMenu<LivePlaybackChoice>(
         context: context,
         position: position,
-        color: const Color(0xFF16161C),
+        color: PlayerGlass.popupColor(context),
+        surfaceTintColor: Colors.transparent,
         elevation: 8,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppRadii.md),
-          side: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
-        ),
+        menuPadding: PlayerGlass.popupPadding,
+        shape: PlayerGlass.popupShape(context),
         constraints: const BoxConstraints(minWidth: 280, maxWidth: 280),
         items: _buildMenuItems(),
       );
@@ -156,11 +157,14 @@ class _PlaybackModeBadgeState extends State<PlaybackModeBadge> {
   Widget build(BuildContext context) {
     final busy = widget.nav.busy;
     final label = busy ? '识别中…' : '播放方式：$_modeText';
+    final glass = context.isGlass;
+    final compact = glass && MediaQuery.sizeOf(context).width <= 980;
+    final dot = widget.nav.mode == PlaybackMode.vod ? PlayerGlass.mint : PlayerGlass.live;
     return FocusRing(
       onTap: _enabled ? () => unawaited(_openMenu()) : null,
       borderRadius: const BorderRadius.all(Radius.circular(AppRadii.pill)),
       semanticLabel: busy ? '正在识别播放方式' : '$label，点击切换',
-      color: _ink,
+      color: glass ? PlayerGlass.mint : _ink,
       child: ExcludeSemantics(
         child: Tooltip(
           message: '播放方式：自动识别 / 按点播（可拖动）/ 按直播',
@@ -183,9 +187,13 @@ class _PlaybackModeBadgeState extends State<PlaybackModeBadge> {
                 key: const ValueKey('player-playback-mode-badge'),
                 duration: AppMotion.exit,
                 curve: AppMotion.ease,
-                height: 28,
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                decoration: BoxDecoration(
+                height: glass ? 34 : 32,
+                padding: EdgeInsets.symmetric(horizontal: compact ? 7 : 10),
+                decoration: glass
+                    ? PlayerGlass.lens(
+                        tint: _hovered || _menuOpen ? const Color(0xCC1E232D) : PlayerGlass.header,
+                      )
+                    : BoxDecoration(
                   color: Colors.white
                       .withValues(alpha: (_hovered || _menuOpen) ? 0.16 : 0.10),
                   borderRadius:
@@ -205,6 +213,16 @@ class _PlaybackModeBadgeState extends State<PlaybackModeBadge> {
                           color: _ink,
                         ),
                       )
+                    else if (glass)
+                      Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          color: dot,
+                          shape: BoxShape.circle,
+                          boxShadow: [BoxShadow(color: dot.withValues(alpha: .46), blurRadius: 10)],
+                        ),
+                      )
                     else
                       Icon(
                         widget.nav.mode == PlaybackMode.vod
@@ -215,11 +233,11 @@ class _PlaybackModeBadgeState extends State<PlaybackModeBadge> {
                       ),
                     const SizedBox(width: 6),
                     Text(
-                      label,
+                      compact && !busy ? _modeText : label,
                       maxLines: 1,
-                      style: const TextStyle(
+                      style: TextStyle(
                         color: _ink,
-                        fontSize: AppType.body,
+                        fontSize: glass ? AppType.caption : AppType.body,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
@@ -306,8 +324,8 @@ class _ChoiceRow extends StatelessWidget {
                 children: [
                   Text(
                     title,
-                    style: const TextStyle(
-                      color: Color(0xFFFFFFFF),
+                    style: TextStyle(
+                      color: checked && context.isGlass ? PlayerGlass.mint : const Color(0xFFFFFFFF),
                       fontSize: AppType.label,
                       fontWeight: FontWeight.w600,
                     ),
@@ -327,7 +345,7 @@ class _ChoiceRow extends StatelessWidget {
             ),
             if (checked) ...[
               const SizedBox(width: 10),
-              const Icon(Icons.check_rounded, size: 16, color: Color(0xFFFFFFFF)),
+              Icon(Icons.check_rounded, size: 16, color: context.isGlass ? PlayerGlass.mint : const Color(0xFFFFFFFF)),
             ],
           ],
         ),

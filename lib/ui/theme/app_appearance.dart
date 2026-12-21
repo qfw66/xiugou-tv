@@ -9,6 +9,7 @@ class AppAppearance extends ThemeExtension<AppAppearance> {
 
   final AppearanceProfile profile;
   bool get isClassic => profile == AppearanceProfile.classic;
+  bool get isLiquidGlass => profile == AppearanceProfile.liquidGlass;
   bool get usesCurtain => !isClassic;
   bool get usesCinematicDetails => !isClassic;
 
@@ -23,6 +24,12 @@ class AppAppearance extends ThemeExtension<AppAppearance> {
   @override
   AppAppearance lerp(covariant AppAppearance? other, double t) =>
       other == null || t < .5 ? this : other;
+  @override
+  bool operator ==(Object other) =>
+      other is AppAppearance && profile == other.profile;
+
+  @override
+  int get hashCode => profile.hashCode;
 }
 
 /// v1.2.0 的几何与字级；不改动流行版使用的全局令牌。

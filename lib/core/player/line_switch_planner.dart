@@ -135,6 +135,23 @@ List<LineCandidate> planLineCandidates({
   return candidates;
 }
 
+/// 只有文件型选集声明的大小与实际媒体一致时，才允许提前换线。
+/// 同名短编号和已经转码的媒体不能证明当前播放的是该原文件。
+bool episodeDeclaresFileSize(String handle, int fileSize) {
+  if (fileSize <= 0 || !handle.trimLeft().startsWith('{')) return false;
+  try {
+    final file = jsonDecode(handle);
+    if (file is! Map || file['file_name'] is! String ||
+        (file['file_name'] as String).trim().isEmpty) {
+      return false;
+    }
+    final size = file['size'];
+    return size == fileSize || (size is String && int.tryParse(size) == fileSize);
+  } on FormatException {
+    return false;
+  }
+}
+
 // JSON resolver parameters may themselves contain filenames, slashes or URLs.
 // For unstructured IDs, conservatively exclude schemes and local paths.
 bool _isOpaqueEpisodeId(String value) {

@@ -15,9 +15,7 @@ public final class WuyiNativeService {
     static final String LIBRARY_NAME = "wuyiGuard-v8.so";
     private static final String LIBRARY = "assets/" + LIBRARY_NAME;
     private static final String MANIFEST = "assets/wuyiGuard.md5";
-    private static final String ARCHIVE_SHA256 = "1bece36bfbf1f9b99730c69b6ed0265e4ce259ee21a7af271c04d74ef09bbdc0";
-    private static final String LIBRARY_SHA256 = "f7ee0ad1cdc60da7f436f0c988231e22a9713c7bf21492be0cc674f6e3696c1b";
-    private static final int LIBRARY_SIZE = 568_120;
+    private static final int MAX_LIBRARY_SIZE = 8 * 1024 * 1024;
     private static final Map<ClassLoader, Binding> SESSIONS = new IdentityHashMap<>();
     private static final StackWalker CALLERS = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
 
@@ -31,13 +29,13 @@ public final class WuyiNativeService {
                     && zip.getEntry("assets/wuyiGuard-v7.so") == null
                     && zip.getEntry(NATIVE_CLASS.replace('.', '/') + ".class") == null) return false;
         }
-        verifiedLibrary(payload, ARCHIVE_SHA256);
+        verifiedLibrary(payload, FishNativeService.sha256(payload));
         return true;
     }
 
     static FishNativeService.VerifiedLibrary verifiedLibrary(File payload, String identity) throws IOException {
         try {
-            if (!ARCHIVE_SHA256.equals(identity) || !ARCHIVE_SHA256.equals(FishNativeService.sha256(payload))) {
+            if (identity == null || identity.isEmpty() || !identity.equals(FishNativeService.sha256(payload))) {
                 throw new UnsupportedVersion();
             }
             try (ZipFile zip = new ZipFile(payload)) {
@@ -45,8 +43,12 @@ public final class WuyiNativeService {
                 var manifest = zip.getEntry(MANIFEST);
                 if (library == null || manifest == null) throw new UnsupportedVersion();
                 byte[] bytes;
-                try (var in = zip.getInputStream(library)) { bytes = in.readNBytes(LIBRARY_SIZE + 1); }
-                if (bytes.length != LIBRARY_SIZE || !LIBRARY_SHA256.equals(FishNativeService.hash(bytes, "SHA-256"))) {
+                try (var in = zip.getInputStream(library)) { bytes = in.readNBytes(MAX_LIBRARY_SIZE + 1); }
+                if (bytes.length > MAX_LIBRARY_SIZE || !NativeCompatibility.isArm64Elf(bytes)) {
+                    throw new UnsupportedVersion();
+                }
+                String digest = FishNativeService.hash(bytes, "SHA-256");
+                if (NativeCompatibility.isDenied(identity, digest, false)) {
                     throw new UnsupportedVersion();
                 }
                 Properties properties = new Properties();
@@ -54,7 +56,7 @@ public final class WuyiNativeService {
                 if (!FishNativeService.hash(bytes, "MD5").equalsIgnoreCase(properties.getProperty("arm64-v8a", ""))) {
                     throw new UnsupportedVersion();
                 }
-                return new FishNativeService.VerifiedLibrary(bytes, LIBRARY_SHA256);
+                return new FishNativeService.VerifiedLibrary(bytes, digest);
             }
         } catch (UnsupportedVersion unsupported) {
             throw unsupported;
@@ -71,9 +73,10 @@ public final class WuyiNativeService {
     }
 
     public static void remember(ClassLoader loader, File payload) throws IOException {
-        verifiedLibrary(payload, ARCHIVE_SHA256);
-        Binding next = new Binding(new FishNativeService.Session(payload.getAbsoluteFile(), ARCHIVE_SHA256,
-                LIBRARY_SHA256, FishNativeService.Family.WUYI));
+        String identity = FishNativeService.sha256(payload);
+        var library = verifiedLibrary(payload, identity);
+        Binding next = new Binding(new FishNativeService.Session(payload.getAbsoluteFile(), identity,
+                library.digest(), FishNativeService.Family.WUYI));
         Binding previous;
         synchronized (SESSIONS) { previous = SESSIONS.put(Objects.requireNonNull(loader), next); }
         if (previous != null) previous.session.close();
@@ -104,8 +107,8 @@ public final class WuyiNativeService {
             }
             try {
                 File library = new File(path);
-                if (!library.isFile() || !library.canRead() || library.length() != LIBRARY_SIZE
-                        || !LIBRARY_SHA256.equals(FishNativeService.sha256(library))) {
+                if (!library.isFile() || !library.canRead() || library.length() > MAX_LIBRARY_SIZE
+                        || !binding.session.libraryDigest.equals(FishNativeService.sha256(library))) {
                     throw new IOException("Wuyi 请求的原生库与当前载荷不符");
                 }
                 requireReadOnly(library);

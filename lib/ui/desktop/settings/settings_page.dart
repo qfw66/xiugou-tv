@@ -13,6 +13,9 @@ import 'package:flutter/rendering.dart'
         RenderSliver;
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import '../../../core/cloud_drive/cloud_drive_auth_service.dart';
+import '../../../core/cloud_drive/cloud_drive_models.dart';
+import '../../../core/cloud_drive/cloud_drive_repository.dart';
 import '../../../core/config/config_repository.dart';
 import '../../../core/config/config_source_switcher.dart';
 import 'package:dio/dio.dart' show DioException;
@@ -35,7 +38,9 @@ import '../../../core/player/external_player_launcher.dart';
 import '../../../core/settings/models/external_player_settings.dart';
 import '../../theme/app_icon_assets.dart';
 import '../../theme/app_palette.dart';
+import '../../theme/liquid_glass.dart';
 import '../widgets/app_message.dart';
+import '../widgets/qr_code_view.dart';
 import '../dialogs/app_dialog.dart';
 import '../widgets/focus_ring.dart';
 import '../../theme/app_tokens.dart';
@@ -79,6 +84,7 @@ import '../components/curtain_panels.dart';
 import '../components/curtain_selection.dart';
 import 'settings_controls.dart';
 import 'settings_dialog.dart';
+import 'settings_glass.dart';
 import 'settings_group.dart';
 import 'settings_search.dart';
 import 'custom_theme_settings_card.dart';
@@ -91,6 +97,7 @@ part 'outbound_proxy_settings_card.dart';
 part 'settings_panel_layout.dart';
 part 'config_sources_panel.dart';
 part 'live_sources_panel.dart';
+part 'cloud_accounts_panel.dart';
 part 'source_settings_dialogs.dart';
 part 'player_settings_panel.dart';
 part 'danmaku_settings_rows.dart';
@@ -130,6 +137,11 @@ class SettingsPage extends StatefulWidget {
   /// 宿主每次请求「关于」时递增，允许目标不变时重新打开。
   final int aboutRequestId;
 
+  /// 设置页当前是否可见（保活隐藏时为 false）。
+  final bool visible;
+
+  /// 宿主每次打开设置页时递增，供保活复用时回到目标分区。
+  final int openRequestId;
   /// Reports the active section as the user scrolls or chooses a section link,
   /// not host requests passed through [initialSection].
   final ValueChanged<SettingsSection>? onSectionChanged;
@@ -183,6 +195,8 @@ class SettingsPage extends StatefulWidget {
 
   /// 独立直播源（「直播源」分区）；缺省不显示该分区。
   final LiveRepository? liveRepository;
+  final Widget? embyPanel;
+  final CloudDriveRepository? cloudDriveRepository;
 
   const SettingsPage({
     super.key,
@@ -196,6 +210,8 @@ class SettingsPage extends StatefulWidget {
     this.pickExportPath,
     this.initialSection = SettingsSection.configSources,
     this.aboutRequestId = 0,
+    this.visible = true,
+    this.openRequestId = 0,
     this.onSectionChanged,
     this.playerSettingsApplication,
     this.playerEngine,
@@ -217,6 +233,8 @@ class SettingsPage extends StatefulWidget {
     this.danmakuAvailable,
     this.companionSpiderApi,
     this.liveRepository,
+    this.embyPanel,
+    this.cloudDriveRepository,
   });
 
   @override
@@ -241,21 +259,28 @@ class _SettingsPageState extends State<SettingsPage> {
     _searchIndex,
   ]);
   int _aboutReveal = 0;
+  FocusNode? _previousFocus;
   late bool _showAbout;
-
+  late bool _aboutMounted;
   SettingsSection? get _requestedDocumentSection =>
       widget.initialSection == SettingsSection.about
       ? null
       : widget.initialSection;
 
   SettingsSection _availableSection(SettingsSection section) =>
-      section == SettingsSection.liveSources && widget.liveRepository == null
+      (section == SettingsSection.liveSources && widget.liveRepository == null) ||
+          (section == SettingsSection.emby && widget.embyPanel == null) ||
+          (section == SettingsSection.cloudAccounts &&
+              widget.cloudDriveRepository == null)
       ? SettingsSection.configSources
       : section;
 
   List<SettingsSection> get _sections => [
     for (final section in SettingsSection.values)
       if (section != SettingsSection.about &&
+          (section != SettingsSection.emby || widget.embyPanel != null) &&
+          (section != SettingsSection.cloudAccounts ||
+              widget.cloudDriveRepository != null) &&
           (section != SettingsSection.liveSources ||
               widget.liveRepository != null))
         section,
@@ -264,19 +289,63 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   void initState() {
     super.initState();
+    if (widget.visible) {
+      _previousFocus = FocusManager.instance.primaryFocus;
+    }
     _showAbout = widget.initialSection == SettingsSection.about;
-    if (_showAbout) _focusAbout();
+    _aboutMounted = _showAbout;
+    _searchFocus.addListener(_onSearchInteraction);
+    _searchController.addListener(_onSearchInteraction);
+    if (widget.visible && _showAbout) _focusAbout();
+  }
+
+  void _onSearchInteraction() {
+    if (_searchFocus.hasFocus || _searchController.text.isNotEmpty) {
+      _ensureSearchTargetsMounted();
+    }
+  }
+
+  void _ensureSearchTargetsMounted() {
+    _document.currentState?.mountAllSections();
+    if (!_aboutMounted && mounted) {
+      setState(() => _aboutMounted = true);
+    }
+  }
+  void _restorePreviousFocus() {
+    final previous = _previousFocus;
+    _previousFocus = null;
+    if (previous != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final focus = FocusManager.instance.primaryFocus;
+        if ((focus == null || focus is FocusScopeNode) &&
+            previous.context?.mounted == true &&
+            previous.canRequestFocus) {
+          previous.requestFocus();
+        }
+      });
+    }
   }
 
   @override
   void didUpdateWidget(covariant SettingsPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.visible && !oldWidget.visible) {
+      _previousFocus = FocusManager.instance.primaryFocus;
+    } else if (!widget.visible && oldWidget.visible) {
+      _restorePreviousFocus();
+    }
     final showAbout = widget.initialSection == SettingsSection.about;
+    final reopened = widget.openRequestId != oldWidget.openRequestId ||
+        (widget.visible && !oldWidget.visible);
     if (oldWidget.initialSection != widget.initialSection ||
+        reopened ||
         (showAbout && oldWidget.aboutRequestId != widget.aboutRequestId)) {
       ++_aboutReveal;
       _showAbout = showAbout;
-      if (_showAbout) _focusAbout();
+      if (_showAbout) {
+        _aboutMounted = true;
+        if (widget.visible) _focusAbout();
+      }
     }
   }
 
@@ -307,7 +376,10 @@ class _SettingsPageState extends State<SettingsPage> {
       return;
     }
     if (!_showAbout) {
-      setState(() => _showAbout = true);
+      setState(() {
+        _aboutMounted = true;
+        _showAbout = true;
+      });
       if (entry == null) _focusAbout();
       widget.onSectionChanged?.call(SettingsSection.about);
     }
@@ -352,9 +424,10 @@ class _SettingsPageState extends State<SettingsPage> {
     widget.onSectionChanged?.call(_availableSection(_active.value));
     return true;
   }
-
   @override
   void dispose() {
+    _searchFocus.removeListener(_onSearchInteraction);
+    _searchController.removeListener(_onSearchInteraction);
     _aboutHeading.dispose();
     _aboutEntry.dispose();
     _searchController.dispose();
@@ -362,6 +435,7 @@ class _SettingsPageState extends State<SettingsPage> {
     _resultFocus.dispose();
     _searchIndex.dispose();
     _active.dispose();
+    _restorePreviousFocus();
     super.dispose();
   }
 
@@ -381,16 +455,22 @@ class _SettingsPageState extends State<SettingsPage> {
     child: FocusTraversalGroup(
       policy: OrderedTraversalPolicy(),
       child: _SettingsControlsTheme(
-        child: ColoredBox(color: context.palette.bg, child: _buildLayout()),
+        child: context.isGlass
+            ? DecoratedBox(
+                decoration: GlassTokens.backdrop(context),
+                child: _buildLayout(),
+              )
+            : ColoredBox(color: context.palette.bg, child: _buildLayout()),
       ),
     ),
   );
 
   Widget _buildLayout() => LayoutBuilder(
     builder: (context, constraints) {
-      final compact = constraints.maxWidth < 700;
+      final glass = context.isGlass;
+      final compact = glass ? constraints.maxWidth <= 760 : constraints.maxWidth < 700;
       final sections = _sections;
-      return Flex(
+      final layout = Flex(
         direction: compact ? Axis.vertical : Axis.horizontal,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -419,12 +499,22 @@ class _SettingsPageState extends State<SettingsPage> {
                         child: ExcludeFocus(
                           excluding: _showAbout,
                           child: TickerMode(
-                            enabled: !_showAbout,
+                            enabled: widget.visible && !_showAbout,
                             child: _SettingsDocument(
                               key: _document,
                               compact: compact,
-                              visible: !_showAbout,
+                              visible: widget.visible && !_showAbout,
                               initialSection: _requestedDocumentSection,
+                              openRequestId: widget.openRequestId,
+                              onAllSectionsMounted: () {
+                                if (!_aboutMounted && mounted) {
+                                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                                    if (!_aboutMounted && mounted) {
+                                      setState(() => _aboutMounted = true);
+                                    }
+                                  });
+                                }
+                              },
                               sections: {
                                 for (final section in sections)
                                   section: SettingsSearchScope(
@@ -439,34 +529,35 @@ class _SettingsPageState extends State<SettingsPage> {
                           ),
                         ),
                       ),
-                      Offstage(
-                        offstage: !_showAbout,
-                        child: ExcludeFocus(
-                          excluding: !_showAbout,
-                          child: TickerMode(
-                            enabled: _showAbout,
-                            child: SettingsSearchScope(
-                              index: _searchIndex,
-                              section: SettingsSection.about,
-                              child: SettingsFormTheme(
-                                child: AboutPanel(
-                                  key: const ValueKey('settings-about'),
-                                  playerEngine: widget.playerEngine,
-                                  updateSection: widget.updateSection,
-                                  onResetAll: widget.onResetAll,
-                                  headingFocusNode: _aboutHeading,
-                                  visible: _showAbout,
+                      if (_aboutMounted)
+                        Offstage(
+                          offstage: !_showAbout,
+                          child: ExcludeFocus(
+                            excluding: !_showAbout,
+                            child: TickerMode(
+                              enabled: widget.visible && _showAbout,
+                              child: SettingsSearchScope(
+                                index: _searchIndex,
+                                section: SettingsSection.about,
+                                child: SettingsFormTheme(
+                                  child: AboutPanel(
+                                    key: const ValueKey('settings-about'),
+                                    playerEngine: widget.playerEngine,
+                                    updateSection: widget.updateSection,
+                                    onResetAll: widget.onResetAll,
+                                    headingFocusNode: _aboutHeading,
+                                    visible: widget.visible && _showAbout,
+                                  ),
                                 ),
                               ),
                             ),
                           ),
                         ),
-                      ),
                       if (compact)
                         Positioned(
                           top: 0,
-                          left: AppSpacing.lg,
-                          right: AppSpacing.lg,
+                          left: glass ? 10 : AppSpacing.lg,
+                          right: glass ? 10 : AppSpacing.lg,
                           child: FocusTraversalOrder(
                             order: const NumericFocusOrder(1),
                             child: FocusTraversalGroup(
@@ -490,6 +581,14 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ),
         ],
+      );
+      if (!glass) return layout;
+      final insets = compact
+          ? const EdgeInsets.symmetric(vertical: 5)
+          : const EdgeInsets.fromLTRB(18, 10, 0, 14);
+      return SettingsPane(
+        width: constraints.maxWidth - insets.horizontal - (compact ? 0 : 206),
+        child: Padding(padding: insets, child: layout),
       );
     },
   );
@@ -515,6 +614,19 @@ class _SettingsPageState extends State<SettingsPage> {
             key: const ValueKey('settings-live-sources'),
             activeSection: _active,
             liveRepository: liveRepository,
+          ),
+          null => const SizedBox.shrink(),
+        },
+        SettingsSection.emby => _PanelScaffold(
+          title: 'Emby 媒体库',
+          subtitle: '用服务器上的个人账号登录，跨设备继续观看。',
+          sourceSection: true,
+          children: [if (widget.embyPanel case final panel?) panel],
+        ),
+        SettingsSection.cloudAccounts => switch (widget.cloudDriveRepository) {
+          final repo? => CloudAccountsPanel(
+            key: const ValueKey('settings-cloud-accounts'),
+            repository: repo,
           ),
           null => const SizedBox.shrink(),
         },
@@ -562,6 +674,8 @@ class _SettingsPageState extends State<SettingsPage> {
   static const _sectionNames = {
     SettingsSection.configSources: '配置源管理',
     SettingsSection.liveSources: '直播源',
+    SettingsSection.emby: 'Emby 媒体库',
+    SettingsSection.cloudAccounts: '网盘登录',
     SettingsSection.general: '通用',
     SettingsSection.appearance: '外观',
     SettingsSection.player: '播放器与解码',
@@ -610,10 +724,33 @@ class _SettingsPageState extends State<SettingsPage> {
     });
   }
 
+  OutlineInputBorder _searchBorder(Color color) => OutlineInputBorder(
+    borderRadius: BorderRadius.circular(22),
+    borderSide: BorderSide(color: color),
+  );
+
+  Widget _glassSaveHint(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(4, 11, 4, 2),
+    child: Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Icon(Icons.check_rounded, size: 14, color: context.palette.ink),
+        const SizedBox(width: 6),
+        Text(
+          '修改后自动保存',
+          style: TextStyle(fontSize: 12, color: context.palette.t3),
+        ),
+      ],
+    ),
+  );
+
   Widget _buildSearchField(
     List<SettingsSection> sections, {
     required bool compact,
   }) => TextField(
+    style: context.isGlass
+        ? TextStyle(fontSize: 13, height: 1.5, color: context.palette.t1)
+        : null,
     key: const ValueKey('settings-search'),
     controller: _searchController,
     focusNode: _searchFocus,
@@ -626,15 +763,31 @@ class _SettingsPageState extends State<SettingsPage> {
       }
     },
     decoration: InputDecoration(
-      labelText: '搜索设置',
+      labelText: context.isGlass ? null : '搜索设置',
+      hintText: context.isGlass ? '搜索设置' : null,
+      hintStyle: context.isGlass ? TextStyle(color: context.palette.t3) : null,
+      filled: context.isGlass ? true : null,
+      fillColor: context.isGlass ? GlassTokens.wash(context) : null,
+      enabledBorder: context.isGlass ? _searchBorder(context.palette.line) : null,
+      focusedBorder: context.isGlass ? _searchBorder(context.palette.ink) : null,
+      contentPadding: context.isGlass
+          ? const EdgeInsets.symmetric(horizontal: 6, vertical: 6)
+          : null,
       isDense: true,
       prefixIcon: const Icon(Icons.search_rounded, size: 18),
-      prefixIconConstraints: const BoxConstraints(minWidth: 34, minHeight: 48),
+      prefixIconConstraints: BoxConstraints(
+        minWidth: context.isGlass ? 38 : 34,
+        minHeight: context.isGlass ? (compact ? 34 : 39) : 48,
+      ),
+      suffixIconConstraints: context.isGlass
+          ? const BoxConstraints.tightFor(width: 32, height: 32)
+          : null,
       suffixIcon: _searchController.text.isEmpty
           ? null
           : IconButton(
               tooltip: '清除搜索',
               icon: const Icon(Icons.close_rounded, size: 18),
+              padding: context.isGlass ? EdgeInsets.zero : null,
               onPressed: () {
                 _searchController.clear();
                 _searchFocus.requestFocus();
@@ -698,16 +851,19 @@ class _SettingsPageState extends State<SettingsPage> {
     builder: (context, _) {
       if (_searchController.text.trim().isEmpty) return const SizedBox.shrink();
       final p = context.palette;
+      final glass = context.isGlass;
       return Material(
         color: p.pop,
         elevation: 4,
         shape: RoundedRectangleBorder(
           side: BorderSide(color: p.line),
-          borderRadius: BorderRadius.circular(AppRadii.sm),
+          borderRadius: BorderRadius.circular(glass ? 18 : AppRadii.sm),
         ),
         clipBehavior: Clip.antiAlias,
         child: ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: (height * 0.32).clamp(0, 240)),
+          constraints: BoxConstraints(
+            maxHeight: (height * (glass ? .37 : .32)).clamp(0, 240),
+          ),
           child: Padding(
             padding: const EdgeInsets.all(AppSpacing.xs),
             child: _buildSearchResults(sections, compact: true),
@@ -717,12 +873,14 @@ class _SettingsPageState extends State<SettingsPage> {
     },
   );
 
-  static const _sectionIcons = {
-    SettingsSection.configSources: Icons.cloud_outlined,
+  Map<SettingsSection, IconData> get _sectionIcons => {
+    SettingsSection.configSources: context.isGlass ? Icons.folder_outlined : Icons.cloud_outlined,
     SettingsSection.liveSources: Icons.live_tv_rounded,
+    SettingsSection.emby: Icons.video_library_outlined,
+    SettingsSection.cloudAccounts: Icons.cloud_done_outlined,
     SettingsSection.general: Icons.tune_rounded,
-    SettingsSection.appearance: Icons.image_outlined,
-    SettingsSection.player: Icons.memory_rounded,
+    SettingsSection.appearance: context.isGlass ? Icons.nightlight_outlined : Icons.image_outlined,
+    SettingsSection.player: context.isGlass ? Icons.play_arrow_rounded : Icons.memory_rounded,
     SettingsSection.shortcuts: Icons.keyboard_outlined,
     SettingsSection.about: Icons.info_outline_rounded,
   };
@@ -740,9 +898,12 @@ class _SettingsPageState extends State<SettingsPage> {
         label: const Text('返回'),
       ),
     );
+    final glass = context.isGlass;
     if (compact) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      final panel = Padding(
+        padding: glass
+            ? const EdgeInsets.all(8)
+            : const EdgeInsets.fromLTRB(16, 8, 16, 8),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -777,7 +938,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ],
             ),
-            const SizedBox(height: AppSpacing.xs),
+            SizedBox(height: glass ? 7 : AppSpacing.xs),
             ListenableBuilder(
               listenable: _searchController,
               builder: (_, _) => _buildSearchField(sections, compact: true),
@@ -785,15 +946,24 @@ class _SettingsPageState extends State<SettingsPage> {
           ],
         ),
       );
+      if (!glass) return panel;
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
+        child: LiquidGlass(radius: 19, child: panel),
+      );
     }
+    final short = glass && MediaQuery.sizeOf(context).height <= 410;
     return ListenableBuilder(
-      listenable: _searchChanges,
+      listenable: _searchController,
       builder: (context, _) {
         final hasQuery = _searchController.text.trim().isNotEmpty;
         return Container(
           key: const ValueKey('settings-navigation'),
-          width: 200,
-          decoration: BoxDecoration(
+          width: glass ? 206 : 200,
+          padding: glass
+              ? EdgeInsets.fromLTRB(10, short ? 4 : 13, 10, short ? 4 : 9)
+              : null,
+          decoration: glass ? GlassTokens.decoration(context, radius: 25) : BoxDecoration(
             border: Border(right: BorderSide(color: context.palette.line)),
           ),
           child: Column(
@@ -801,7 +971,7 @@ class _SettingsPageState extends State<SettingsPage> {
             children: [
               if (!widget.hasWindowBack)
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(
+                  padding: glass ? EdgeInsets.zero : const EdgeInsets.fromLTRB(
                     AppSpacing.lg,
                     AppSpacing.lg,
                     AppSpacing.md,
@@ -810,7 +980,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   child: Align(alignment: Alignment.centerLeft, child: back),
                 ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(
+                padding: glass ? EdgeInsets.zero : const EdgeInsets.fromLTRB(
                   AppSpacing.lg,
                   AppSpacing.lg,
                   AppSpacing.md,
@@ -820,14 +990,17 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
               Expanded(
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(
+                  padding: glass ? EdgeInsets.symmetric(vertical: short ? 4 : 10) : const EdgeInsets.fromLTRB(
                     AppSpacing.lg,
                     AppSpacing.sm,
                     AppSpacing.md,
                     AppSpacing.xl,
                   ),
                   child: hasQuery
-                      ? _buildSearchResults(sections, compact: false)
+                      ? ListenableBuilder(
+                          listenable: _searchIndex,
+                          builder: (_, _) => _buildSearchResults(sections, compact: false),
+                        )
                       : SingleChildScrollView(
                           key: const ValueKey('settings-section-scroll'),
                           primary: false,
@@ -836,7 +1009,7 @@ class _SettingsPageState extends State<SettingsPage> {
                             children: [
                               for (final section in sections) ...[
                                 if (section != sections.first)
-                                  const SizedBox(height: AppSpacing.xs),
+                                  SizedBox(height: glass ? 5 : AppSpacing.xs),
                                 _SectionTab(
                                   key: ValueKey(
                                     'settings-section:${section.name}',
@@ -854,7 +1027,7 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
               if (!hasQuery)
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(
+                  padding: glass ? EdgeInsets.only(bottom: short ? 0 : 10) : const EdgeInsets.fromLTRB(
                     AppSpacing.lg,
                     AppSpacing.sm,
                     AppSpacing.md,
@@ -869,6 +1042,9 @@ class _SettingsPageState extends State<SettingsPage> {
                     focusNode: _aboutEntry,
                   ),
                 ),
+              if (glass && !short)
+                _glassSaveHint(context)
+              else if (!glass)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 12, 24),
                 child: DecoratedBox(
@@ -925,6 +1101,9 @@ class _SectionTabState extends State<_SectionTab> {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    final glass = context.isGlass;
+    final radius = BorderRadius.circular(glass ? 16 : AppRadii.sm);
+    final selected = glass && widget.selected;
     return Semantics(
       button: true,
       selected: widget.selected,
@@ -932,24 +1111,32 @@ class _SectionTabState extends State<_SectionTab> {
         focusNode: widget.focusNode,
         onTap: widget.onTap,
         color: p.focus,
-        borderRadius: BorderRadius.circular(AppRadii.sm),
+        borderRadius: radius,
         child: MouseRegion(
           onEnter: (_) => setState(() => _hovered = true),
           onExit: (_) => setState(() => _hovered = false),
           child: Material(
             animationDuration: Duration.zero,
-            color: _hovered ? p.s2 : Colors.transparent,
-            borderRadius: BorderRadius.circular(AppRadii.sm),
+            color: _hovered && !selected
+                ? (glass ? GlassTokens.wash(context) : p.s2)
+                : Colors.transparent,
+            borderRadius: radius,
             child: InkWell(
               canRequestFocus: false,
-              borderRadius: BorderRadius.circular(AppRadii.sm),
+              borderRadius: radius,
               hoverColor: Colors.transparent,
               splashFactory: NoSplash.splashFactory,
               onTap: widget.onTap,
               child: Stack(
                 children: [
+                  if (selected)
+                    Positioned.fill(
+                      child: DecoratedBox(
+                        decoration: GlassTokens.decoration(context, radius: 16, selected: true),
+                      ),
+                    ),
                   ConstrainedBox(
-                    constraints: const BoxConstraints(minHeight: 40),
+                    constraints: BoxConstraints(minHeight: glass ? 43 : 40),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(
                         vertical: AppSpacing.sm,
@@ -960,7 +1147,7 @@ class _SectionTabState extends State<_SectionTab> {
                           ExcludeSemantics(
                             child: Icon(
                               widget.icon,
-                              size: 14,
+                              size: glass ? 18 : 14,
                               color: widget.selected ? p.ink : p.t3,
                             ),
                           ),
@@ -973,10 +1160,12 @@ class _SectionTabState extends State<_SectionTab> {
                                   widget.label,
                                   style: TextStyle(
                                     fontSize: AppType.body,
-                                    color: widget.selected || _hovered
+                                    color: selected
+                                        ? p.ink
+                                        : widget.selected || _hovered
                                         ? p.t1
                                         : p.t2,
-                                    fontWeight: FontWeight.w500,
+                                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
                                   ),
                                 ),
                                 if (widget.detail case final detail?)
@@ -994,21 +1183,6 @@ class _SectionTabState extends State<_SectionTab> {
                       ),
                     ),
                   ),
-                  if (widget.selected)
-                    Positioned(
-                      left: 0,
-                      top: AppSpacing.md,
-                      bottom: AppSpacing.md,
-                      width: AppFocus.ringWidth,
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: p.ink,
-                          borderRadius: BorderRadius.circular(
-                            AppRadii.hairline,
-                          ),
-                        ),
-                      ),
-                    ),
                 ],
               ),
             ),

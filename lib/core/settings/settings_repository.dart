@@ -357,90 +357,55 @@ class SettingsRepository {
     }
     _configSourcesController.add(_configSources);
 
-    try {
-      _startupPreferences = await _storage.readStartupPreferences() ?? const StartupPreferences();
-      _startupReadFailed = false;
-    } catch (_) {
-      // 结构损坏：保留原文件，按默认运行，等待修复后重新读取
-      _startupPreferences = const StartupPreferences();
-      _startupReadFailed = true;
+    // Files are independent. Capture each failure before awaiting the group,
+    // then publish in the same order regardless of disk completion order.
+    Future<({T value, bool failed})> load<T extends Object>(
+      Future<T?> Function() read, T fallback,
+    ) async {
+      try {
+        return (value: await read() ?? fallback, failed: false);
+      } catch (_) {
+        return (value: fallback, failed: true);
+      }
     }
+
+    final (startup, search, history, selfCheck, skip, appearance, network, controls) = await (
+      load(_storage.readStartupPreferences, const StartupPreferences()),
+      load(_storage.readSearchPreferences, const SearchPreferences()),
+      load(_storage.readHistoryPreferences, const HistoryPreferences()),
+      load(_storage.readSelfCheckPreferences, const SelfCheckPreferences()),
+      load(_storage.readPlaySkipPreferences, const PlaySkipPreferences()),
+      load(_storage.readAppearancePreferences, AppearancePreferences.none),
+      load(_storage.readNetworkPreferences, const NetworkPreferences()),
+      load(_storage.readDesktopControlsPreferences, DesktopControlsPreferences.defaults),
+    ).wait;
+
+    _startupPreferences = startup.value;
+    _startupReadFailed = startup.failed;
     _startupPreferencesController.add(_startupPreferences);
-
-    try {
-      _searchPreferences = await _storage.readSearchPreferences() ?? const SearchPreferences();
-      _searchReadFailed = false;
-    } catch (_) {
-      // 结构损坏：保留原文件，按默认运行，等待修复后重新读取
-      _searchPreferences = const SearchPreferences();
-      _searchReadFailed = true;
-    }
+    _searchPreferences = search.value;
+    _searchReadFailed = search.failed;
     _searchPreferencesController.add(_searchPreferences);
-
-    try {
-      _historyPreferences = await _storage.readHistoryPreferences() ?? const HistoryPreferences();
-      _historyReadFailed = false;
-    } catch (_) {
-      // 结构损坏：保留原文件，按默认运行，等待修复后重新读取
-      _historyPreferences = const HistoryPreferences();
-      _historyReadFailed = true;
-    }
+    _historyPreferences = history.value;
+    _historyReadFailed = history.failed;
     _historyPreferencesController.add(_historyPreferences);
-
-    try {
-      _selfCheckPreferences = await _storage.readSelfCheckPreferences() ?? const SelfCheckPreferences();
-      _selfCheckReadFailed = false;
-    } catch (_) {
-      // 结构损坏：保留原文件，按默认（关闭）运行，等待修复后重新读取
-      _selfCheckPreferences = const SelfCheckPreferences();
-      _selfCheckReadFailed = true;
-    }
+    _selfCheckPreferences = selfCheck.value;
+    _selfCheckReadFailed = selfCheck.failed;
     _selfCheckPreferencesController.add(_selfCheckPreferences);
-
-    try {
-      _playSkipPreferences = await _storage.readPlaySkipPreferences() ?? const PlaySkipPreferences();
-      _playSkipReadFailed = false;
-    } catch (_) {
-      // 结构损坏：保留原文件，按默认（开启、无记录）运行，等待修复后重新读取
-      _playSkipPreferences = const PlaySkipPreferences();
-      _playSkipReadFailed = true;
-    }
+    _playSkipPreferences = skip.value;
+    _playSkipReadFailed = skip.failed;
     _playSkipPreferencesController.add(_playSkipPreferences);
-
-    try {
-      _appearancePreferences = await _storage.readAppearancePreferences() ??
-          AppearancePreferences.none;
-      _appearanceReadFailed = false;
-      _savedAppearanceProfile = _appearancePreferences.profile;
-    } catch (_) {
-      // 结构损坏：保留原文件，按默认外观运行，等待修复后重新读取
-      _appearancePreferences = AppearancePreferences.none;
-      _appearanceReadFailed = true;
-      _savedAppearanceProfile = null;
-    }
+    _appearancePreferences = appearance.value;
+    _appearanceReadFailed = appearance.failed;
+    _savedAppearanceProfile = _appearanceReadFailed ? null : _appearancePreferences.profile;
     _activeAppearanceProfile ??= _appearancePreferences.profile;
     _publishActiveTheme(_appearancePreferences);
     _appearancePreferencesController.add(_appearancePreferences);
-
-    try {
-      _networkPreferences =
-          await _storage.readNetworkPreferences() ?? const NetworkPreferences();
-      _networkReadFailed = false;
-    } catch (_) {
-      // 结构损坏：保留原文件，按「关闭」（系统 DNS）运行，等待修复后重新读取
-      _networkPreferences = const NetworkPreferences();
-      _networkReadFailed = true;
-    }
+    _networkPreferences = network.value;
+    _networkReadFailed = network.failed;
     _networkPreferencesController.add(_networkPreferences);
-
-    try {
-      _desktopControlsPreferences = await _storage.readDesktopControlsPreferences() ??
-          DesktopControlsPreferences.defaults;
-      _desktopControlsReadFailed = false;
-    } catch (_) {
-      _desktopControlsPreferences = DesktopControlsPreferences.defaults;
-      _desktopControlsReadFailed = true;
-    }
+    _desktopControlsPreferences = controls.value;
+    _desktopControlsReadFailed = controls.failed;
     _desktopControlsPreferencesController.add(_desktopControlsPreferences);
   }
 
@@ -495,9 +460,11 @@ class SettingsRepository {
     final location = event.location.trim();
     if (location.isEmpty) return Future.value();
     final usedAt = _now();
+    final trimmedNote = event.note?.trim();
     return _commitSources((current) {
       final existing = current.entries.where((e) => e.location == location).firstOrNull;
       final updated = (existing ?? ConfigSourceEntry(kind: event.kind, location: location)).copyWith(
+        note: trimmedNote != null && trimmedNote.isNotEmpty ? trimmedNote : null,
         lastUsedAt: usedAt, siteCount: event.siteCount, liveCount: event.liveCount,
         isDepot: event.isDepot,
         icon: event.icon, clearIcon: event.icon == null,
@@ -784,8 +751,23 @@ class SettingsRepository {
 
   // ---------------- 片头 / 片尾偏好 ----------------
 
+  /// Apply one online control without replacing other windows' marker edits.
+  Future<void> updateIntroDb(bool selected, {String? category}) {
+    final current = playSkipPreferences;
+    if (category == null) {
+      return updatePlaySkipPreferences(current.copyWith(introDbEnabled: selected));
+    }
+    final choice = PlaySkipPreferences.introDbCategories.firstWhere((c) => c.key == category);
+    final auto = current.introDbAuto.toSet();
+    if (selected) {
+      auto.add(choice);
+    } else {
+      auto.remove(choice);
+    }
+    return updatePlaySkipPreferences(current.copyWith(introDbAuto: auto));
+  }
+
   /// 更新片头片尾偏好（整体快照替换，随后串行落盘）。
-  ///
   /// 保存失败会抛给调用方（播放器内面板负责提示与重试），内存值保持最新。
   Future<void> updatePlaySkipPreferences(PlaySkipPreferences preferences) async {
     if (_playSkipReadFailed) {

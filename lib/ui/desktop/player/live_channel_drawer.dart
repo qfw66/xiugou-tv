@@ -9,6 +9,8 @@ import 'package:flutter/services.dart';
 import '../../../core/config/models/vod_config.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
+import '../../theme/liquid_glass.dart';
+import 'player_glass.dart';
 import '../widgets/focus_ring.dart';
 
 /// 直播频道抽屉层（TVBox 式两栏：左分组、右频道）。
@@ -179,8 +181,11 @@ class _LiveChannelLayerState extends State<LiveChannelLayer> {
           ),
         ),
       AnimatedPositioned(
-        duration: _open ? AppMotion.enter : AppMotion.exit,
-        curve: AppMotion.ease,
+        duration: AppMotion.durationOf(
+          context,
+          _open ? AppMotion.enter : AppMotion.exit,
+        ),
+        curve: _open ? AppMotion.ease : Curves.easeInCubic,
         left: _open ? 0 : -width,
         top: 0,
         bottom: 0,
@@ -415,8 +420,14 @@ class _LiveChannelDrawerState extends State<LiveChannelPage> {
       return KeyEventResult.ignored;
     }
     final key = event.logicalKey;
+    final isDirectional =
+        key == LogicalKeyboardKey.arrowDown ||
+        key == LogicalKeyboardKey.arrowUp ||
+        key == LogicalKeyboardKey.arrowLeft ||
+        key == LogicalKeyboardKey.arrowRight;
     if (widget.inline &&
         !node.hasPrimaryFocus &&
+        !isDirectional &&
         key != LogicalKeyboardKey.escape) {
       return KeyEventResult.ignored;
     }
@@ -666,7 +677,7 @@ class _LiveChannelDrawerState extends State<LiveChannelPage> {
                 '共 ${widget.channels.length} 个电台 · '
                 '${_groups.length - 1} 个分组',
                 style: TextStyle(
-                  color: palette.playerText.withValues(alpha: 0.55),
+                  color: palette.playerText.withValues(alpha: 0.72),
                   fontSize: AppType.caption,
                   fontFeatures: const [FontFeature.tabularFigures()],
                 ),
@@ -822,7 +833,7 @@ class _LiveChannelDrawerState extends State<LiveChannelPage> {
         _validChannel(current) &&
         _groupOfChannel[current] == index;
     final textColor = selected
-        ? palette.playerText
+        ? (context.isGlass ? PlayerGlass.selectedText : palette.playerText)
         : palette.playerText.withValues(alpha: hovered ? 0.86 : 0.6);
 
     return Padding(
@@ -831,18 +842,27 @@ class _LiveChannelDrawerState extends State<LiveChannelPage> {
         button: true,
         selected: selected,
         label: group.title,
-        child: MouseRegion(
-          cursor: SystemMouseCursors.click,
-          onEnter: (_) {
-            if (_groupHover != index) setState(() => _groupHover = index);
-          },
-          onExit: (_) {
-            if (_groupHover == index) setState(() => _groupHover = -1);
-          },
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: () => _tapGroup(index),
-            child: Column(
+        child: FocusRing(
+          onTap: () => _tapGroup(index),
+          semanticLabel: group.title,
+          borderRadius: BorderRadius.circular(context.isGlass ? 12 : AppRadii.sm),
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            onEnter: (_) {
+              if (_groupHover != index) setState(() => _groupHover = index);
+            },
+            onExit: (_) {
+              if (_groupHover == index) setState(() => _groupHover = -1);
+            },
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => _tapGroup(index),
+              child: Container(
+              decoration: context.isGlass
+                  ? PlayerGlass.chip(selected: selected, hovered: hovered, focused: focused)
+                  : null,
+              padding: context.isGlass ? const EdgeInsets.symmetric(horizontal: 5) : null,
+              child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
@@ -883,7 +903,7 @@ class _LiveChannelDrawerState extends State<LiveChannelPage> {
                     Text(
                       '${group.channels.length}',
                       style: TextStyle(
-                        color: palette.playerText.withValues(alpha: 0.4),
+                        color: palette.playerText.withValues(alpha: 0.72),
                         fontSize: AppType.caption,
                         fontFeatures: const [FontFeature.tabularFigures()],
                       ),
@@ -893,7 +913,7 @@ class _LiveChannelDrawerState extends State<LiveChannelPage> {
                 // 固定 3px 槽位：出现/消失短横都不推动文字行。
                 SizedBox(
                   height: 3,
-                  child: !selected
+                  child: !selected || context.isGlass
                       ? null
                       : Align(
                           alignment: Alignment.bottomCenter,
@@ -915,6 +935,8 @@ class _LiveChannelDrawerState extends State<LiveChannelPage> {
                 ),
               ],
             ),
+            ),
+            ),
           ),
         ),
       ),
@@ -931,7 +953,7 @@ class _LiveChannelDrawerState extends State<LiveChannelPage> {
           child: Text(
             group.favorites ? '还没有收藏频道，点「管理频道」加星标' : '这个分组没有频道',
             style: TextStyle(
-              color: palette.playerText.withValues(alpha: 0.45),
+              color: palette.playerText.withValues(alpha: 0.72),
               fontSize: AppType.caption,
             ),
           ),
@@ -981,7 +1003,9 @@ class _LiveChannelDrawerState extends State<LiveChannelPage> {
             onTap: () => widget.onSelect(i),
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 8),
-              decoration: BoxDecoration(
+              decoration: context.isGlass && (isCurrent || isCursor)
+                  ? PlayerGlass.chip(selected: isCurrent, hovered: isCursor, radius: 14)
+                  : BoxDecoration(
                 color: isCurrent
                     ? palette.accentInk.withValues(alpha: 0.22)
                     : (isCursor
@@ -1030,7 +1054,7 @@ class _LiveChannelDrawerState extends State<LiveChannelPage> {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: isCurrent
-                            ? palette.playerText
+                            ? (context.isGlass ? PlayerGlass.selectedText : palette.playerText)
                             : palette.playerText.withValues(alpha: 0.85),
                         fontSize: AppType.body,
                         fontWeight: FontWeight.w500,
@@ -1056,7 +1080,7 @@ class _LiveChannelDrawerState extends State<LiveChannelPage> {
                     Text(
                       '正在播出',
                       style: TextStyle(
-                        color: palette.danger,
+                        color: context.isGlass ? PlayerGlass.mint : palette.danger,
                         fontSize: AppType.caption,
                         fontWeight: FontWeight.w600,
                       ),

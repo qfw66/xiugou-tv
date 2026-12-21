@@ -1,8 +1,9 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/companion/java_firewall_service.dart';
+import '../components/curtain_button.dart';
+import '../widgets/app_message.dart';
 import 'app_dialog.dart';
-
 /// Supply this to one application-owned JavaFirewallRecovery. The service
 /// coalesces all sites before calling the UI and owns consent/revalidation.
 Future<JavaFirewallChoice> showJavaFirewallRecoveryDialog(
@@ -62,21 +63,23 @@ class JavaFirewallRecoveryDialog extends StatelessWidget {
       ],
     ),
     actions: [
-      TextButton(
+      CurtainButton(
         key: const ValueKey('java-firewall-not-now'),
         autofocus: true,
+        variant: CurtainButtonVariant.text,
         onPressed: () => Navigator.of(context).pop(JavaFirewallChoice.notNow),
-        child: const Text('暂不允许'),
+        label: '暂不允许',
       ),
-      OutlinedButton(
+      CurtainButton(
         key: const ValueKey('java-firewall-settings'),
+        variant: CurtainButtonVariant.secondary,
         onPressed: () => Navigator.of(context).pop(JavaFirewallChoice.openSettings),
-        child: const Text('打开系统设置'),
+        label: '打开系统设置',
       ),
-      FilledButton(
+      CurtainButton(
         key: const ValueKey('java-firewall-allow'),
         onPressed: () => Navigator.of(context).pop(JavaFirewallChoice.allowAndRetry),
-        child: const Text('允许并重试'),
+        label: '允许并重试',
       ),
     ],
   );
@@ -103,18 +106,14 @@ Future<void> showJavaFirewallRecoveryResult(
     _ => '未能确认防火墙恢复成功。请稍后重试或打开 Windows 防火墙设置查看。',
   };
   if (result.canRetry) {
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
-      duration: const Duration(seconds: 12),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(message),
-          if (repair.rollbackRecord.isNotEmpty)
-            SelectableText('规则恢复记录：${repair.rollbackRecord}'),
-        ],
-      ),
-    ));
+    final detail = repair.rollbackRecord.isNotEmpty
+        ? '$message（规则恢复记录：${repair.rollbackRecord}）'
+        : message;
+    showAppMessage(
+      detail,
+      type: AppMessageType.success,
+      duration: const Duration(seconds: 8),
+    );
     return;
   }
   await showAppDialog<void>(
@@ -135,9 +134,9 @@ Future<void> showJavaFirewallRecoveryResult(
         ],
       ),
       actions: [
-        FilledButton(
+        CurtainButton(
           onPressed: () => Navigator.of(dialogContext).pop(),
-          child: const Text('知道了'),
+          label: '知道了',
         ),
       ],
     ),

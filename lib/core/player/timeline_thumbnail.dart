@@ -96,7 +96,7 @@ class TimelineThumbnailController
     this.debounce = const Duration(milliseconds: 65),
     this.bucketSize = const Duration(seconds: 2),
     this.requestTimeout = const Duration(seconds: 15),
-    this.maxEntries = 32,
+    this.maxEntries = 96,
     this.maxCacheBytes = 4 * 1024 * 1024,
   }) : assert(bucketSize > Duration.zero),
        assert(maxEntries > 0),

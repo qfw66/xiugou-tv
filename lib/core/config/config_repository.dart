@@ -136,6 +136,7 @@ class ConfigLoadEvent {
   final int liveCount;
   final bool? isDepot;
   final String? icon;
+  final String? note;
 
   const ConfigLoadEvent({
     required this.kind,
@@ -144,6 +145,7 @@ class ConfigLoadEvent {
     required this.liveCount,
     this.isDepot,
     this.icon,
+    this.note,
   });
 }
 
@@ -390,26 +392,21 @@ class ConfigRepository {
   HomeSitePreference? get homeSitePreference =>
       _homeSitePreferences[_configIdentity];
 
-  /// 可选站源 = 内置虚拟站（豆瓣热播，§17） + 配置里的站源。
-  ///
-  /// 虚拟站不进 `VodConfig.sites`：它没有可执行端点，不该出现在聚合搜索或
-  /// 站源体检里；只在「首页站源」这类导航选择中出现。
-  List<Site> get _selectableSites =>
-      <Site>[builtinDoubanSite, ..._currentVodConfig.sites];
-
   /// 按站源 key 匹配默认站源（配置内 key 唯一时）。
   ///
   /// 不再要求 type/api/ext/jar 摘要一致：配置作者更新 jar 的 md5、ext 参数或接口
   /// 地址时 key 不变，按摘要匹配会把仍可用的默认站误判为失效、每次回落到兜底站
   /// （soul god 反馈）。站点真的失效由用户手动切换；key 消失或重复才算失效。
   Site? _matchingSite(HomeSitePreference preference) {
-    final candidates = _selectableSites
-        .where((site) => site.key == preference.siteKey)
-        .toList();
-    return candidates.length == 1 &&
-            HomeSitePreference.canSelect(candidates.single)
-        ? candidates.single
-        : null;
+    final key = preference.siteKey;
+    // 内置站也参与唯一性检查，不可选的同名配置仍构成冲突。
+    Site? match = builtinDoubanSite.key == key ? builtinDoubanSite : null;
+    for (final site in _currentVodConfig.sites) {
+      if (site.key != key) continue;
+      if (match != null) return null;
+      match = site;
+    }
+    return match != null && HomeSitePreference.canSelect(match) ? match : null;
   }
 
   Site? get defaultHomeSite {
@@ -417,15 +414,17 @@ class ConfigRepository {
     return preference == null ? null : _matchingSite(preference);
   }
 
-  List<Site> get availableHomeSites =>
-      List.unmodifiable(_currentVodConfig.sites.where(
-        (site) =>
-            HomeSitePreference.canSelect(site) &&
-            _currentVodConfig.sites
-                    .where((candidate) => candidate.key == site.key)
-                    .length ==
-                1,
-      ));
+  List<Site> get availableHomeSites {
+    final sites = _currentVodConfig.sites;
+    final counts = <String, int>{};
+    // 不可选的站源也会造成 key 冲突，与默认站点匹配规则一致。
+    for (final site in sites) {
+      counts[site.key] = (counts[site.key] ?? 0) + 1;
+    }
+    return List.unmodifiable(sites.where(
+      (site) => counts[site.key] == 1 && HomeSitePreference.canSelect(site),
+    ));
+  }
 
   /// 首页站源下拉的候选项：内置虚拟站排首位（§17），其后是配置里的可用站源。
   ///
@@ -579,15 +578,19 @@ class ConfigRepository {
       _windowConfigController.add(_currentWindowConfig);
     }
 
-    _historyRecords = List<HistoryRecord>.from(await _storage.readHistory());
+    final history = _storage.readHistory();
+    // 提前监听后两项，防止它们在轮到 await 前失败，或前一项失败后无人接收。
+    // ignore 不改变原 Future，按原序 await 仍会抛出对应的读取异常。
+    final favorites = Future.sync(_storage.readFavorites)..ignore();
+    final liveFavorites = Future.sync(_storage.readLiveFavorites)..ignore();
+    _historyRecords = List<HistoryRecord>.from(await history);
     _publishHistory();
 
-    _favorites = await _storage.readFavorites();
+    _favorites = await favorites;
     _favoritesController.add(_favorites);
 
-    _liveFavorites = await _storage.readLiveFavorites();
+    _liveFavorites = await liveFavorites;
     _liveFavoritesController.add(_liveFavorites);
-
     if (refreshSubscription) unawaited(refreshSavedSubscription());
   }
 
@@ -595,7 +598,11 @@ class ConfigRepository {
     final lastUrl = _currentWindowConfig.lastConfigUrl;
     if (lastUrl == null || lastUrl.isEmpty) return;
     try {
-      await _loadFromInput(lastUrl, aggregate: _currentSnapshot?.aggregate ?? false);
+      await _loadFromInput(
+        lastUrl,
+        aggregate: _currentSnapshot?.aggregate ?? false,
+        skipIfUnchanged: true,
+      );
     } catch (_) {
       // The cached configuration stays active if the refresh fails.
     }
@@ -669,13 +676,16 @@ class ConfigRepository {
     // 旧记录可能没有站点字段：此时按「同站」处理，保持原有的去重置顶行为。
     bool sameSite(String other) =>
         other.isEmpty || site.isEmpty || other == site;
-    _historyRecords.removeWhere((e) =>
-        (e.configIdentity == null || record.configIdentity == null ||
-            e.configIdentity == record.configIdentity) &&
-        sameSite(siteOf(e)) &&
-        (e.vodId == record.vodId ||
-            (record.configIdentity == null && e.vodName == record.vodName &&
-                e.episodeName == record.episodeName)));
+    // Unknown legacy ownership is kept separate from a known configuration.
+    _historyRecords.removeWhere(
+      (e) =>
+          e.configIdentity == record.configIdentity &&
+          sameSite(siteOf(e)) &&
+          (e.vodId == record.vodId ||
+              (record.configIdentity == null &&
+                  e.vodName == record.vodName &&
+                  e.episodeName == record.episodeName)),
+    );
     _historyRecords.insert(0, record);
     if (_historyRecords.length > _historyLimit) {
       _historyRecords = _historyRecords.sublist(0, _historyLimit);
@@ -699,10 +709,15 @@ class ConfigRepository {
     required String vodId,
     required String vodName,
     required String episodeName,
+    String? siteKey,
     bool singleEpisode = false,
   }) {
+    final owner = currentConfigIdentity;
     return findLatestHistoryResumeMatch(
-      records: _historyRecords,
+      scopedId: HistoryRecord.scopedId(owner, siteKey, vodId, episodeName),
+      records: _historyRecords
+          .where((r) => r.configIdentity == null || r.configIdentity == owner)
+          .toList(growable: false),
       vodId: vodId,
       vodName: vodName,
       episodeName: episodeName,
@@ -888,8 +903,8 @@ class ConfigRepository {
   /// 当检测到「多仓（Depot）」清单（如 `{"urls":[...]}`）时：
   /// - 提供 [selectDepot] 则回调请用户选择（返回 null 视为取消并抛出 [DepotSelectionCancelled]）；
   /// - 未提供时仅对同一来源重放 [DesktopWindowConfig.depotPath]，否则选择第一项。
-  Future<VodConfig> loadFromInput(String input, {DepotSelector? selectDepot}) =>
-      _loadFromInput(input, selectDepot: selectDepot);
+  Future<VodConfig> loadFromInput(String input, {DepotSelector? selectDepot, String? note}) =>
+      _loadFromInput(input, selectDepot: selectDepot, note: note);
 
   /// Resolve one load with explicit choices; a rejected commit keeps the old snapshot.
   Future<VodConfig> loadSourceInteractively({
@@ -912,22 +927,32 @@ class ConfigRepository {
         : _loadFromInput(location, browse: browse, tryBeginCommit: beginCommit);
   }
 
-  Future<VodConfig> loadInputOrHandoff(String input, {DepotSelector? selectDepot}) =>
-      _loadFromInput(input, selectDepot: selectDepot, handoffLivePlaylist: true);
+  Future<VodConfig> loadInputOrHandoff(String input, {DepotSelector? selectDepot, String? note}) =>
+      _loadFromInput(input, selectDepot: selectDepot, handoffLivePlaylist: true, note: note);
 
   Future<VodConfig> _loadFromInput(String input,
       {DepotSelector? selectDepot,
       bool handoffLivePlaylist = false,
       bool? aggregate,
       _DepotBrowse? browse,
-      bool Function()? tryBeginCommit}) async {
+      bool Function()? tryBeginCommit,
+      String? note,
+      bool skipIfUnchanged = false}) async {
     final generation = _beginLoad();
     final value = input.trim();
     final exported = _exportedSnapshot(value);
-    if (exported != null) return _commitSnapshot(exported, generation, tryBeginCommit: tryBeginCommit);
+    if (exported != null) {
+      return _commitSnapshot(exported, generation,
+          tryBeginCommit: tryBeginCommit,
+          note: note,
+          skipIfUnchanged: skipIfUnchanged);
+    }
     if (aggregate ?? aggregateImportEnabled) {
-      return _loadAggregate(value, generation, cancelToken: browse?.cancelToken,
-          tryBeginCommit: tryBeginCommit);
+      return _loadAggregate(value, generation,
+          cancelToken: browse?.cancelToken,
+          tryBeginCommit: tryBeginCommit,
+          note: note,
+          skipIfUnchanged: skipIfUnchanged);
     }
     final resolved = await _readInput(
       value,
@@ -937,7 +962,12 @@ class ConfigRepository {
       liveHandoffGeneration: handoffLivePlaylist ? generation : null,
     );
     final remoteSnapshot = _exportedSnapshot(resolved.rawContent);
-    if (remoteSnapshot != null) return _commitSnapshot(remoteSnapshot, generation, tryBeginCommit: tryBeginCommit);
+    if (remoteSnapshot != null) {
+      return _commitSnapshot(remoteSnapshot, generation,
+          tryBeginCommit: tryBeginCommit,
+          note: note,
+          skipIfUnchanged: skipIfUnchanged);
+    }
     final remembered = _isHttpUrl(value);
     return _commitSnapshot(
         ConfigSnapshot(
@@ -949,7 +979,9 @@ class ConfigRepository {
           contentBaseUrl: resolved.contentBaseUrl,
         ),
         generation,
-        tryBeginCommit: tryBeginCommit);
+        tryBeginCommit: tryBeginCommit,
+        note: note,
+        skipIfUnchanged: skipIfUnchanged);
   }
 
   Future<_ResolvedConfig> _readInput(String value,
@@ -999,8 +1031,10 @@ class ConfigRepository {
   ConfigCredentials? credentialsForHost(String host) =>
       _credentials.forHost(host);
 
-  void _emitLoaded(ConfigSourceKind kind, String location, VodConfig config) {
+  void _emitLoaded(ConfigSourceKind kind, String location, VodConfig config,
+      {String? note}) {
     if (_configLoadedController.isClosed) return;
+    final cleanedNote = note?.trim();
     _configLoadedController.add(ConfigLoadEvent(
       kind: kind,
       location: location,
@@ -1008,6 +1042,7 @@ class ConfigRepository {
       liveCount: config.lives.length,
       isDepot: currentSourceIsDepot,
       icon: currentSourceIcon,
+      note: cleanedNote == null || cleanedNote.isEmpty ? null : cleanedNote,
     ));
   }
 
@@ -1161,14 +1196,18 @@ class ConfigRepository {
   }
 
   /// 从远程 URL 加载配置。
-  Future<VodConfig> loadFromUrl(String url) => loadFromInput(url);
+  Future<VodConfig> loadFromUrl(String url, {String? note}) =>
+      loadFromInput(url, note: note);
 
   /// 从本地配置文件或已确认的 Python 脚本加载点播配置。
-  Future<VodConfig> loadFromFile(String filePath, {DepotSelector? selectDepot}) =>
-      _loadFromFile(filePath, selectDepot: selectDepot);
+  Future<VodConfig> loadFromFile(String filePath,
+          {DepotSelector? selectDepot, String? note}) =>
+      _loadFromFile(filePath, selectDepot: selectDepot, note: note);
 
-  Future<VodConfig> loadFileOrHandoff(String filePath, {DepotSelector? selectDepot}) =>
-      _loadFromFile(filePath, selectDepot: selectDepot, handoffLivePlaylist: true);
+  Future<VodConfig> loadFileOrHandoff(String filePath,
+          {DepotSelector? selectDepot, String? note}) =>
+      _loadFromFile(filePath,
+          selectDepot: selectDepot, handoffLivePlaylist: true, note: note);
 
   bool _isLocalCatEntry(File file) =>
       p.basename(file.path) == 'index.js.md5' &&
@@ -1178,7 +1217,8 @@ class ConfigRepository {
       {DepotSelector? selectDepot,
       bool handoffLivePlaylist = false,
       _DepotBrowse? browse,
-      bool Function()? tryBeginCommit}) async {
+      bool Function()? tryBeginCommit,
+      String? note}) async {
     final generation = _beginLoad();
     final file = File(filePath).absolute;
     if (!LocalPythonConfigImporter.isScriptPath(file.path) &&
@@ -1195,10 +1235,13 @@ class ConfigRepository {
       }
     }
     final exported = _exportedSnapshot(raw);
-    if (exported != null) return _commitSnapshot(exported, generation, tryBeginCommit: tryBeginCommit);
+    if (exported != null) {
+      return _commitSnapshot(exported, generation,
+          tryBeginCommit: tryBeginCommit, note: note);
+    }
     if (aggregateImportEnabled) {
       return _loadAggregate(file.path, generation, fileContent: raw,
-          cancelToken: browse?.cancelToken, tryBeginCommit: tryBeginCommit);
+          cancelToken: browse?.cancelToken, tryBeginCommit: tryBeginCommit, note: note);
     }
     final localPackageRoot = _packageRootOf(file.path);
     if (handoffLivePlaylist && detectLivePlaylist(raw, baseUri: file.uri) != null) {
@@ -1224,7 +1267,8 @@ class ConfigRepository {
           contentBaseUrl: resolved.contentBaseUrl,
         ),
         generation,
-        tryBeginCommit: tryBeginCommit);
+        tryBeginCommit: tryBeginCommit,
+        note: note);
   }
 
   String? _packageRootOf(String filePath) {
@@ -1481,17 +1525,22 @@ class ConfigRepository {
   }
 
   Future<VodConfig> _commitSnapshot(ConfigSnapshot snapshot, int generation,
-      {bool Function()? tryBeginCommit}) {
+      {bool Function()? tryBeginCommit,
+      String? note,
+      bool skipIfUnchanged = false}) {
     final next = _snapshotSaveChain.then((_) async {
       if (_disposed || generation != _loadGeneration) {
         throw const ConfigLoadSuperseded();
+      }
+      final previous = _currentSnapshot;
+      if (skipIfUnchanged && previous != null && previous.sameContentAs(snapshot)) {
+        return _currentVodConfig;
       }
       final parsed = await _parseSnapshot(snapshot);
       if (_disposed || generation != _loadGeneration) {
         throw const ConfigLoadSuperseded();
       }
       if (tryBeginCommit?.call() == false) throw const DepotSelectionCancelled();
-      final previous = _currentSnapshot;
       await _storage.saveCurrentConfig(snapshot);
       if (_disposed || generation != _loadGeneration) {
         if (previous != null) {
@@ -1503,7 +1552,8 @@ class ConfigRepository {
       }
       _applySnapshot(snapshot, parsed);
       if (snapshot.sourceKind != null) {
-        _emitLoaded(snapshot.sourceKind!, snapshot.sourceLocation!, parsed);
+        _emitLoaded(snapshot.sourceKind!, snapshot.sourceLocation!, parsed,
+            note: note);
       }
       return parsed;
     });
@@ -1952,7 +2002,8 @@ class ConfigRepository {
   }
 
   Future<VodConfig> _loadAggregate(String input, int generation, {
-    String? fileContent, CancelToken? cancelToken, bool Function()? tryBeginCommit,
+    String? fileContent, CancelToken? cancelToken, bool Function()? tryBeginCommit, String? note,
+    bool skipIfUnchanged = false,
   }) async {
     var transferredBytes = fileContent == null ? 0 : utf8.encode(fileContent).length;
     var transferLimitExceeded = false;
@@ -2040,6 +2091,8 @@ class ConfigRepository {
         sourceKind: isFile ? ConfigSourceKind.file : remote ? ConfigSourceKind.url : null,
         sourceLocation: isFile || remote ? input : null, aggregate: true,
         leaves: [...result.leaves, ...retained]), generation,
+        note: note,
+        skipIfUnchanged: skipIfUnchanged,
         tryBeginCommit: () {
           if (session.cancelToken.isCancelled || tryBeginCommit?.call() == false) return false;
           session.committing = true;

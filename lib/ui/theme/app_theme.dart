@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 
 import '../../core/settings/models/appearance_preferences.dart';
@@ -7,6 +8,8 @@ import 'app_palette.dart';
 import 'app_tokens.dart';
 import 'classic_app_theme.dart';
 
+final _appThemeCache = <(Brightness, AppPalette, AppearanceProfile, CustomThemeStyle?, TargetPlatform), ThemeData>{};
+
 /// Material 存量控件与新组件共享字号、边界和交互色。
 ThemeData buildAppTheme({
   required Brightness brightness,
@@ -14,7 +17,33 @@ ThemeData buildAppTheme({
   AppearanceProfile profile = AppearanceProfile.popular,
   CustomThemeStyle? style,
 }) {
-  if (style != null) palette = AppPalette.fromStyle(style, profile, brightness);
+  final cacheKey = (brightness, palette, profile, style, defaultTargetPlatform);
+  final cached = _appThemeCache[cacheKey];
+  if (cached != null) return cached;
+  final built = _buildAppThemeUncached(
+    brightness: brightness,
+    palette: palette,
+    profile: profile,
+    style: style,
+  );
+  if (_appThemeCache.length >= 16) {
+    _appThemeCache.remove(_appThemeCache.keys.first);
+  }
+  _appThemeCache[cacheKey] = built;
+  return built;
+}
+
+ThemeData _buildAppThemeUncached({
+  required Brightness brightness,
+  required AppPalette palette,
+  AppearanceProfile profile = AppearanceProfile.popular,
+  CustomThemeStyle? style,
+}) {
+  if (style != null) {
+    palette = AppPalette.fromStyle(style, profile, brightness);
+  } else if (profile == AppearanceProfile.liquidGlass) {
+    palette = AppPalette.forProfile(profile, brightness);
+  }
   if (profile == AppearanceProfile.classic) {
     return buildClassicAppTheme(
       brightness: brightness,
@@ -23,6 +52,7 @@ ThemeData buildAppTheme({
       style: style,
     );
   }
+  final glass = profile == AppearanceProfile.liquidGlass;
   TextStyle text(
     double size,
     double height, {
@@ -61,7 +91,7 @@ ThemeData buildAppTheme({
     headlineLarge: text(AppType.h1, 32, weight: FontWeight.w700),
     headlineMedium: text(AppType.h1, 32, weight: FontWeight.w700),
     headlineSmall: text(AppType.h2, 24, weight: FontWeight.w600),
-    titleLarge: text(AppType.h2, 24, weight: FontWeight.w600),
+    titleLarge: text(glass ? 21 : AppType.h2, glass ? 28 : 24, weight: FontWeight.w600),
     titleMedium: text(AppType.title, 21, weight: FontWeight.w600),
     titleSmall: text(AppType.title, 21, weight: FontWeight.w600),
     bodyLarge: text(AppType.body, 22),
@@ -110,7 +140,7 @@ ThemeData buildAppTheme({
   );
   OutlineInputBorder inputBorder(Color color, [double width = 1]) =>
       OutlineInputBorder(
-        borderRadius: BorderRadius.circular(AppRadii.sm),
+        borderRadius: BorderRadius.circular(glass ? 13 : AppRadii.sm),
         borderSide: BorderSide(color: color, width: width),
       );
   return ThemeData(
@@ -141,11 +171,11 @@ ThemeData buildAppTheme({
       errorStyle: textTheme.bodySmall!.copyWith(color: palette.danger),
     ),
     dialogTheme: DialogThemeData(
-      backgroundColor: palette.s1,
+      backgroundColor: palette.pop,
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppRadii.lg),
-        side: BorderSide(color: palette.line),
+        borderRadius: BorderRadius.circular(glass ? 28 : AppRadii.lg),
+        side: BorderSide(color: palette.lineStrong),
       ),
       titleTextStyle: textTheme.titleLarge,
       contentTextStyle: textTheme.bodyMedium,
@@ -153,10 +183,26 @@ ThemeData buildAppTheme({
     popupMenuTheme: PopupMenuThemeData(
       color: palette.pop,
       surfaceTintColor: Colors.transparent,
+      elevation: 8,
+      menuPadding: const EdgeInsets.all(6),
       textStyle: textTheme.labelLarge,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppRadii.md),
+        borderRadius: BorderRadius.circular(glass ? 16 : AppRadii.md),
         side: BorderSide(color: palette.lineStrong),
+      ),
+    ),
+    menuTheme: MenuThemeData(
+      style: MenuStyle(
+        backgroundColor: WidgetStatePropertyAll(palette.pop),
+        surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+        elevation: const WidgetStatePropertyAll(8),
+        padding: const WidgetStatePropertyAll(EdgeInsets.all(6)),
+        shape: WidgetStatePropertyAll(
+          RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(glass ? 16 : AppRadii.md),
+          ),
+        ),
+        side: WidgetStatePropertyAll(BorderSide(color: palette.lineStrong)),
       ),
     ),
     textSelectionTheme: TextSelectionThemeData(
@@ -243,6 +289,6 @@ ThemeData buildAppTheme({
         borderRadius: BorderRadius.circular(AppRadii.xs),
       ),
     ),
-    extensions: [palette, const AppAppearance(AppearanceProfile.popular)],
+    extensions: [palette, AppAppearance(profile)],
   );
 }

@@ -7,6 +7,7 @@ import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
 import 'danmaku_font_picker.dart';
 import 'danmaku_source_dropdown.dart';
+import '../widgets/app_select_menu.dart';
 import 'player_side_drawer.dart';
 
 /// 播放页「弹幕设置」抽屉内容（§43 二期验收反馈：播放中直接调，不用退到设置中心）。
@@ -113,6 +114,7 @@ class _DanmakuSettingsPanelState extends State<DanmakuSettingsPanel> {
                   ),
                   Expanded(
                     child: DanmakuSourceDropdown(
+                      onPlayerOverlay: true,
                       key: const ValueKey('danmaku-drawer-source'),
                       source: d.source,
                       customBase: d.customApiUrl,
@@ -151,7 +153,7 @@ class _DanmakuSettingsPanelState extends State<DanmakuSettingsPanel> {
         ],
         _toggleRow(
           'block-colorful',
-          '彩色弹幕',
+          '屏蔽彩色弹幕',
           d.blockColorful,
           (v) => d.copyWith(blockColorful: v),
         ),
@@ -185,12 +187,31 @@ class _DanmakuSettingsPanelState extends State<DanmakuSettingsPanel> {
           (v) => (v - d.area).abs() < 0.01,
           (v) => d.copyWith(area: v),
         ),
+        _slider(
+          'max-lines',
+          '固定行数',
+          d.maxLines.toDouble(),
+          DanmakuSettings.minMaxLines.toDouble(),
+          DanmakuSettings.maxMaxLines.toDouble(),
+          DanmakuSettings.maxMaxLines,
+          (v) => v.round() == 0 ? '不限' : '${v.round()} 行',
+          (v) => d.copyWith(maxLines: v.round()),
+        ),
+        _toggleRow(
+          'hide-in-pip',
+          '小窗隐藏',
+          d.hideInPip,
+          (v) => d.copyWith(hideInPip: v),
+          on: '隐藏',
+          off: '显示',
+        ),
         _optionSlider<double>(
           'pip-area',
           '画中画区域',
           DanmakuSettings.areaOptions,
           (v) => (v - d.pipArea).abs() < 0.01,
           (v) => d.copyWith(pipArea: v),
+          enabled: !d.hideInPip,
         ),
         _optionSlider<int>(
           'weight',
@@ -322,34 +343,20 @@ class _DanmakuSettingsPanelState extends State<DanmakuSettingsPanel> {
   /// 自定义接口的协议方言：同一地址的两种部署形态路径不同，必须让用户选。
   Widget _protocolRow(DanmakuSettings d) => _row(
     '接口协议',
-    DropdownButtonHideUnderline(
-      child: DropdownButton<DanmakuProtocol>(
-        key: const ValueKey('danmaku-drawer-protocol'),
-        value: d.customApiProtocol,
-        isExpanded: true,
-        isDense: true,
-        dropdownColor: context.palette.panel,
-        iconEnabledColor: context.palette.textSub,
-        style: TextStyle(
-          color: context.palette.playerText,
-          fontSize: AppType.label,
-        ),
-        items: [
-          for (final protocol in DanmakuProtocol.values)
-            DropdownMenuItem(
-              value: protocol,
-              child: Text(
-                protocol.label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-        ],
-        onChanged: (protocol) {
-          if (protocol == null || protocol == d.customApiProtocol) return;
-          _commit(_value.copyWith(customApiProtocol: protocol));
-        },
-      ),
+    AppSelectMenu<DanmakuProtocol>(
+      controlKey: const ValueKey('danmaku-drawer-protocol'),
+      label: '接口协议',
+      value: d.customApiProtocol,
+      dense: true,
+      onPlayerOverlay: true,
+      options: {
+        for (final protocol in DanmakuProtocol.values)
+          protocol: protocol.label,
+      },
+      onChanged: (protocol) {
+        if (protocol == d.customApiProtocol) return;
+        _commit(_value.copyWith(customApiProtocol: protocol));
+      },
     ),
   );
 
@@ -447,6 +454,7 @@ class _DanmakuSettingsPanelState extends State<DanmakuSettingsPanel> {
                       style: TextStyle(
                         color: palette.textSub,
                         fontSize: AppType.body,
+                        fontFeatures: AppType.numbers,
                       ),
                     ),
             ),
@@ -490,8 +498,9 @@ class _DanmakuSettingsPanelState extends State<DanmakuSettingsPanel> {
     String label,
     List<(T, String)> options,
     bool Function(T) isCurrent,
-    DanmakuSettings Function(T) apply,
-  ) {
+    DanmakuSettings Function(T) apply, {
+    bool enabled = true,
+  }) {
     var index = options.indexWhere((o) => isCurrent(o.$1));
     if (index < 0) index = 0;
     final shown = (_dragging[key] ?? index.toDouble()).round().clamp(
@@ -506,13 +515,15 @@ class _DanmakuSettingsPanelState extends State<DanmakuSettingsPanel> {
         min: 0,
         max: (options.length - 1).toDouble(),
         divisions: options.length - 1,
-        onChanged: (v) => setState(() => _dragging[key] = v),
-        onChangeEnd: (v) {
-          _dragging.remove(key);
-          _commit(apply(options[v.round().clamp(0, options.length - 1)].$1));
-        },
+        onChanged: enabled ? (v) => setState(() => _dragging[key] = v) : null,
+        onChangeEnd: enabled
+            ? (v) {
+                _dragging.remove(key);
+                _commit(apply(options[v.round().clamp(0, options.length - 1)].$1));
+              }
+            : null,
       ),
-      value: options[shown].$2,
+      value: enabled ? options[shown].$2 : '已隐藏',
     );
   }
 

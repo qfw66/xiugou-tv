@@ -8,6 +8,8 @@ import 'package:flutter/services.dart';
 
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
+import '../../theme/liquid_glass.dart';
+import 'player_glass.dart';
 import '../widgets/app_message.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/horizontal_scroll_area.dart';
@@ -160,7 +162,11 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
     return _compactTiles ? (5 / scale).floor().clamp(2, 5) : 2;
   }
 
-  double get _tileHeight => _compactTiles ? 36 : 48;
+  double get _tileHeight {
+    if (!_compactTiles) return 48;
+    if (!context.isGlass) return 36;
+    return (MediaQuery.sizeOf(context).height * .054).clamp(36, 48);
+  }
   double get _tileExtent => _tileHeight + 8;
 
   /// 悬停显示完整集名的等待时长（Tooltip 默认是 0，划过就会闪）。
@@ -277,7 +283,8 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
     final position = _scrollController.position;
     final extent = widget.inline ? _tileExtent : _itemExtent;
     final row = widget.inline ? _cursor ~/ _gridColumns : _cursor;
-    final target = (row * extent - position.viewportDimension / 2 + extent)
+    final center = widget.inline && context.isGlass ? _tileHeight / 2 : extent;
+    final target = (row * extent - position.viewportDimension / 2 + center)
         .clamp(0.0, position.maxScrollExtent)
         .toDouble();
     if (animate && !AppMotion.reduced(context)) {
@@ -328,39 +335,29 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
       setState(() => _cursor = index);
     }
     final revision = widget.focusGuard?.revision;
-    final palette = context.palette;
     final choice = await showMenu<int>(
       context: context,
-      color: palette.raised,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppRadii.md),
-      ),
+      color: PlayerGlass.popupColor(context),
+      surfaceTintColor: Colors.transparent,
+      elevation: 8,
+      menuPadding: PlayerGlass.popupPadding,
+      shape: PlayerGlass.popupShape(context),
       position: RelativeRect.fromLTRB(
         details.globalPosition.dx,
         details.globalPosition.dy,
         details.globalPosition.dx,
         details.globalPosition.dy,
       ),
-      items: [
-        PopupMenuItem<int>(
-          key: const ValueKey('episode-drawer-copy-menu-item'),
+      items: const [
+        PlayerActionMenuItem<int>(
+          key: ValueKey('episode-drawer-copy-menu-item'),
           value: 0,
-          height: 40,
+          height: 36,
           child: Row(
             children: [
-              Icon(
-                Icons.content_copy_rounded,
-                size: 15,
-                color: palette.playerText.withValues(alpha: 0.8),
-              ),
-              const SizedBox(width: AppSpacing.sm),
-              Text(
-                _copyMenuLabel,
-                style: TextStyle(
-                  color: palette.playerText,
-                  fontSize: AppType.label,
-                ),
-              ),
+              Icon(Icons.content_copy_rounded, size: 15),
+              SizedBox(width: AppSpacing.sm),
+              Text(_copyMenuLabel),
             ],
           ),
         ),
@@ -453,7 +450,11 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
             widget.child,
             // 遮罩：盖住视频与控制条，点空白处收起（模态侧面板）。
             AnimatedOpacity(
-              duration: widget.open ? AppMotion.enter : AppMotion.exit,
+              duration: AppMotion.durationOf(
+                context,
+                widget.open ? AppMotion.enter : AppMotion.exit,
+              ),
+              curve: widget.open ? AppMotion.ease : Curves.easeInCubic,
               opacity: widget.open ? 1 : 0,
               child: IgnorePointer(
                 ignoring: !widget.open,
@@ -465,8 +466,11 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
               ),
             ),
             AnimatedPositioned(
-              duration: widget.open ? AppMotion.enter : AppMotion.exit,
-              curve: AppMotion.ease,
+              duration: AppMotion.durationOf(
+                context,
+                widget.open ? AppMotion.enter : AppMotion.exit,
+              ),
+              curve: widget.open ? AppMotion.ease : Curves.easeInCubic,
               top: _topInset,
               bottom: _bottomInset,
               right: widget.open ? 0 : -width,
@@ -554,8 +558,13 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
     PlayerEpisodeListNav nav,
     AppPalette palette,
   ) {
+    final short = context.isGlass && MediaQuery.sizeOf(context).height <= 620;
     return Padding(
-      padding: const EdgeInsets.all(AppSpacing.lg),
+      padding: short
+          ? const EdgeInsets.fromLTRB(15, 4, 15, 4)
+          : context.isGlass
+          ? const EdgeInsets.fromLTRB(19, 11, 19, 16)
+          : const EdgeInsets.all(AppSpacing.lg),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -570,12 +579,12 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
                 ),
               ),
             ),
-            const SizedBox(height: 12),
+            SizedBox(height: context.isGlass ? 8 : 12),
             _buildLinePills(context, nav, palette),
             const SizedBox(height: 12),
           ],
           SizedBox(
-            height: 28,
+            height: 32,
             child: Row(
               children: [
                 Expanded(
@@ -584,6 +593,7 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
                     style: TextStyle(
                       color: palette.t2,
                       fontSize: AppType.label,
+                      fontFeatures: AppType.numbers,
                     ),
                   ),
                 ),
@@ -599,7 +609,9 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
                         visualDensity: VisualDensity.standard,
                         foregroundColor: palette.t1,
                         backgroundColor: palette.s2,
-                        textStyle: const TextStyle(fontSize: AppType.caption),
+                        textStyle: context.isGlass
+                            ? Theme.of(context).textTheme.labelSmall
+                            : const TextStyle(fontSize: AppType.caption),
                       ),
                       icon: Icon(
                         widget.descending
@@ -675,7 +687,9 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
                 onEnter: (_) => setState(() => _cursor = index),
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 4),
-                  decoration: BoxDecoration(
+                  decoration: context.isGlass
+                      ? PlayerGlass.chip(selected: selected, hovered: index == _cursor, radius: 13)
+                      : BoxDecoration(
                     color: selected
                         ? palette.wash
                         : (index == _cursor ? palette.s3 : palette.s2),
@@ -705,7 +719,7 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
                               ? TextAlign.center
                               : TextAlign.start,
                           style: TextStyle(
-                            fontSize: AppType.label,
+                            fontSize: context.isGlass ? 14 : AppType.label,
                             fontWeight: FontWeight.w600,
                             fontFeatures: AppType.numbers,
                             color: nav.switching
@@ -775,25 +789,21 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: palette.playerText.withValues(alpha: 0.55),
+                    color: palette.playerText.withValues(alpha: 0.72),
                     fontSize: AppType.caption,
                   ),
                 ),
               ],
             ),
           ),
-          FocusRing(
+          FocusOutline(
             key: const ValueKey('episode-drawer-close'),
-            onTap: widget.onClose,
-            semanticLabel: '关闭选集',
-            borderRadius: const BorderRadius.all(
-              Radius.circular(AppRadii.pill),
-            ),
+            radius: AppRadii.pill,
             child: IconButton(
               icon: Icon(
                 Icons.close_rounded,
                 size: 18,
-                color: palette.playerText.withValues(alpha: 0.7),
+                color: palette.playerText.withValues(alpha: 0.78),
               ),
               tooltip: '关闭（Esc）',
               onPressed: widget.onClose,
@@ -950,16 +960,28 @@ class _EpisodeDrawerLayerState extends State<EpisodeDrawerLayer> {
                   shape: const RoundedRectangleBorder(),
                   side: BorderSide.none,
                   minimumSize: const Size(32, 32),
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  padding: EdgeInsets.symmetric(horizontal: context.isGlass ? 12 : 14),
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   visualDensity: VisualDensity.standard,
-                  textStyle: const TextStyle(
-                    fontSize: AppType.label,
+                  textStyle: TextStyle(
+                    fontFamily: context.isGlass ? AppType.family : null,
+                    fontFamilyFallback: context.isGlass ? AppType.fallback : null,
+                    fontSize: context.isGlass ? 12 : AppType.label,
                     fontWeight: FontWeight.w500,
                   ),
                 ).copyWith(
                   backgroundBuilder: (_, states, child) {
                     final focused = states.contains(WidgetState.focused);
+                    if (context.isGlass) {
+                      return DecoratedBox(
+                        decoration: PlayerGlass.chip(
+                          selected: selected,
+                          focused: focused,
+                          hovered: states.contains(WidgetState.hovered),
+                        ),
+                        child: child,
+                      );
+                    }
                     if (!selected && !focused) return child!;
                     return Stack(
                       alignment: Alignment.bottomCenter,

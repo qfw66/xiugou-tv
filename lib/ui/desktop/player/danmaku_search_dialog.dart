@@ -72,17 +72,27 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
     final query = widget.controller.currentQuery;
     _queryName = query?.name ?? '';
     _episodeNumber = query?.episodeNumber;
+    final saved = widget.controller.savedSearchDialogState();
     // 认出集号才默认「仅本集」；认不出时列表就是全部候选（手动搜索的价值正在这里）
-    _onlyCurrentEpisode = _episodeNumber != null;
-    final text = danmakuSearchKeyword(_queryName);
+    _onlyCurrentEpisode =
+        _episodeNumber != null && (saved?.onlyCurrentEpisode ?? true);
+    final text = saved?.keyword ?? danmakuSearchKeyword(_queryName);
     _keyword = TextEditingController(text: text)
       ..selection = TextSelection(baseOffset: 0, extentOffset: text.length);
     _source = widget.controller.source;
     _sourceRevision = widget.controller.contextRevision;
     widget.controller.addListener(_onControllerChanged);
-    // 打开即用当前片名搜一次：多数情况下第一个候选就是要的那条
-    _searching = true;
-    unawaited(_runSearch(_resetToken(), text.trim()));
+    final initialKeyword = text.trim();
+    final cached = widget.controller.cachedSearchCandidates(initialKeyword);
+    if (cached != null) {
+      _candidates = cached;
+      _view = _viewOf(cached, initialKeyword);
+      _searching = false;
+    } else if (initialKeyword.isNotEmpty) {
+      // 打开即用当前片名搜一次：多数情况下第一个候选就是要的那条
+      _searching = true;
+      unawaited(_runSearch(_resetToken(), initialKeyword));
+    }
   }
 
   @override
@@ -110,7 +120,6 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
     });
     _submit();
   }
-
   DanmakuCancelToken _resetToken() {
     _token?.cancel();
     return _token = DanmakuCancelToken();
@@ -124,10 +133,24 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
         onlyCurrentEpisode: _onlyCurrentEpisode,
       );
 
-  Future<void> _runSearch(DanmakuCancelToken token, String keyword) async {
+  Future<void> _runSearch(
+    DanmakuCancelToken token,
+    String keyword, {
+    bool forceRefresh = false,
+  }) async {
     try {
-      final candidates = await widget.controller.searchCandidates(keyword, cancel: token);
+      if (forceRefresh) {
+        widget.controller.invalidateSearchCache(keyword);
+      }
+      final candidates = await widget.controller.searchCandidates(
+        keyword,
+        cancel: token,
+      );
       if (!mounted || token.isCancelled || !identical(_token, token)) return;
+      widget.controller.saveSearchDialogState(
+        keyword: keyword,
+        onlyCurrentEpisode: _onlyCurrentEpisode,
+      );
       setState(() {
         _searching = false;
         _candidates = candidates;
@@ -154,7 +177,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
     });
   }
 
-  void _submit() {
+  void _submit({bool userTriggered = false}) {
     final keyword = _keyword.text.trim();
     if (keyword.isEmpty) {
       _resetToken();
@@ -167,6 +190,25 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
       });
       return;
     }
+    final forceRefresh = userTriggered && _view?.keyword == keyword;
+    if (!forceRefresh) {
+      final cached = widget.controller.cachedSearchCandidates(keyword);
+      if (cached != null) {
+        _resetToken();
+        widget.controller.saveSearchDialogState(
+          keyword: keyword,
+          onlyCurrentEpisode: _onlyCurrentEpisode,
+        );
+        setState(() {
+          _searching = false;
+          _searchCancelled = false;
+          _error = null;
+          _candidates = cached;
+          _view = _viewOf(cached, keyword);
+        });
+        return;
+      }
+    }
     setState(() {
       _searching = true;
       _searchCancelled = false;
@@ -174,7 +216,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
       _view = null;
       _candidates = const [];
     });
-    unawaited(_runSearch(_resetToken(), keyword));
+    unawaited(_runSearch(_resetToken(), keyword, forceRefresh: forceRefresh));
   }
 
   void _toggleFilter() {
@@ -184,8 +226,11 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
       _onlyCurrentEpisode = !_onlyCurrentEpisode;
       _view = _viewOf(_candidates, view.keyword);
     });
+    widget.controller.saveSearchDialogState(
+      keyword: view.keyword,
+      onlyCurrentEpisode: _onlyCurrentEpisode,
+    );
   }
-
   Future<void> _openDetail(DanmakuSearchEntry entry) async {
     final used = await showAppDialog<bool>(
       context: context,
@@ -328,7 +373,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
           autofocus: true,
           textInputAction: TextInputAction.search,
           enabled: !_searching,
-          onSubmitted: (_) => _submit(),
+          onSubmitted: (_) => _submit(userTriggered: true),
           style: TextStyle(color: palette.textMain, fontSize: AppType.label),
           decoration: InputDecoration(
             hintText: '输入片名，回车搜索',
@@ -356,7 +401,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
             : FilledButton.icon(
                 key: const ValueKey('danmaku-search-submit'),
                 style: FilledButton.styleFrom(backgroundColor: palette.accent),
-                onPressed: _submit,
+                onPressed: () => _submit(userTriggered: true),
                 icon: const Icon(Icons.search_rounded, size: 18),
                 label: const Text('搜索'),
               ),
@@ -373,7 +418,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
         style: TextButton.styleFrom(
           foregroundColor: _onlyCurrentEpisode ? palette.accentInk : palette.textSub,
           padding: const EdgeInsets.symmetric(horizontal: 6),
-          minimumSize: Size.zero,
+          minimumSize: const Size(0, 32),
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         ),
         icon: Icon(

@@ -83,6 +83,21 @@ if ($LASTEXITCODE -ne 0) {
     throw "javac (companion) failed with exit code $LASTEXITCODE"
 }
 
+# Capture the compiler output before merging dependencies into the same tree.
+# A successful jar command only proves it packed the files that were left.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$requiredClasses = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+foreach ($name in @('com/fongmi/companion/Main.class', 'com/fongmi/bridge/AndroidBridge.class',
+        'com/fongmi/companion/SpiderServer.class', 'com/fongmi/companion/ExitGuard.class',
+        'com/github/catvod/crawler/Spider.class', 'android/content/Context.class')) {
+    if (-not [IO.File]::Exists((Join-Path $outDir $name))) {
+        throw "Companion compilation is missing $name"
+    }
+}
+foreach ($file in [IO.Directory]::EnumerateFiles($outDir, '*.class', [IO.SearchOption]::AllDirectories)) {
+    [void]$requiredClasses.Add($file.Substring($outDir.Length + 1).Replace('\', '/'))
+}
+
 # Produce a self-contained jar because the desktop launcher invokes java -jar.
 $oldLocation = Get-Location
 $dependencyRoot = Join-Path $outDir "_deps"
@@ -91,6 +106,16 @@ try {
     if (Test-Path $dependencyRoot) { Remove-Item -Recurse -Force $dependencyRoot }
     New-Item -ItemType Directory -Force -Path $dependencyRoot | Out-Null
     foreach ($lib in (Get-ChildItem -Path $libDir -Filter "*.jar" -ErrorAction SilentlyContinue)) {
+        # Account for the same Android JSON exclusion used below.
+        $dependency = [IO.Compression.ZipFile]::OpenRead($lib.FullName)
+        try {
+            foreach ($entry in $dependency.Entries) {
+                if ($entry.FullName.EndsWith('.class', [StringComparison]::Ordinal) -and
+                    -not ($lib.Name -like 'json-2*' -and $entry.FullName.StartsWith('org/'))) {
+                    [void]$requiredClasses.Add($entry.FullName)
+                }
+            }
+        } finally { $dependency.Dispose() }
         $depDir = Join-Path $dependencyRoot ([System.IO.Path]::GetFileNameWithoutExtension($lib.Name))
         New-Item -ItemType Directory -Force -Path $depDir | Out-Null
         Set-Location $depDir
@@ -153,7 +178,17 @@ if ($env:OS -eq 'Windows_NT' -and -not $SkipNativeUdf) {
     & $udfBuild -OutputDirectory (Join-Path $distDir 'udf') `
         -WorkDirectory (Join-Path (Split-Path -Parent $outDir) 'udf-build') -SourceArchive $UdfSourceArchive
 } elseif ($env:OS -eq 'Windows_NT' -and $SkipNativeUdf) {
-    Write-Host 'Skipping native UDF helper for the local Debug Companion build.'
+    $prebuiltUdf = [System.IO.Path]::GetFullPath((Join-Path $scriptDir 'dist/udf'))
+    $targetUdf = [System.IO.Path]::GetFullPath((Join-Path $distDir 'udf'))
+    if (Test-Path -LiteralPath (Join-Path $prebuiltUdf 'xiugou-udf.exe') -PathType Leaf) {
+        if (-not [StringComparer]::OrdinalIgnoreCase.Equals($prebuiltUdf, $targetUdf)) {
+            if (Test-Path -LiteralPath $targetUdf) { Remove-Item -LiteralPath $targetUdf -Recurse -Force }
+            Copy-Item -LiteralPath $prebuiltUdf -Destination $targetUdf -Recurse -Force
+            Write-Host "Copied prebuilt native UDF helper -> $targetUdf"
+        }
+    } else {
+        Write-Host 'Skipping native UDF helper for the local Debug Companion build (no prebuilt companion/dist/udf/xiugou-udf.exe).'
+    }
 }
 
 Write-Host "Packaging companion-service.jar..."
@@ -178,12 +213,16 @@ try {
         throw "jar failed with exit code $LASTEXITCODE"
     }
 
-    if (-not (Test-Path -LiteralPath $pendingJarPath -PathType Leaf)) {
-        throw "Failed to produce $pendingJarPath"
-    }
-    if ((Get-Item -LiteralPath $pendingJarPath).Length -eq 0) {
-        throw "Produced an empty JAR: $pendingJarPath"
-    }
+    $archive = [IO.Compression.ZipFile]::OpenRead($pendingJarPath)
+    try {
+        foreach ($name in $requiredClasses) {
+            $entry = $archive.GetEntry($name)
+            if ($null -eq $entry -or $entry.Length -lt 8) {
+                throw "Incomplete Companion JAR: missing or truncated $name"
+            }
+        }
+        Write-Host "Verified $($requiredClasses.Count) Companion class entries."
+    } finally { $archive.Dispose() }
     Move-Item -LiteralPath $pendingJarPath -Destination $jarPath -Force
 } finally {
     if (Test-Path -LiteralPath $pendingJarPath) {

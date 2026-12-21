@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
+import '../../theme/liquid_glass.dart';
 import '../widgets/app_motion.dart';
 import 'vod_grid_view.dart' show VodGridMetrics;
 
@@ -25,10 +26,13 @@ class VodGridSkeleton extends StatelessWidget {
         inPage: asSliver,
       );
       final palette = context.palette;
+      final glass = context.isGlass;
       Widget card(BuildContext context, int index) {
         final image = ClipRRect(
           borderRadius: BorderRadius.circular(
-            horizontal ? AppRadii.xs : AppRadii.sm,
+            glass
+                ? (horizontal ? 11 : GlassTokens.coverRadius(width))
+                : (horizontal ? AppRadii.xs : AppRadii.sm),
           ),
           child: ColoredBox(color: palette.s2),
         );
@@ -61,11 +65,11 @@ class VodGridSkeleton extends StatelessWidget {
         );
         final child = horizontal
             ? Padding(
-                padding: const EdgeInsets.all(9),
+                padding: EdgeInsets.all(glass && width > 720 ? 12 : 9),
                 child: Row(
                   spacing: AppSpacing.lg,
                   children: [
-                    SizedBox(width: 60, height: 90, child: image),
+                    SizedBox.fromSize(size: layout.posterSize, child: image),
                     Expanded(child: caption),
                   ],
                 ),
@@ -77,7 +81,11 @@ class VodGridSkeleton extends StatelessWidget {
                   SizedBox(height: layout.caption, child: caption),
                 ],
               );
-        return AppEntrance(child: child);
+        return AppEntrance(
+          child: horizontal && glass
+              ? DecoratedBox(decoration: GlassTokens.decoration(context), child: child)
+              : child,
+        );
       }
 
       if (asSliver) {

@@ -5,6 +5,7 @@ import worker from '../src/index.js';
 
 const schema = readFileSync(new URL('../migrations/0001_schema.sql', import.meta.url), 'utf8');
 const seed = readFileSync(new URL('../migrations/0002_seed.sql', import.meta.url), 'utf8');
+const retireMirror = readFileSync(new URL('../migrations/0003_retire_mirror.sql', import.meta.url), 'utf8');
 
 // Shared boundary cases: generated from real Worker responses, consumed by Dart.
 export async function contractFixtures() {
@@ -24,7 +25,10 @@ export async function contractFixtures() {
     const sqlite = new DatabaseSync(':memory:');
     try {
       sqlite.exec(schema);
-      if (item.seed) sqlite.exec(seed);
+      if (item.seed) {
+        sqlite.exec(seed);
+        sqlite.exec(retireMirror);
+      }
       let row;
       if (item.row) {
         row = { id: 'example', label: 'Example', prefix: 'https://mirror.example.com/', proxies_api: 0, ...item.row };

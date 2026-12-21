@@ -10,6 +10,7 @@ class _ClassicHomeView extends StatelessWidget {
   Widget build(BuildContext context) {
     final focus = home._focusItems();
     final resumes = home._continueWatching();
+    final resumeTags = _resumeTagsFor(resumes);
     final rows = home.categories
         .where(
           (category) => home.categoryItemsMap[category.id]?.isNotEmpty ?? false,
@@ -74,18 +75,19 @@ class _ClassicHomeView extends StatelessWidget {
               SliverToBoxAdapter(
                 child: _ClassicPosterRail(
                   title: '继续观看',
+                  size: _classicResumeSize,
                   count: resumes.length,
                   onViewAll: home.onViewHistory,
                   cardBuilder: (context, index) {
                     final record = resumes[index];
                     return _ClassicPosterCard(
+                      key: ValueKey(record.id),
+                      size: _classicResumeSize,
                       title: record.vodName,
-                      titleLeading: PlayingMarker(
-                        configIdentity: record.configIdentity,
-                        siteKey: record.siteKey,
-                        vodId: record.vodId,
-                      ),
-                      subtitle: record.episodeName,
+                      isEmby: record.isEmby,
+                      tags: resumeTags(record),
+                      titleLeading: _resumeMarker(record),
+                      subtitle: _resumeSubtitle(record, classic: true),
                       onTap: () => home.onResume!(record),
                       progress:
                           record.hasResumePosition && record.durationMs > 0
@@ -94,7 +96,7 @@ class _ClassicHomeView extends StatelessWidget {
                       artwork: home._resumeArtwork(
                         record,
                         covers[(record.siteKey, record.vodId)],
-                        _classicRailDecode,
+                        (width: 512, height: 288, cover: true),
                       ),
                     );
                   },
@@ -105,16 +107,24 @@ class _ClassicHomeView extends StatelessWidget {
               itemBuilder: (context, index) {
                 final category = rows[index];
                 final items = home.categoryItemsMap[category.id]!;
+                final tagsFor = posterTagsFor(items);
                 return _ClassicPosterRail(
                   key: ValueKey(category.id),
                   title: category.name,
                   count: items.length,
+                  hasMore: home.categoryHasMore[category.id] ?? false,
+                  loadingMore: home.categoryLoadingMore.contains(category.id),
+                  onLoadMore: home.onLoadMoreCategory == null
+                      ? null
+                      : () => home.onLoadMoreCategory!(category),
                   onViewAll: () => home.onCategoryTap(category),
                   cardBuilder: (context, index) {
                     final item = items[index];
                     return _ClassicPosterCard(
                       key: ValueKey((item.siteKey, item.id)),
                       title: item.name,
+                      isEmby: item.sourceType == VodSourceType.emby,
+                      tags: tagsFor(item),
                       subtitle: item.remarks ?? '',
                       score: item.score,
                       artwork: _classicImage(
@@ -130,22 +140,16 @@ class _ClassicHomeView extends StatelessWidget {
             const SliverToBoxAdapter(child: SizedBox(height: 40)),
           ],
         );
-        final onScroll = home.onScrollNotification;
         return ScrollConfiguration(
           behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
-          child: onScroll == null
-              ? view
-              : NotificationListener<ScrollNotification>(
-                  onNotification: onScroll,
-                  child: view,
-                ),
+          child: view,
         );
       },
     );
   }
 }
 
-const _classicHeroDecode = (width: 1024, height: 576, cover: false);
+const _classicHeroDecode = (width: 1024, height: 576, cover: true);
 const _classicThumbDecode = (width: 384, height: 576, cover: false);
 const _classicRailDecode = (width: 512, height: 786, cover: false);
 const _classicPosterAspect = 1.5;
@@ -201,6 +205,7 @@ class _ClassicBillboard extends StatefulWidget {
 class _ClassicBillboardState extends State<_ClassicBillboard> {
   int _index = 0;
   final _thumbs = ScrollController();
+  final _art = _HeroArtCache();
 
   @override
   void dispose() {
@@ -229,9 +234,15 @@ class _ClassicBillboardState extends State<_ClassicBillboard> {
   Widget build(BuildContext context) {
     final index = _index.clamp(0, widget.items.length - 1);
     final item = widget.items[index];
+    final tagsFor = posterTagsFor(widget.items);
     final palette = context.palette;
     final dark = Theme.of(context).brightness == Brightness.dark;
     final image = _classicPoster(widget.home, item, _classicHeroDecode);
+    final home = widget.home;
+    final artKey = (home.key, home.stillScope, item.siteKey,
+        home.siteName ?? item.siteName, item.id, item.name, item.pic,
+        item.year, item.doubanId, item.typeName);
+    final entry = _art.use(artKey);
     final summary = (item.content ?? '')
         .replaceAll(RegExp(r'<[^>]*>'), ' ')
         .replaceAll(RegExp(r'\s+'), ' ')
@@ -240,7 +251,6 @@ class _ClassicBillboardState extends State<_ClassicBillboard> {
     final (action, icon) = _itemAction(item, widget.home.siteName);
     final hasMany = widget.items.length > 1;
     final height = widget.viewportHeight;
-    final artTone = dark ? Colors.black : Colors.white;
     final artBody = dark ? const Color(0xE6FFFFFF) : palette.textBody;
     const synopsisHeight = 1.55;
     final synopsisExtent =
@@ -290,60 +300,52 @@ class _ClassicBillboardState extends State<_ClassicBillboard> {
             MediaQuery.textScalerOf(context).scale(thumbTitle) * 1.35;
         return ColoredBox(
           key: const ValueKey('classic-hero-billboard'),
-          color: palette.background,
+          color: Colors.transparent,
           child: ConstrainedBox(
             constraints: BoxConstraints(minHeight: math.max(480, height)),
             child: Stack(
               fit: StackFit.passthrough,
               children: [
-                if (image != null) ...[
+                if (image != null ||
+                    home.stillUrlFor != null ||
+                    home.stillUrlsFor != null) ...[
                   Positioned.fill(
-                    child: _classicImage(
-                      image,
-                      palette,
-                      placeholder: const SizedBox.shrink(),
-                    ),
-                  ),
-                  Positioned.fill(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.centerLeft,
-                          end: Alignment.centerRight,
-                          stops: const [0, .52, .80, 1],
-                          colors: dark
-                              ? const [
-                                  Color(0x9E000000),
-                                  Color(0x94000000),
-                                  Color(0x0F000000),
-                                  Colors.transparent,
-                                ]
-                              : const [
-                                  Color(0xD1FFFFFF),
-                                  Color(0xB8FFFFFF),
-                                  Color(0x0FFFFFFF),
-                                  Color(0x00FFFFFF),
-                                ],
+                    child: LayoutBuilder(
+                      builder: (_, bounds) => _heroFade(_HomeSlide(
+                        key: ValueKey(artKey),
+                        classic: true,
+                        size: bounds.biggest,
+                        poster: image,
+                        lookup: entry.resolve(
+                          item,
+                          single: home.stillUrlFor,
+                          multi: home.stillUrlsFor,
                         ),
-                      ),
-                    ),
-                  ),
-                  Positioned.fill(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          stops: const [.72, 1],
-                          colors: [
-                            artTone.withValues(alpha: 0),
-                            artTone.withValues(alpha: dark ? .12 : .18),
-                          ],
-                        ),
-                      ),
+                        preferred: () => [
+                          if (home.stillUrlFor != null || home.stillUrlsFor != null)
+                            for (final url in entry.stills ?? const <String>[])
+                              if (entry.provider(
+                                    item,
+                                    _classicHeroDecode,
+                                    url,
+                                    home.imageProviderFor,
+                                  )
+                                  case final full?)
+                                (
+                                  full: full,
+                                  preview: entry.previewProvider(
+                                    item,
+                                    url,
+                                    home.imageProviderFor,
+                                  ),
+                                ),
+                        ],
+                      )),
                     ),
                   ),
                 ],
+                if (tagsFor(item) case final tags?)
+                  Positioned(top: 16, right: gutter, child: tags),
                 Align(
                   alignment: Alignment.bottomLeft,
                   child: Padding(
@@ -370,12 +372,6 @@ class _ClassicBillboardState extends State<_ClassicBillboard> {
                             children: [
                               Row(
                                 children: [
-                                  Container(
-                                    width: 3,
-                                    height: 14,
-                                    color: palette.accentInk,
-                                  ),
-                                  const SizedBox(width: 8),
                                   Flexible(
                                     child: Text(
                                       hasMany
@@ -558,13 +554,16 @@ class _ClassicBillboardState extends State<_ClassicBillboard> {
                                               ),
                                             ),
                                             clipBehavior: Clip.hardEdge,
-                                            child: _classicImage(
-                                              _classicPoster(
-                                                widget.home,
-                                                thumb,
-                                                _classicThumbDecode,
+                                            child: posterWithTags(
+                                              _classicImage(
+                                                _classicPoster(
+                                                  widget.home,
+                                                  thumb,
+                                                  _classicThumbDecode,
+                                                ),
+                                                palette,
                                               ),
-                                              palette,
+                                              tagsFor(thumb),
                                             ),
                                           ),
                                           const SizedBox(height: 6),
@@ -662,18 +661,28 @@ class _ClassicArrow extends StatelessWidget {
   }
 }
 
+const _classicResumeSize = Size(256, 144);
+const _classicPosterSize = Size(154, 236);
+
 class _ClassicPosterRail extends StatefulWidget {
   const _ClassicPosterRail({
     super.key,
     required this.title,
     required this.count,
     required this.cardBuilder,
+    this.size = _classicPosterSize,
     this.onViewAll,
+    this.hasMore = false,
+    this.loadingMore = false,
+    this.onLoadMore,
   });
   final String title;
   final int count;
   final IndexedWidgetBuilder cardBuilder;
+  final Size size;
   final VoidCallback? onViewAll;
+  final bool hasMore, loadingMore;
+  final VoidCallback? onLoadMore;
 
   @override
   State<_ClassicPosterRail> createState() => _ClassicPosterRailState();
@@ -682,6 +691,40 @@ class _ClassicPosterRail extends StatefulWidget {
 class _ClassicPosterRailState extends State<_ClassicPosterRail> {
   final _scroll = ScrollController();
   bool _hovered = false;
+  bool _pendingLoad = false;
+  double? _pendingAdvance;
+
+  @override
+  void didUpdateWidget(_ClassicPosterRail oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.count != oldWidget.count ||
+        widget.loadingMore != oldWidget.loadingMore ||
+        widget.hasMore != oldWidget.hasMore) {
+      _pendingLoad = false;
+    }
+    if (widget.count > oldWidget.count && _pendingAdvance != null) {
+      final delta = _pendingAdvance!;
+      _pendingAdvance = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _page(delta);
+      });
+    } else if (!widget.hasMore ||
+        (oldWidget.loadingMore && !widget.loadingMore)) {
+      _pendingAdvance = null;
+    }
+  }
+
+  void _requestMore({double? advanceStep}) {
+    if (!widget.hasMore ||
+        widget.loadingMore ||
+        _pendingLoad ||
+        widget.onLoadMore == null) {
+      return;
+    }
+    _pendingLoad = true;
+    if (advanceStep != null) _pendingAdvance = advanceStep;
+    widget.onLoadMore!();
+  }
 
   @override
   void dispose() {
@@ -772,22 +815,58 @@ class _ClassicPosterRailState extends State<_ClassicPosterRail> {
           ),
           const SizedBox(height: 12),
           SizedBox(
-            height: 236,
+            height: widget.size.height,
             child: LayoutBuilder(
               builder: (context, constraints) {
                 final showArrows =
                     _hovered &&
-                    widget.count * (154 + 14) + 72 > constraints.maxWidth;
+                    (widget.hasMore ||
+                        widget.count * (widget.size.width + 14) + 72 >
+                            constraints.maxWidth);
                 return Stack(
                   children: [
-                    ListView.builder(
-                      controller: _scroll,
-                      scrollDirection: Axis.horizontal,
-                      padding: const EdgeInsets.symmetric(horizontal: 36),
-                      itemCount: widget.count,
-                      itemBuilder: (context, index) => Padding(
-                        padding: const EdgeInsets.only(right: 14),
-                        child: widget.cardBuilder(context, index),
+                    NotificationListener<ScrollNotification>(
+                      onNotification: (notification) {
+                        if (notification.metrics.axis == Axis.horizontal &&
+                            (notification is ScrollUpdateNotification ||
+                                notification is ScrollEndNotification) &&
+                            notification.metrics.extentAfter <=
+                                (widget.size.width + 14) * 2) {
+                          _requestMore();
+                        }
+                        return false;
+                      },
+                      child: ListView.builder(
+                        controller: _scroll,
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.symmetric(horizontal: 36),
+                        itemCount: widget.count + (widget.loadingMore ? 1 : 0),
+                        itemBuilder: (context, index) => Padding(
+                          padding: const EdgeInsets.only(right: 14),
+                          child: index == widget.count
+                              ? SizedBox(
+                                  width: widget.size.width,
+                                  height: widget.size.height,
+                                  child: DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      color: context.palette.raised,
+                                      borderRadius: _classicSmallRadius,
+                                    ),
+                                    child: Center(
+                                      child: SizedBox.square(
+                                        dimension: 20,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: context.palette.textDim,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                )
+                              : _PosterAnchor(
+                                  child: widget.cardBuilder(context, index),
+                                ),
+                        ),
                       ),
                     ),
                     if (showArrows) ...[
@@ -811,7 +890,20 @@ class _ClassicPosterRailState extends State<_ClassicPosterRail> {
                           child: _ClassicArrow(
                             back: false,
                             tooltip: '向右滚动',
-                            onPressed: () => _page(460),
+                            onPressed: () {
+                              if (!_scroll.hasClients) return;
+                              final pos = _scroll.position;
+                              if (pos.pixels < pos.maxScrollExtent - .5) {
+                                _page(460);
+                                if (pos.pixels + 460 >=
+                                    pos.maxScrollExtent -
+                                        (widget.size.width + 14) * 2) {
+                                  _requestMore();
+                                }
+                              } else if (widget.hasMore && !widget.loadingMore) {
+                                _requestMore(advanceStep: 460);
+                              }
+                            },
                           ),
                         ),
                       ),
@@ -834,16 +926,22 @@ class _ClassicPosterCard extends StatelessWidget {
     required this.subtitle,
     required this.artwork,
     required this.onTap,
+    this.size = _classicPosterSize,
     this.score,
     this.progress,
     this.titleLeading,
+    this.isEmby = false,
+    this.tags,
   });
   final String title, subtitle;
   final String? score;
   final Widget artwork;
+  final Size size;
   final Widget? titleLeading;
   final VoidCallback onTap;
   final double? progress;
+  final bool isEmby;
+  final EmbyPosterTags? tags;
 
   @override
   Widget build(BuildContext context) {
@@ -851,14 +949,19 @@ class _ClassicPosterCard extends StatelessWidget {
     final dark = Theme.of(context).brightness == Brightness.dark;
     return FocusRing(
       onTap: onTap,
-      semanticLabel: title,
+      semanticLabel: isEmby
+          ? [
+              title,
+              _taggedSubtitle(tags, subtitle),
+            ].where((s) => s.isNotEmpty).join('，')
+          : title,
       borderRadius: _classicSmallRadius,
       child: GestureDetector(
         onTap: onTap,
         child: Container(
           key: const ValueKey('classic-poster-card'),
-          width: 154,
-          height: 236,
+          width: size.width,
+          height: size.height,
           clipBehavior: Clip.hardEdge,
           decoration: BoxDecoration(
             color: palette.raised,
@@ -940,8 +1043,15 @@ class _ClassicPosterCard extends StatelessWidget {
                   ],
                 ),
               ),
+              if (tags case final badges?)
+                Positioned(top: 7, left: 7, child: badges),
               if (score case final value? when value.isNotEmpty)
-                Positioned(top: 7, left: 7, child: _ClassicScore(score: value)),
+                Positioned(
+                  top: 7,
+                  left: isEmby ? null : 7,
+                  right: isEmby ? 7 : null,
+                  child: _ClassicScore(score: value),
+                ),
             ],
           ),
         ),
@@ -968,13 +1078,25 @@ class _ClassicScore extends StatelessWidget {
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2.5),
-        child: Text(
-          '★ $score',
-          style: TextStyle(
-            color: dark ? const Color(0xFFFFD27D) : const Color(0xFF704000),
-            fontWeight: FontWeight.bold,
-            fontSize: ClassicTokens.body,
-          ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.star_rounded,
+              size: 13,
+              color: dark ? const Color(0xFFFFD27D) : const Color(0xFF704000),
+            ),
+            const SizedBox(width: 2),
+            Text(
+              score,
+              style: TextStyle(
+                color: dark ? const Color(0xFFFFD27D) : const Color(0xFF704000),
+                fontWeight: FontWeight.bold,
+                fontSize: ClassicTokens.body,
+                fontFeatures: AppType.numbers,
+              ),
+            ),
+          ],
         ),
       ),
     );

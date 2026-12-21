@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 import '../../../core/api/models/vod_models.dart';
@@ -17,15 +18,24 @@ import '../../../core/settings/models/tmdb_preferences.dart';
 import '../../theme/app_appearance.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
+import '../../theme/liquid_glass.dart';
+import '../catalog/catalog_poster_tags.dart';
 import '../catalog/poster_image.dart';
 import '../components/curtain_panels.dart';
 import '../dialogs/history_sections.dart' show formatPlaybackTime;
+import '../library/emby_tag.dart';
+import '../library/watch_artwork.dart';
+import '../widgets/desktop_title_bar.dart' show desktopTitleBarHeightOf;
 import '../widgets/focus_ring.dart';
 import '../widgets/playing_marker.dart';
 
 part 'curtain_home_artwork.dart';
+part 'home_artwork_backdrop.dart';
+part 'home_hero_image.dart';
 part 'curtain_home_hero.dart';
 part 'curtain_home_rails.dart';
+part 'glass_home_hero.dart';
+part 'glass_home_cards.dart';
 part 'tmdb_home_backdrop.dart';
 part 'classic_home_view.dart';
 
@@ -49,17 +59,23 @@ class NetflixHomeView extends StatelessWidget {
     required this.categoryItemsMap,
     required this.categories,
     this.billboardItems,
+    this.categoryHasMore = const {},
+    this.categoryLoadingMore = const {},
+    this.onLoadMoreCategory,
     required this.onItemTap,
     required this.onCategoryTap,
     this.imageProviderFor,
     this.stillUrlFor,
+    this.stillUrlsFor,
     this.stillScope,
     this.synopsisFor,
     this.isLoading = false,
     this.scrollController,
     this.onScrollNotification,
     this.history = const [],
+    this.configIdentity,
     this.historyImageFor,
+    this.watchArtwork,
     this.loadResumePoster,
     this.onResume,
     this.siteName,
@@ -76,11 +92,15 @@ class NetflixHomeView extends StatelessWidget {
 
   /// null 表示没有独立推荐接口，可取首个非空分类；空榜不伪装成有榜单数据。
   final List<VodItem>? billboardItems;
+  final Map<String, bool> categoryHasMore;
+  final Set<String> categoryLoadingMore;
+  final ValueChanged<VodCategory>? onLoadMoreCategory;
   final ValueChanged<VodItem> onItemTap;
   final ValueChanged<VodCategory> onCategoryTap;
   final ImageProvider? Function(VodItem item, PosterSpec spec)?
   imageProviderFor;
   final Future<String?> Function(VodItem item)? stillUrlFor, synopsisFor;
+  final Future<List<String>> Function(VodItem item)? stillUrlsFor;
 
   /// 剧照查询与图片源的签名；换配置后不复用上一条目的缓存。
   final Object? stillScope;
@@ -88,8 +108,10 @@ class NetflixHomeView extends StatelessWidget {
   final ScrollController? scrollController;
   final NotificationListenerCallback<ScrollNotification>? onScrollNotification;
   final List<HistoryRecord> history;
+  final String? configIdentity;
 
-  /// 读取该历史记录的本地退出快照；没有可用快照时显示历史页的影片海报。
+  /// 与「我的」共用快照与横图回退，Emby 不走站源详情。
+  final WatchArtwork? watchArtwork;
   final ImageProvider? Function(HistoryRecord record)? historyImageFor;
   final Future<String?> Function(String siteKey, String vodId)?
   loadResumePoster;
@@ -111,6 +133,14 @@ class NetflixHomeView extends StatelessWidget {
   }) {
     final w = width ?? MediaQuery.sizeOf(context).width;
     final h = viewportHeight ?? MediaQuery.sizeOf(context).height;
+    if (context.isGlass) {
+      return switch (w) {
+        <= 575 => 530,
+        <= 720 => 520,
+        <= 979 => 465,
+        _ => math.min(w * .455, h * .66).clamp(475.0, 910.0),
+      };
+    }
     final scale = MediaQuery.textScalerOf(context);
     final titleExtra = math.max(
       0.0,
@@ -145,29 +175,32 @@ class NetflixHomeView extends StatelessWidget {
         .toList();
   }
 
+  bool _inCurrentConfig(HistoryRecord record) =>
+      record.configIdentity == null || record.configIdentity == configIdentity;
+
   List<HistoryRecord> _continueWatching() {
     if (onResume == null || history.isEmpty) return const [];
-    final latest = <(String?, String), HistoryRecord>{};
+    final latest = <(bool, String?, String?, String), HistoryRecord>{};
     for (final r in history) {
-      final key = (r.siteKey, r.vodId.isEmpty ? r.id : r.vodId);
+      // Emby 的下一集、续看和最近播放按记录 ID 区分，不能按 TVBox 影片折叠。
+      final key = r.isEmby
+          ? (true, null, null, r.id)
+          : (false, r.configIdentity, r.siteKey, r.vodId.isEmpty ? r.id : r.vodId);
       if (latest[key] == null || r.timestamp > latest[key]!.timestamp) {
         latest[key] = r;
       }
     }
     // 已看完最新一集时，不把同片更早的半集捞回「继续观看」。
-    return latest.values
-        .where(
-          (r) =>
-              !r.isFinished &&
-              r.positionMs >= 0 &&
-              r.vodName.trim().isNotEmpty &&
-              (r.playUrl.trim().isNotEmpty ||
-                  r.episodeUrl.trim().isNotEmpty ||
-                  ((r.siteKey ?? '').trim().isNotEmpty &&
-                      r.vodId.trim().isNotEmpty)),
-        )
-        .toList()
-      ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
+    return latest.values.where((r) {
+      if (r.vodName.trim().isEmpty) return false;
+      if (r.isEmby) return r.vodId.trim().isNotEmpty && !r.embyPlayed;
+      return !r.isFinished &&
+          r.positionMs >= 0 &&
+          (r.playUrl.trim().isNotEmpty ||
+              r.episodeUrl.trim().isNotEmpty ||
+              ((r.siteKey ?? '').trim().isNotEmpty &&
+                  r.vodId.trim().isNotEmpty));
+    }).toList()..sort((a, b) => b.timestamp.compareTo(a.timestamp));
   }
 
   Map<(String, String), VodItem> _resumeFeedCovers(
@@ -206,12 +239,28 @@ class NetflixHomeView extends StatelessWidget {
     VodItem? fromFeed,
     _HomeDecode decode,
   ) {
+    final fallback = _resumePoster(record, fromFeed, decode);
+    return watchArtwork?.history(record, fallback) ?? fallback;
+  }
+
+  Widget _resumePoster(
+    HistoryRecord record,
+    VodItem? fromFeed,
+    _HomeDecode decode,
+  ) {
+    if (record.isEmby) {
+      return _Artwork(
+        title: record.vodName,
+        image: historyImageFor?.call(record),
+      );
+    }
     final siteKey = record.siteKey;
     final saved = record.vodPic.trim();
-    final feed = fromFeed?.pic.trim();
-    final load = loadResumePoster;
+    final local = _inCurrentConfig(record);
+    final feed = local ? fromFeed?.pic.trim() : null;
+    final load = local ? loadResumePoster : null;
     return _Artwork(
-      key: ValueKey((siteKey, record.vodId)),
+      key: ValueKey((record.configIdentity, siteKey, record.vodId)),
       title: record.vodName,
       resumeCovers: (
         snapshot: historyImageFor?.call(record),
@@ -231,32 +280,49 @@ class NetflixHomeView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (AppAppearance.of(context).isClassic) {
-      return _ClassicHomeView(home: this);
-    }
     final focusItems = _focusItems();
+    final owner = watchArtwork?.activity.ownerKey;
+    final scope = ValueKey((
+      configIdentity, stillScope, owner, siteName,
+      focusItems.firstOrNull?.siteKey ?? categories
+          .map((c) => categoryItemsMap[c.id]?.firstOrNull?.siteKey)
+          .whereType<String>().firstOrNull,
+    ));
+    final classic = AppAppearance.of(context).isClassic;
+    return _HomeBackdrop(
+      key: scope,
+      home: this,
+      child: classic ? _ClassicHomeView(home: this) : _curtain(context, focusItems, scope),
+    );
+  }
+
+  Widget _curtain(BuildContext context, List<VodItem> focusItems, Key scope) {
     final resumes = _continueWatching();
+    final resumeTags = _resumeTagsFor(resumes);
     final rows = categories
         .where((c) => categoryItemsMap[c.id]?.isNotEmpty ?? false)
         .toList(growable: false);
     final covers = _resumeFeedCovers(resumes, focusItems, rows);
-    return ColoredBox(
-      color: context.palette.bg,
-      child: LayoutBuilder(
+    return LayoutBuilder(
         builder: (context, constraints) {
           final width = constraints.maxWidth;
-          final railGutter = _railGutter(width);
+          final glass = context.isGlass;
+          final railGutter = glass
+              ? GlassTokens.gutter(width)
+              : _railGutter(width);
+          final height = constraints.hasBoundedHeight
+              ? constraints.maxHeight
+              : MediaQuery.sizeOf(context).height;
           final extent = heroExtentOf(
             context,
             width: width,
-            viewportHeight: constraints.hasBoundedHeight
-                ? constraints.maxHeight
-                : null,
+            viewportHeight: height,
           );
           final historyRail = _HomeRail(
             key: const ValueKey('home-continue'),
             title: '继续观看',
             gutter: railGutter,
+            glass: glass,
             landscape: true,
             onViewAll: onViewHistory,
             count: resumes.length,
@@ -264,22 +330,19 @@ class NetflixHomeView extends StatelessWidget {
               final r = resumes[i];
               final fromFeed = covers[(r.siteKey ?? '', r.vodId)];
               final started = r.hasResumePosition;
-              final meta = [
-                if (r.episodeName.isNotEmpty) r.episodeName,
-                if (!started)
-                  '未开始'
-                else if (r.durationMs > 0)
-                  '剩 ${((r.durationMs - r.positionMs) / 60000).ceil()} 分钟'
-                else
-                  '已看 ${formatPlaybackTime(r.positionMs)}',
-              ].join(' · ');
+              final note = _resumeNote(r);
+              final meta = _resumeSubtitle(r);
               return _HomeCard(
                 key: ValueKey(r.id),
                 title: r.vodName,
-                titleLeading: PlayingMarker(configIdentity: r.configIdentity, siteKey: r.siteKey, vodId: r.vodId),
+                tags: resumeTags(r),
+                titleLeading: _resumeMarker(r),
                 subtitle: meta,
+                glassData: glass
+                    ? _GlassCardData(width, _resumeCaption(r), note: note)
+                    : null,
                 artwork: _resumeArtwork(r, fromFeed, decode),
-                action: '继续观看',
+                action: r.isEmby ? '播放' : '继续观看',
                 icon: Icons.play_arrow_rounded,
                 progress: started && r.durationMs > 0 ? r.progress : null,
                 onTap: () => onResume!(r),
@@ -290,23 +353,24 @@ class NetflixHomeView extends StatelessWidget {
               ? null
               : _HeroBillboard(
                   key: ValueKey(siteName),
-                  homeScope: key,
+                  homeScope: ValueKey((key, scope)),
                   stillScope: stillScope,
                   items: focusItems,
                   extent: extent,
                   gutter: math.min(width * .065, railGutter),
-                  footerInset: AppSpacing.xl,
+                  footerInset: glass
+                      ? _glassHeroInset(context, width, height)
+                      : AppSpacing.xl,
                   siteName: siteName,
                   resumes: resumes
-                      .where((r) => r.hasResumePosition)
+                      .where((r) => !r.isEmby && r.hasResumePosition && _inCurrentConfig(r))
                       .toList(growable: false),
                   onResume: onResume,
                   onItemTap: onItemTap,
                   stillUrlFor: stillUrlFor,
+                  stillUrlsFor: stillUrlsFor,
                   synopsisFor: synopsisFor,
                   imageProviderFor: imageProviderFor,
-                  onArtworkFrame: onHeroArtworkFrame,
-                  onTitleBarArtwork: onTitleBarArtwork,
                 );
           final view = CustomScrollView(
             controller: scrollController,
@@ -314,13 +378,28 @@ class NetflixHomeView extends StatelessWidget {
             slivers: [
               SliverToBoxAdapter(
                 child: hero == null
-                    ? const SizedBox(height: topBarExtent + AppSpacing.lg)
+                    ? SizedBox(
+                        height:
+                            (glass
+                                ? desktopTitleBarHeightOf(context)
+                                : topBarExtent) +
+                            AppSpacing.lg,
+                      )
                     : Padding(
-                        padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+                        padding: EdgeInsets.only(
+                          bottom: glass ? 0 : AppSpacing.sm,
+                        ),
                         child: hero,
                       ),
               ),
-              SliverToBoxAdapter(child: historyRail),
+              SliverToBoxAdapter(
+                child: glass && hero != null
+                    ? Padding(
+                        padding: EdgeInsets.only(top: width >= 1600 ? 24 : 12),
+                        child: historyRail,
+                      )
+                    : historyRail,
+              ),
               if (hero == null && rows.isEmpty)
                 SliverToBoxAdapter(
                   child: CurtainStatusPanel(
@@ -347,14 +426,27 @@ class NetflixHomeView extends StatelessWidget {
                 itemBuilder: (context, index) {
                   final c = rows[index];
                   final items = categoryItemsMap[c.id]!;
+                  final tagsFor = posterTagsFor(items);
                   return Padding(
                     key: ValueKey(c.id),
-                    padding: const EdgeInsets.only(top: 28),
+                    // The preceding strip already reserves 10px for shadows.
+                    padding: EdgeInsets.only(
+                      top: glass
+                          ? (width * .02).clamp(24.0, 42.0) -
+                                (index > 0 || resumes.isNotEmpty ? 10 : 0)
+                          : 28,
+                    ),
                     child: _HomeRail(
                       key: ValueKey(c.id),
                       title: c.name,
                       gutter: railGutter,
+                      glass: glass,
                       count: items.length,
+                      hasMore: categoryHasMore[c.id] ?? false,
+                      loadingMore: categoryLoadingMore.contains(c.id),
+                      onLoadMore: onLoadMoreCategory == null
+                          ? null
+                          : () => onLoadMoreCategory!(c),
                       onViewAll: () => onCategoryTap(c),
                       cardBuilder: (context, i, decode) {
                         final item = items[i];
@@ -362,7 +454,11 @@ class NetflixHomeView extends StatelessWidget {
                         return _HomeCard(
                           key: ValueKey((item.siteKey, item.id)),
                           title: item.name,
+                          tags: tagsFor(item),
                           subtitle: _itemMeta(item),
+                          glassData: glass
+                              ? _GlassCardData.poster(width, item)
+                              : null,
                           score: item.score,
                           action: action,
                           icon: icon,
@@ -377,24 +473,64 @@ class NetflixHomeView extends StatelessWidget {
                   );
                 },
               ),
-              const SliverToBoxAdapter(child: SizedBox(height: 40)),
+              SliverToBoxAdapter(child: SizedBox(height: glass ? 52 : 40)),
             ],
           );
           return ScrollConfiguration(
             behavior: ScrollConfiguration.of(
               context,
             ).copyWith(scrollbars: false),
-            child: onScrollNotification == null
-                ? view
-                : NotificationListener<ScrollNotification>(
-                    onNotification: onScrollNotification!,
-                    child: view,
-                  ),
+            child: view,
           );
         },
-      ),
     );
   }
+}
+
+Widget? _resumeMarker(HistoryRecord record) => record.isEmby
+    ? null
+    : PlayingMarker(
+        configIdentity: record.configIdentity,
+        siteKey: record.siteKey,
+        vodId: record.vodId,
+      );
+
+String _taggedSubtitle(EmbyPosterTags? tags, String subtitle) => [
+  if (tags?.showSource == true) 'Emby',
+  if (tags?.played == true) '已看',
+  if (subtitle.isNotEmpty) subtitle,
+].join(' · ');
+
+EmbyPosterTags? Function(HistoryRecord) _resumeTagsFor(
+  List<HistoryRecord> resumes,
+) {
+  final hasLocal = resumes.any((record) => !record.isEmby);
+  return (record) {
+    if (!record.isEmby || (!hasLocal && !record.embyPlayed)) return null;
+    return EmbyPosterTags(showSource: hasLocal, played: record.embyPlayed);
+  };
+}
+
+String _resumeCaption(HistoryRecord record) => [
+  if (record.isEmby &&
+      record.sourceName.trim().isNotEmpty &&
+      record.sourceName.trim() != 'Emby')
+    record.sourceName,
+  if (record.episodeName.isNotEmpty) record.episodeName,
+].join(' · ');
+
+String? _resumeNote(HistoryRecord record) {
+  if (!record.isEmby && record.isFinished) return '已看完';
+  if (record.resumePosition == null) return record.isEmby ? null : '未开始';
+  return record.durationMs > 0
+      ? '剩 ${((record.durationMs - record.positionMs) / 60000).ceil()} 分钟'
+      : '已看 ${formatPlaybackTime(record.positionMs)}';
+}
+
+String _resumeSubtitle(HistoryRecord record, {bool classic = false}) {
+  if (classic && !record.isEmby) return record.episodeName;
+  final caption = _resumeCaption(record);
+  return [if (caption.isNotEmpty) caption, ?_resumeNote(record)].join(' · ');
 }
 
 double _wideFraction(double width) => ((width - 960) / 320).clamp(0.0, 1.0);

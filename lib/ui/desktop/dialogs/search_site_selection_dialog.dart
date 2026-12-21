@@ -6,6 +6,7 @@ import '../../../core/config/config_repository.dart';
 import '../../../core/settings/settings_repository.dart';
 import '../widgets/app_message.dart';
 import '../../../core/config/models/vod_config.dart';
+import '../components/curtain_button.dart';
 import 'app_dialog.dart';
 
 /// Both the settings row and title suggestions use the same availability rules.
@@ -225,13 +226,14 @@ class _SearchSiteSelectionDialogState extends State<SearchSiteSelectionDialog> {
         ),
       ),
       actions: [
-        TextButton(
+        CurtainButton(
+          variant: CurtainButtonVariant.secondary,
           onPressed: () => Navigator.pop(context),
-          child: const Text('取消'),
+          label: '取消',
         ),
-        FilledButton(
+        CurtainButton(
           onPressed: () => Navigator.pop(context, Set<String>.of(_selected)),
-          child: const Text('确定'),
+          label: '确定',
         ),
       ],
     );

@@ -2,15 +2,21 @@ part of 'vod_detail_dialog.dart';
 
 /// 每个详情页独立取消资料和背景请求；播放与选集不依赖这两项。
 class _DetailEnrichment extends ChangeNotifier {
-  _DetailEnrichment(this._subjectLoader, this._tmdbScope);
+  _DetailEnrichment(this._subjectLoader, this._tmdbScope, {
+    required this.allowLogo,
+    required this.allowBackdrop,
+  });
+
+  final bool allowLogo, allowBackdrop;
 
   final Future<DoubanDetailMetadata?> Function(CancelToken)? _subjectLoader;
   final TmdbRouteScope? _tmdbScope;
   var _cancel = CancelToken();
-  _DetailImageProbe? _pendingScene;
+  final _pendingScenes = <_DetailImageProbe>{};
   ImageInfo? _artwork;
   ImageInfo? get artwork => _artwork;
   String? artworkUrl;
+  bool artworkBlurred = false;
   _DetailLogo? logo;
   TmdbMovie? primary;
   DoubanDetailMetadata? supplement;
@@ -33,8 +39,7 @@ class _DetailEnrichment extends ChangeNotifier {
     bool refresh = false,
   }) async {
     _cancel.cancel();
-    _pendingScene?.cancel();
-    _pendingScene = null;
+    _cancelScenes();
     final cancel = _cancel = CancelToken();
     _subject = null;
     waitingForPrimary = cachedMetadata == null && load != null;
@@ -50,12 +55,13 @@ class _DetailEnrichment extends ChangeNotifier {
     if (cancel.isCancelled) return;
     waitingForPrimary = false;
     if (movie != null) {
+      if (primary?.tmdbId != movie.tmdbId) _clearScene();
       primary = movie;
       _failedPortraits.clear();
       if (supplement case final extra? when !_matchesPrimary(extra)) {
         supplement = null;
       }
-      final markUrl = _artworkUrl(movie.logo);
+      final markUrl = allowLogo ? _artworkUrl(movie.logo) : null;
       if (markUrl == null) {
         logo = null;
       } else if (refresh) {
@@ -63,17 +69,22 @@ class _DetailEnrichment extends ChangeNotifier {
       } else if (logo?.url != markUrl) {
         logo = _DetailLogo(markUrl, _tmdbScope);
       }
-      final urls = <String>{
-        ?_artworkUrl(movie.backdrop),
-        for (final url in movie.backdropFallbacks) ?_artworkUrl(url),
-        ?_artworkUrl(movie.backdropPreview),
-      };
-      if (urls.isEmpty) {
-        _artwork?.dispose();
-        _artwork = null;
-        artworkUrl = null;
-      } else {
-        unawaited(_loadPrimaryArt(urls, cancel));
+      if (allowBackdrop) {
+        if (refresh) {
+          _DetailBackdropPin.release();
+        } else {
+          final original = _artworkUrl(movie.backdrop);
+          if (original != null && artworkUrl != original) {
+            final cached = _cachedLandscapeArtwork(original, _tmdbScope);
+            if (cached != null) {
+              _artwork?.dispose();
+              _artwork = cached;
+              artworkUrl = original;
+              artworkBlurred = false;
+            }
+          }
+        }
+        unawaited(_loadPrimaryArt(movie, cancel));
       }
     }
     notifyListeners();
@@ -99,26 +110,95 @@ class _DetailEnrichment extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _loadPrimaryArt(Set<String> urls, CancelToken cancel) async {
-    for (final url in urls) {
-      final probe = _pendingScene = _DetailImageProbe(
-        url, landscape: true, scope: _tmdbScope,
-      );
-      final scene = await probe.frame;
-      if (cancel.isCancelled) {
-        scene?.dispose();
-        return;
+  void _cancelScenes() {
+    for (final probe in _pendingScenes) {
+      probe.cancel();
+    }
+    _pendingScenes.clear();
+  }
+
+  void _clearScene() {
+    _artwork?.dispose();
+    _artwork = null;
+    artworkUrl = null;
+    artworkBlurred = false;
+  }
+
+  Future<void> _loadPrimaryArt(TmdbMovie movie, CancelToken cancel) async {
+    final original = _artworkUrl(movie.backdrop);
+    final preview = _scenePreview(
+      original,
+      _artworkUrl(movie.backdropPreview),
+      _tmdbScope,
+    );
+    final seen = <String>{
+      if (original != null) _artworkIdentity(original),
+      if (preview != null) _artworkIdentity(preview),
+    };
+    var sharp = false;
+    Future<bool> show(String url, {bool blurred = false}) async {
+      if (cancel.isCancelled) return false;
+      if (artworkUrl == url) {
+        if (artworkBlurred != blurred) {
+          artworkBlurred = blurred;
+          notifyListeners();
+        }
+        return true;
       }
-      if (scene == null) continue;
-      _pendingScene = null;
-      final previous = _artwork;
+      final probe = _DetailImageProbe(url, _tmdbScope);
+      _pendingScenes.add(probe);
+      final scene = await probe.frame;
+      _pendingScenes.remove(probe);
+      if (scene == null) return false;
+      if (cancel.isCancelled || sharp) {
+        scene.dispose();
+        return false;
+      }
+      if (url == original) {
+        // The preview may already have a frame queued on the microtask queue.
+        sharp = true;
+        _cancelScenes();
+      }
+      _artwork?.dispose();
       _artwork = scene;
       artworkUrl = url;
-      previous?.dispose();
+      artworkBlurred = blurred;
       notifyListeners();
+      return true;
+    }
+
+    Future<bool>? pendingPreview;
+    if (original != null) {
+      if (original == artworkUrl) {
+        if (artworkBlurred) {
+          artworkBlurred = false;
+          notifyListeners();
+        }
+        return;
+      }
+      final status = _artworkStatus(original, _tmdbScope);
+      if (preview != null && (!status.tracked || status.pending)) {
+        pendingPreview = show(preview, blurred: true);
+      }
+      if (await show(original) || cancel.isCancelled) return;
+    }
+    if (preview != null && await (pendingPreview ?? show(preview))) {
+      if (!cancel.isCancelled && artworkUrl == preview && artworkBlurred) {
+        artworkBlurred = false;
+        notifyListeners();
+      }
       return;
     }
-    _pendingScene = null;
+    for (final raw in movie.backdropFallbacks) {
+      if (cancel.isCancelled) return;
+      final url = _artworkUrl(raw);
+      if (url == null || !seen.add(_artworkIdentity(url))) continue;
+      if (await show(url)) return;
+    }
+    if (!cancel.isCancelled && _artwork != null) {
+      _clearScene();
+      notifyListeners();
+    }
   }
 
   Future<DoubanDetailMetadata?> _readSubject(CancelToken cancel) =>
@@ -186,8 +266,8 @@ class _DetailEnrichment extends ChangeNotifier {
   @override
   void dispose() {
     _cancel.cancel();
-    _pendingScene?.cancel();
-    _artwork?.dispose();
+    _cancelScenes();
+    _clearScene();
     super.dispose();
   }
 }

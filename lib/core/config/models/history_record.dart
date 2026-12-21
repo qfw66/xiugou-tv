@@ -1,5 +1,14 @@
+import 'dart:convert';
+
 /// 播放历史记录模型
 class HistoryRecord {
+  static String scopedId(
+    String? configIdentity,
+    String? siteKey,
+    String vodId,
+    String episodeKey,
+  ) => jsonEncode([configIdentity, siteKey, vodId, episodeKey]);
+
   final String id;
   final String vodId;
   final String vodName;
@@ -15,10 +24,14 @@ class HistoryRecord {
   final String? siteKey;
   final String? configIdentity;
   final String? siteName;
+
+  /// True only for merged Emby activity rows held in memory; never serialized.
+  final bool isEmby;
+  final bool embyPlayed;
+
   final int timestamp;
   final int positionMs;
   final int durationMs;
-
   const HistoryRecord({
     required this.id,
     required this.vodId,
@@ -31,13 +44,16 @@ class HistoryRecord {
     this.siteKey,
     this.configIdentity,
     this.siteName,
+    this.isEmby = false,
+    this.embyPlayed = false,
     required this.timestamp,
     this.positionMs = 0,
     this.durationMs = 0,
   });
 
   /// 历史记录 ID 契约：同一影片 + 同一选集共享一条记录（用于断点续播查找）
-  static String buildId(String vodId, String episodeName) => '${vodId}_$episodeName';
+  static String buildId(String vodId, String episodeName) =>
+      '${vodId}_$episodeName';
 
   /// 观看进度比例 (0.0 ~ 1.0)；时长未知时返回 0
   double get progress {
@@ -58,8 +74,9 @@ class HistoryRecord {
   static const int _finishToleranceMs = 1000;
 
   /// 断点续播起始位置（无记录或已播完时为 null，表示从头播放）
-  Duration? get resumePosition =>
-      hasResumePosition && !isFinished ? Duration(milliseconds: positionMs) : null;
+  Duration? get resumePosition => hasResumePosition && !isFinished
+      ? Duration(milliseconds: positionMs)
+      : null;
 
   HistoryRecord copyWith({
     String? id,
@@ -76,6 +93,8 @@ class HistoryRecord {
     int? timestamp,
     int? positionMs,
     int? durationMs,
+    bool? isEmby,
+    bool? embyPlayed,
   }) {
     return HistoryRecord(
       id: id ?? this.id,
@@ -92,6 +111,8 @@ class HistoryRecord {
       timestamp: timestamp ?? this.timestamp,
       positionMs: positionMs ?? this.positionMs,
       durationMs: durationMs ?? this.durationMs,
+      isEmby: isEmby ?? this.isEmby,
+      embyPlayed: embyPlayed ?? this.embyPlayed,
     );
   }
 
@@ -108,7 +129,8 @@ class HistoryRecord {
       siteKey: json['siteKey']?.toString(),
       configIdentity: json['configIdentity']?.toString(),
       siteName: json['siteName']?.toString(),
-      timestamp: _toInt(json['timestamp']) ?? DateTime.now().millisecondsSinceEpoch,
+      timestamp:
+          _toInt(json['timestamp']) ?? DateTime.now().millisecondsSinceEpoch,
       positionMs: _toInt(json['positionMs']) ?? 0,
       durationMs: _toInt(json['durationMs']) ?? 0,
     );

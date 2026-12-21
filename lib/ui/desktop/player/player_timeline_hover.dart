@@ -120,7 +120,7 @@ class _TimelineHoverPreviewState extends State<_TimelineHoverPreview> {
                       mark.id == 'local-intro' ? '片头' : '片尾',
                       key: ValueKey('player-timeline-label-${mark.id}'),
                       style: TextStyle(
-                        color: AppPalette.dark.t2,
+                        color: context.isGlass ? PlayerGlass.muted : AppPalette.dark.t2,
                         fontSize: AppType.caption,
                         height: 1.5,
                       ),
@@ -132,9 +132,9 @@ class _TimelineHoverPreviewState extends State<_TimelineHoverPreview> {
                     left: pointerX - 1,
                     top: 0,
                     bottom: 0,
-                    child: IgnorePointer(
+                    child: const IgnorePointer(
                       child: Center(
-                        child: const SizedBox(
+                        child: SizedBox(
                           key: ValueKey('player-timeline-hover-marker'),
                           width: 2,
                           height: 12,
@@ -164,7 +164,9 @@ class _TimelineHoverPreviewState extends State<_TimelineHoverPreview> {
                       key: const ValueKey('player-timeline-hover-time'),
                       constraints: const BoxConstraints(minHeight: 28),
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                      decoration: BoxDecoration(
+                      decoration: context.isGlass
+                          ? PlayerGlass.lens(radius: 17, tint: const Color(0xF012151C))
+                          : BoxDecoration(
                         color: AppOverlay.foreground,
                         borderRadius: BorderRadius.circular(AppRadii.xs),
                         boxShadow: AppShadows.level2(Brightness.dark),
@@ -174,8 +176,8 @@ class _TimelineHoverPreviewState extends State<_TimelineHoverPreview> {
                         heightFactor: 1,
                         child: Text(
                           hovered ? _hoverLabel(_fractionAt(pointerX, rail)) : '',
-                          style: const TextStyle(
-                            color: AppOverlay.ink,
+                          style: TextStyle(
+                            color: context.isGlass ? PlayerGlass.text : AppOverlay.ink,
                             fontSize: AppType.caption,
                             fontWeight: FontWeight.w600,
                             fontFeatures: AppType.numbers,

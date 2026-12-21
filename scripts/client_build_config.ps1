@@ -1,5 +1,5 @@
 function Get-PackageClientConfig([string]$Path) {
-    $keys = @('XIUGOU_TMDB_API_KEY', 'XIUGOU_DANMAKU_URL', 'XIUGOU_DANMAKU_TOKEN', 'XIUGOU_SEGMENTS_URL', 'XIUGOU_SEGMENTS_TOKEN')
+    $keys = @('XIUGOU_TMDB_API_KEY', 'XIUGOU_DANMAKU_URL', 'XIUGOU_DANMAKU_TOKEN')
     $optionalKeys = @(
         'XIUGOU_TMDB_PUBLIC_API_KEY_ONE',
         'XIUGOU_TMDB_PUBLIC_API_KEY_TWO',

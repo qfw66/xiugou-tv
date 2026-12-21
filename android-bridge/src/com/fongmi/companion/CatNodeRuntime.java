@@ -71,7 +71,8 @@ public final class CatNodeRuntime implements AutoCloseable {
             } catch (RuntimeException error) { throw new IOException("Invalid cat source URL"); }
             this.url = url;
             this.md5 = digest(md5);
-            this.configMd5 = configMd5 != null ? digest(configMd5)
+            String cleanConfigMd5 = (configMd5 == null || configMd5.isBlank()) ? null : digest(configMd5);
+            this.configMd5 = cleanConfigMd5 != null ? cleanConfigMd5
                     : localDirectory == null ? null : LocalBundle.CONFIG_MD5;
             if (localDirectory != null && (!LocalBundle.MD5.equals(this.md5)
                     || !LocalBundle.CONFIG_MD5.equals(this.configMd5))) {
@@ -92,7 +93,8 @@ public final class CatNodeRuntime implements AutoCloseable {
 
         Map<String,Object> descriptor(String route, Object ext) {
             Map<String,Object> value = new LinkedHashMap<>();
-            value.put("bundleUrl", url); value.put("md5", md5); value.put("configMd5", configMd5);
+            value.put("bundleUrl", url); value.put("md5", md5);
+            if (configMd5 != null) value.put("configMd5", configMd5);
             value.put("route", route);
             if (ext != null) value.put("siteExt", ext);
             return value;
@@ -218,7 +220,7 @@ public final class CatNodeRuntime implements AutoCloseable {
 
     static CatNodeRuntime acquire(Source source, File root, long expectedEpoch) throws Exception {
         LocalBundle local = source.localDirectory == null ? null : LocalBundle.read(source.localDirectory);
-        String key = root.getCanonicalPath() + "|" + source.url + "|" + source.md5 + "|" + source.configMd5;
+        String key = root.getCanonicalPath() + "|" + source.url + "|" + source.md5 + "|" + (source.configMd5 == null ? "" : source.configMd5);
         CatNodeRuntime runtime;
         synchronized (POOL_LOCK) {
             if (expectedEpoch != epoch) throw new IOException("Cat source generation expired");
@@ -249,8 +251,14 @@ public final class CatNodeRuntime implements AutoCloseable {
     public static String importConfig(String url, String md5, File root) throws Exception {
         long expectedEpoch = epoch;
         Source initial = new Source(url, md5, null, null, null);
-        Source pinned = initial.localDirectory != null ? initial : new Source(url, md5,
-                digest(new String(download(sibling(url, true, true)), StandardCharsets.UTF_8)), null, null);
+        String configMd5 = null;
+        if (initial.localDirectory == null) {
+            byte[] configDigestBytes = downloadOptional(sibling(url, true, true));
+            if (configDigestBytes != null) {
+                configMd5 = digest(new String(configDigestBytes, StandardCharsets.UTF_8));
+            }
+        }
+        Source pinned = initial.localDirectory != null ? initial : new Source(url, md5, configMd5, null, null);
         CatNodeRuntime runtime = acquire(pinned, root, expectedEpoch);
         try {
         Map<String,Object> config = JsonCodec.parseObject(runtime.request("/config", null));
@@ -304,15 +312,16 @@ public final class CatNodeRuntime implements AutoCloseable {
     private void boot(LocalBundle local) throws Exception {
         String sourceId = hash("SHA-256", source.url.getBytes(StandardCharsets.UTF_8)).substring(0, 24);
         File directory = new File(root, sourceId);
-        File version = new File(directory, "code/" + source.md5 + "-" + source.configMd5);
+        String versionName = source.configMd5 == null ? source.md5 : (source.md5 + "-" + source.configMd5);
+        File version = new File(directory, "code/" + versionName);
         File state = new File(directory, "state");
         Files.createDirectories(version.toPath());
         Files.createDirectories(state.toPath());
         File script = new File(version, "index.js");
-        File config = new File(version, "index.config.js");
+        File config = (source.configMd5 != null || local != null) ? new File(version, "index.config.js") : null;
         if (local == null) {
             ensureVerified(script, source.scriptUri(), source.md5);
-            ensureVerified(config, source.configUri(), source.configMd5);
+            if (config != null) ensureVerified(config, source.configUri(), source.configMd5);
         } else {
             LocalBundle.checkDirectories(state.toPath());
             local.install(version.toPath());
@@ -356,7 +365,7 @@ public final class CatNodeRuntime implements AutoCloseable {
         }
         Map<String,Object> boot = new LinkedHashMap<>();
         boot.put("bundle", script.getAbsolutePath());
-        boot.put("config", config.getAbsolutePath());
+        if (config != null) boot.put("config", config.getAbsolutePath());
         boot.put("state", state.getAbsolutePath());
         if (local != null) {
             boot.put("localPins", Map.of("script", LocalBundle.SCRIPT_SHA, "config", LocalBundle.CONFIG_SHA));
@@ -559,7 +568,18 @@ public final class CatNodeRuntime implements AutoCloseable {
     }
 
     private static byte[] download(URI uri) throws Exception {
+        byte[] bytes = download(uri, false);
+        if (bytes == null) throw new IOException("猫源下载失败：" + uri.getHost());
+        return bytes;
+    }
+
+    private static byte[] downloadOptional(URI uri) throws Exception {
+        return download(uri, true);
+    }
+
+    private static byte[] download(URI uri, boolean optional) throws Exception {
         Exception last = null;
+        boolean sawNotFound = false;
         List<URI> candidates = new ArrayList<>(); candidates.add(uri);
         String mirror = XptvSpider.jsDelivrMirror(uri.toString());
         if (mirror != null) candidates.add(URI.create(mirror));
@@ -570,7 +590,12 @@ public final class CatNodeRuntime implements AutoCloseable {
                         .timeout(java.time.Duration.ofSeconds(20)).header("User-Agent", "okhttp/5.5.0").build();
                 var response = transport.send(request);
                 try (InputStream in = response.body()) {
-                    if (response.statusCode() != 200) throw new IOException("猫源下载 HTTP " + response.statusCode());
+                    int code = response.statusCode();
+                    if (code == 404 && optional) {
+                        sawNotFound = true;
+                        continue;
+                    }
+                    if (code != 200) throw new IOException("猫源下载 HTTP " + code);
                     return HttpBridge.readCapped(in);
                 }
             } catch (IOException error) {
@@ -578,6 +603,7 @@ public final class CatNodeRuntime implements AutoCloseable {
                 last = error;
             }
         }
+        if (optional && sawNotFound && last == null) return null;
         throw new IOException("猫源下载失败：" + uri.getHost(), last);
     }
 

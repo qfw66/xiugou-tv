@@ -121,11 +121,19 @@ function New-ReleaseWindowFixture([string]$Root, [string]$SmokeRoot) {
     }
     Assert-PackagePathIsNotLinked $rootFull
     $profile = Join-Path $rootFull 'user_data'
-    if (Test-Path -LiteralPath $profile) { throw "Package already contains user_data; refusing to overwrite it: $profile" }
+    if (Test-Path -LiteralPath $profile) {
+        $profileItem = Get-Item -LiteralPath $profile -Force -ErrorAction Stop
+        if (-not $profileItem.PSIsContainer -or @(Get-ChildItem -LiteralPath $profile -Force -ErrorAction Stop).Count -gt 0) {
+            throw "Package already contains user_data; refusing to overwrite it: $profile"
+        }
+    }
     [void][System.IO.Directory]::CreateDirectory($profile)
     $config = Join-Path $profile 'desktop_window.json'
     $poison = '{"width":158.0,"height":26.0,"posX":-32000.0,"posY":-32000.0,"isMaximized":false,"isFullScreen":false,"alwaysOnTop":false}'
     [System.IO.File]::WriteAllText($config, $poison, (New-Object System.Text.UTF8Encoding($false)))
+    # WM_CLOSE must exercise the exit path in this unattended profile.
+    [System.IO.File]::WriteAllText((Join-Path $profile 'desktop_controls_preferences.json'),
+        '{"version":1,"closeBehavior":"exit"}', (New-Object System.Text.UTF8Encoding($false)))
     return $config
 }
 

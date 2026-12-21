@@ -6,7 +6,7 @@
 enum DanmakuSource {
   automatic('auto', '自动选择'),
   primary('primary', '默认接口'),
-  secondary('overide', '备用接口（Overide）'),
+  secondary('overide', '备用接口 1'),
   backupTwo('backup2', '备用接口 2'),
   backupThree('backup3', '备用接口 3'),
   backupFour('backup4', '备用接口 4'),

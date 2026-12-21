@@ -20,6 +20,9 @@ import static org.objectweb.asm.Opcodes.*;
 
 /** 传输钩子依赖特定队列与字段布局，只接受旧版兼容层核对过的原始归档。 */
 final class QuarkPanSegmentRepair {
+    private static final String ORIGINAL = "com/github/catvod/spider/merge/T9";
+    private static final String ORIGINAL_STREAM = "com/fongmi/companion/QuarkOriginalStream";
+    private static final String HTTP_REPLY = "com/github/catvod/spider/merge/sI";
     private static final String SEGMENT_SUFFIX = "$a";
     private static final String DL = "com/github/catvod/spider/merge/m/f";
     private static final String ENTRY = DL + ".class";
@@ -33,20 +36,28 @@ final class QuarkPanSegmentRepair {
     private QuarkPanSegmentRepair() { }
 
     static boolean repair(File converted, LegacyPayloadRepairs verified) {
-        if (verified.revision != LegacyPayloadRepairs.Revision.SEGMENTS) return false;
+        boolean original = verified.revision == LegacyPayloadRepairs.Revision.ORIGINAL;
+        if (!original && verified.revision != LegacyPayloadRepairs.Revision.SEGMENTS) return false;
+        String target = original ? ORIGINAL + ".class" : ENTRY;
         Path pending = converted.toPath().resolveSibling(converted.getName() + ".quark.tmp");
         try {
             try (var zip = new ZipFile(converted)) {
-                require(zip.stream().filter(entry -> entry.getName().equals(ENTRY)).count() == 1);
+                require(zip.stream().filter(entry -> entry.getName().equals(target)).count() == 1);
+                if (original) require(zip.stream().filter(entry -> entry.getName().equals(HTTP_REPLY + ".class")).count() == 1);
                 byte[] replacement;
-                try (var body = zip.getInputStream(zip.getEntry(ENTRY))) { replacement = patch(body.readAllBytes()); }
+                try (var body = zip.getInputStream(zip.getEntry(target))) {
+                    replacement = original ? routeOriginal(body.readAllBytes()) : patch(body.readAllBytes());
+                }
                 try (var out = new ZipOutputStream(Files.newOutputStream(pending))) {
                     var entries = zip.entries();
                     while (entries.hasMoreElements()) {
                         var entry = entries.nextElement();
                         out.putNextEntry(new ZipEntry(entry.getName()));
-                        if (entry.getName().equals(ENTRY)) out.write(replacement);
-                        else try (var in = zip.getInputStream(entry)) { in.transferTo(out); }
+                        if (entry.getName().equals(target)) out.write(replacement);
+                        else try (var in = zip.getInputStream(entry)) {
+                            if (original && entry.getName().equals(HTTP_REPLY + ".class")) out.write(fixedLength(in.readAllBytes()));
+                            else in.transferTo(out);
+                        }
                         out.closeEntry();
                     }
                 }
@@ -58,6 +69,55 @@ final class QuarkPanSegmentRepair {
         } finally {
             try { Files.deleteIfExists(pending); } catch (IOException ignored) { }
         }
+    }
+
+    // The site has already resolved its media and authorization. Keep the original
+    // downloader intact for transformed streams and any request the host declines.
+    private static byte[] routeOriginal(byte[] bytes) {
+        var node = new ClassNode();
+        new ClassReader(bytes).accept(node, 0);
+        require(ORIGINAL.equals(node.name));
+        var open = method(node, "t0", "()[Ljava/lang/Object;");
+        require((open.access & ACC_STATIC) == 0);
+        var route = new InsnList();
+        for (var field : new String[][]{{"N", "Ljava/lang/String;"}, {"SN", "Ljava/util/Map;"},
+                {"tF", "J"}, {"v3", "Z"}}) {
+            require(node.fields.stream().anyMatch(f -> f.name.equals(field[0]) && f.desc.equals(field[1])
+                    && (f.access & ACC_STATIC) == 0));
+            route.add(new VarInsnNode(ALOAD, 0));
+            route.add(new FieldInsnNode(GETFIELD, ORIGINAL, field[0], field[1]));
+        }
+        route.add(new MethodInsnNode(INVOKESTATIC, ORIGINAL_STREAM, "tryOpen",
+                "(Ljava/lang/String;Ljava/util/Map;JZ)[Ljava/lang/Object;", false));
+        var fallback = new LabelNode();
+        route.add(new InsnNode(DUP));
+        route.add(new JumpInsnNode(IFNULL, fallback));
+        route.add(new InsnNode(ARETURN));
+        route.add(fallback);
+        route.add(new InsnNode(POP));
+        open.instructions.insert(route);
+        var writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+        node.accept(writer);
+        return writer.toByteArray();
+    }
+
+    // The site's streaming response uses -1 even when it later copies Content-Length,
+    // emitting both chunked framing and a length for some players. Keep -1 for site streams.
+    private static byte[] fixedLength(byte[] bytes) {
+        var node = new ClassNode();
+        new ClassReader(bytes).accept(node, 0);
+        require(HTTP_REPLY.equals(node.name));
+        String args = "(Lcom/github/catvod/spider/merge/cM;Ljava/lang/String;" + STREAM;
+        var response = method(node, "i", args + ")L" + HTTP_REPLY + ";");
+        var init = one(response, i -> call(i, HTTP_REPLY, "<init>", args + "J)V"));
+        var length = previous(init);
+        require(length instanceof LdcInsnNode literal && Long.valueOf(-1).equals(literal.cst));
+        response.instructions.insertBefore(length, new InsnNode(DUP));
+        response.instructions.set(length, new MethodInsnNode(INVOKESTATIC, ORIGINAL_STREAM,
+                "responseLength", "(" + STREAM + ")J", false));
+        var writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+        node.accept(writer);
+        return writer.toByteArray();
     }
 
     private static byte[] patch(byte[] bytes) {

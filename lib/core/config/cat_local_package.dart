@@ -11,6 +11,7 @@ import 'config_decoder.dart';
 import 'models/vod_config.dart';
 
 part 'cat_local_package_config.dart';
+part 'cat_local_package_document.dart';
 part 'cat_local_package_node.dart';
 
 /// 本地包导入：按配置内容识别入口，保留配置声明的引擎和资源目录。
@@ -18,7 +19,7 @@ part 'cat_local_package_node.dart';
 /// 1. 读取 ZIP 中央目录，检查路径越界、符号链接及条目数与体积上限；
 /// 2. 用系统 tar 解压到数据目录 `catvod/.staging-*`；
 /// 3. 检查解压完整性、配置入口及其引用，不执行包内脚本；
-/// 4. 原子发布到正式目录，原始配置由 `ConfigRepository.loadFromFile` 解析。
+/// 4. 原子发布到正式目录，包内相对路径在加载配置时按文件位置解析。
 ///
 /// 任何一步失败都会清掉临时目录，不会留下半套包。
 class CatLocalPackageImporter {
@@ -26,6 +27,8 @@ class CatLocalPackageImporter {
     String? dataDirectory,
     CatPackageExtractor? extractor,
     this.confirmScripts,
+    this.selectEntry,
+    this.confirmPartial,
   }) : _dataRoot = dataDirectory,
        _unzip = extractor;
 
@@ -34,6 +37,10 @@ class CatLocalPackageImporter {
 
   /// The file picker confirms script-only imports before publishing any files.
   final Future<void> Function(int count, {required bool startsService})? confirmScripts;
+
+  /// 仅在存在多个入口时调用。取消选择或拒绝跳过缺失项均在发布前终止。
+  final Future<int> Function(List<String> entries)? selectEntry;
+  final Future<void> Function(String message)? confirmPartial;
 
   /// 数据目录根（其下的 `catvod/` 存本地包）；默认当前数据目录。
   final String? _dataRoot;
@@ -308,7 +315,11 @@ class CatLocalPackageImporter {
       );
     }
 
-    final selected = await _LocalPackageConfig.select(files, packageDir, packageId);
+    final selected = await _LocalPackageConfig.select(
+      files, packageDir, packageId,
+      selectEntry: selectEntry,
+      confirmPartial: confirmPartial,
+    );
     final jarKey = selected.jarRelative;
     return _VerifiedPackage(
       configRelative: selected.configRelative,

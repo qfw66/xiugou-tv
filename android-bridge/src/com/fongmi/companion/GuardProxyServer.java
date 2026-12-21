@@ -753,6 +753,10 @@ public final class GuardProxyServer {
     private static void handle(HttpExchange exchange, Method proxy, QuarkUdfMedia udf) {
         String path = exchange.getRequestURI().getPath();
         String rawQuery = exchange.getRequestURI().getRawQuery();
+        if (path != null && path.startsWith("/file/")) {
+            handleLocalFile(exchange, path.substring("/file/".length()));
+            return;
+        }
         // 两种入口形态：
         //   /proxy?do=...&url=...      —— 载荷原生形态（curl/其它宿主）
         //   /proxy/<base64url(query)>  —— 给播放器用：mpv/media_kit 会在第一个 '&' 处截断 URL，
@@ -1217,6 +1221,80 @@ public final class GuardProxyServer {
             return URLDecoder.decode(s, "UTF-8");
         } catch (Throwable t) {
             return s;
+        }
+    }
+
+    /**
+     * 为 TVBox 蜘蛛提供本地 {@code /file/<rel>} 文件中继（如 {@code http://127.0.0.1:9978/file/TVBox/bili_cookie.txt}
+     * 或 FtyGuard {@code ProxyOrigin.getFileUrl() + "/tvfan/Cloud-drive.txt"}）。
+     *
+     * <p>安全边界：严格限制在宿主 {@code sdcard/} 与 {@code files/} 目录之内，拒绝任何 {@code ..} 路径穿越。
+     */
+    static void handleLocalFile(HttpExchange exchange, String rawRel) {
+        try (exchange) {
+            String rel = decode(rawRel == null ? "" : rawRel).replace('\\', '/');
+            while (rel.startsWith("/")) rel = rel.substring(1);
+            if (rel.isEmpty() || rel.contains("..")) {
+                sendText(exchange, 404, "");
+                return;
+            }
+            java.io.File target = resolveLocalFile(rel);
+            if (target == null || !target.isFile()) {
+                // 站点 Cookie 文件缺失时不返回中文 404 文本，避免蜘蛛把错误正文当成 Cookie 拼进请求头。
+                String lower = rel.toLowerCase(Locale.ROOT);
+                if (lower.startsWith("tvbox/") && (lower.contains("cookie") || lower.endsWith("115.txt"))) {
+                    sendText(exchange, 200, "");
+                } else {
+                    sendText(exchange, 404, "");
+                }
+                return;
+            }
+            byte[] bytes = java.nio.file.Files.readAllBytes(target.toPath());
+            exchange.getResponseHeaders().set("Content-Type", "text/plain; charset=utf-8");
+            exchange.sendResponseHeaders(200, bytes.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(bytes);
+            }
+        } catch (Throwable ignored) {
+            try { sendText(exchange, 500, ""); } catch (Throwable ignored2) {}
+        }
+    }
+
+    static java.io.File resolveLocalFile(String rel) {
+        java.io.File[] roots = {
+                android.os.Environment.getExternalStorageDirectory(),
+                android.content.Context.get() != null ? android.content.Context.get().getFilesDir() : null
+        };
+        List<String> candidates = new ArrayList<>();
+        candidates.add(rel);
+        // FtyGuard Cloud_quark.init 用 s.replace(".", "") 拼 URL，会把 "./tvfan/Cloud-drive.txt" 变成 "tvfan/Cloud-drivetxt"
+        if (rel.endsWith("txt") && !rel.endsWith(".txt") && rel.length() > 3) {
+            candidates.add(rel.substring(0, rel.length() - 3) + ".txt");
+        } else if (rel.endsWith("json") && !rel.endsWith(".json") && rel.length() > 4) {
+            candidates.add(rel.substring(0, rel.length() - 4) + ".json");
+        } else if (!rel.contains(".")) {
+            candidates.add(rel + ".txt");
+        }
+        for (java.io.File root : roots) {
+            if (root == null) continue;
+            for (String candidate : candidates) {
+                java.io.File file = safeLocalChild(root, candidate);
+                if (file != null && file.isFile()) return file;
+            }
+        }
+        return null;
+    }
+
+    private static java.io.File safeLocalChild(java.io.File root, String rel) {
+        try {
+            java.io.File canonRoot = root.getCanonicalFile();
+            java.io.File child = new java.io.File(canonRoot, rel).getCanonicalFile();
+            if (!child.getPath().startsWith(canonRoot.getPath() + java.io.File.separator)) {
+                return null;
+            }
+            return child;
+        } catch (IOException ignored) {
+            return null;
         }
     }
 }

@@ -120,7 +120,7 @@ class _PlayerShortcutsPanelState extends State<PlayerShortcutsPanel> {
                     title: '启用全局快捷键',
                     description: '成功注册的同组合优先作为全局动作；未注册的键不会阻止本地快捷键。',
                     controlWidth: 56,
-                    trailing: Switch(
+                    trailing: Switch.adaptive(
                       key: const ValueKey('global-hotkeys-enabled'),
                       value: preferences.globalHotkeysEnabled,
                       onChanged: readFailed

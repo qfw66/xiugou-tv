@@ -17,10 +17,14 @@ class _PanelScaffold extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scope = _SettingsSectionScope.maybeOf(context);
+    final glass = context.isGlass;
     final heading = _PanelTitle(title);
     final description = Text(
       subtitle,
-      style: TextStyle(fontSize: AppType.body, color: context.palette.t2),
+      style: TextStyle(
+        fontSize: glass ? 13 : AppType.body,
+        color: context.palette.t2,
+      ),
     );
     final toolbar = actions.isEmpty
         ? null
@@ -50,6 +54,18 @@ class _PanelScaffold extends StatelessWidget {
       children: children,
     );
     Widget frame(Widget child) {
+      if (glass) {
+        return Padding(
+          padding: EdgeInsets.symmetric(horizontal: SettingsPane.gutter(context)),
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: sourceSection ? 966 : 890),
+              child: child,
+            ),
+          ),
+        );
+      }
       if (!sourceSection) return scope?.frame(child) ?? child;
       final content = Align(
         alignment: Alignment.topLeft,
@@ -83,7 +99,7 @@ class _PanelScaffold extends StatelessWidget {
                 );
               }
               return Row(
-                crossAxisAlignment: sourceSection
+                crossAxisAlignment: sourceSection && !glass
                     ? CrossAxisAlignment.start
                     : CrossAxisAlignment.center,
                 children: [
@@ -95,7 +111,12 @@ class _PanelScaffold extends StatelessWidget {
             },
           );
     if (scope != null) {
-      final header = ColoredBox(
+      final header = glass
+          ? KeyedSubtree(
+              key: scope.header,
+              child: frame(_GlassHeading(child: headingWithActions(heading))),
+            )
+          : ColoredBox(
         key: scope.header,
         color: context.palette.bg,
         child: frame(
@@ -111,18 +132,40 @@ class _PanelScaffold extends StatelessWidget {
       return SliverMainAxisGroup(
         key: scope.anchor,
         slivers: [
-          if (scope.pinHeader)
+          if (glass && scope.pinHeader)
+            SliverLayoutBuilder(
+              builder: (context, constraints) => PinnedHeaderSliver(
+                child: ColoredBox(
+                  color: constraints.scrollOffset > .5
+                      ? context.palette.bg
+                      : Colors.transparent,
+                  child: header,
+                ),
+              ),
+            )
+          else if (scope.pinHeader)
             PinnedHeaderSliver(child: header)
           else
             SliverToBoxAdapter(child: header),
           SliverToBoxAdapter(
             child: frame(
               Padding(
-                padding: const EdgeInsets.only(bottom: AppSpacing.page),
+                padding: EdgeInsets.only(bottom: glass ? 28 : AppSpacing.page),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (!sourceSection) ...[
+                    if (glass)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(4, 7, 4, 17),
+                        child: sourceSection
+                            ? SettingsSearchTarget(
+                                title: title,
+                                description: subtitle,
+                                child: description,
+                              )
+                            : description,
+                      )
+                    else if (!sourceSection) ...[
                       description,
                       const SizedBox(height: AppSpacing.xl),
                     ],
@@ -169,10 +212,13 @@ class _SourceManagementLayout extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final glass = context.isGlass;
     final scope = _SettingsSectionScope.maybeOf(context);
     return LayoutBuilder(
       builder: (context, constraints) {
-        final sideBySide = constraints.maxWidth >= 540;
+        final sideBySide = glass
+            ? SettingsPane.widthOf(context) > 780 && constraints.maxWidth >= 680
+            : constraints.maxWidth >= 540;
         final header = scope?.header;
         return Flex(
           direction: sideBySide ? Axis.horizontal : Axis.vertical,
@@ -187,7 +233,9 @@ class _SourceManagementLayout extends StatelessWidget {
               )
             else
               rail,
-            const SizedBox.square(dimension: 16),
+            SizedBox.square(
+              dimension: glass ? (SettingsPane.widthOf(context) > 905 ? 14 : 10) : 16,
+            ),
             Flexible(
               flex: sideBySide ? 1 : 0,
               child: SizedBox(width: constraints.maxWidth, child: collection),
@@ -286,7 +334,11 @@ class _PanelTitle extends StatelessWidget {
       child: Text(
         title,
         style: TextStyle(
-          fontSize: AppType.h1,
+          fontSize: context.isGlass
+              ? (SettingsPane.narrow(context) ? 21 : 25)
+              : AppType.h1,
+          height: context.isGlass ? 1.4 : null,
+          letterSpacing: context.isGlass ? .35 : null,
           fontWeight: FontWeight.w600,
           color: context.palette.t1,
         ),
@@ -339,7 +391,7 @@ class _SettingsControlsTheme extends StatelessWidget {
           thumbShape: _SettingsSliderThumb(p),
         ),
         scrollbarTheme: theme.scrollbarTheme.copyWith(
-          thickness: const WidgetStatePropertyAll(8),
+          thickness: WidgetStatePropertyAll(context.isGlass ? 5 : 8),
           thumbColor: WidgetStateProperty.resolveWith((states) {
             if (states.contains(WidgetState.dragged)) return p.t1;
             if (states.contains(WidgetState.hovered)) return p.t2;
@@ -449,7 +501,7 @@ ButtonStyle _outlinedStyle(BuildContext context) => OutlinedButton.styleFrom(
   foregroundColor: context.palette.textBody,
   side: BorderSide(color: context.palette.borderStrong),
   shape: RoundedRectangleBorder(
-    borderRadius: BorderRadius.circular(AppRadii.sm),
+    borderRadius: BorderRadius.circular(context.isGlass ? 18 : AppRadii.sm),
   ),
   padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
   textStyle: Theme.of(
@@ -466,7 +518,7 @@ ButtonStyle _primaryStyle(BuildContext context) => ElevatedButton.styleFrom(
   backgroundColor: context.palette.accent,
   foregroundColor: Theme.of(context).colorScheme.onPrimary,
   shape: RoundedRectangleBorder(
-    borderRadius: BorderRadius.circular(AppRadii.sm),
+    borderRadius: BorderRadius.circular(context.isGlass ? 18 : AppRadii.sm),
   ),
   padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
   textStyle: Theme.of(
@@ -498,6 +550,7 @@ Widget _sourceTextCell(
   Key? key,
   String? tooltip,
   bool strong = false,
+  bool current = false,
 }) => Tooltip(
   message: tooltip ?? text,
   excludeFromSemantics: tooltip == null,
@@ -509,7 +562,9 @@ Widget _sourceTextCell(
     style: TextStyle(
       fontSize: strong ? AppType.label : AppType.caption,
       fontWeight: strong ? FontWeight.w600 : FontWeight.normal,
-      color: strong ? context.palette.t1 : context.palette.t2,
+      color: current && context.isGlass
+          ? context.palette.ink
+          : (strong ? context.palette.t1 : context.palette.t2),
     ),
   ),
 );
@@ -528,6 +583,15 @@ class _SourceGroup extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (context.isGlass) {
+      return GlassSettingsGroup(
+        title: title,
+        searchTitle: searchTitle,
+        searchDescription: searchDescription,
+        source: true,
+        children: children,
+      );
+    }
     final p = context.palette;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -625,7 +689,7 @@ class _SourceGroupNote extends StatelessWidget {
       style: TextStyle(fontSize: AppType.caption, height: 1.5, color: p.t3),
     );
     return ColoredBox(
-      color: p.s2,
+      color: context.isGlass ? Colors.transparent : p.s2,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
         child: action == null
@@ -730,7 +794,13 @@ class _SourceHistoryLabel extends StatelessWidget {
       children: [
         Row(
           children: [
-            Flexible(child: _sourceTextCell(context, name, strong: true)),
+            if (current && context.isGlass) ...[
+              Icon(Icons.circle, size: 6, color: p.ink),
+              const SizedBox(width: 6),
+            ],
+            Flexible(
+              child: _sourceTextCell(context, name, strong: true, current: current),
+            ),
             if (current) ...[
               const SizedBox(width: 6),
               const SourceTableBadge('当前', current: true),
@@ -807,5 +877,19 @@ class _SourceSpinner extends StatelessWidget {
       value: AppMotion.reduced(context) ? .65 : null,
       semanticsLabel: '正在处理',
     ),
+  );
+}
+
+class _GlassHeading extends StatelessWidget {
+  const _GlassHeading({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    constraints: BoxConstraints(minHeight: SettingsPane.narrow(context) ? 50 : 57),
+    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+    alignment: Alignment.centerLeft,
+    child: child,
   );
 }

@@ -55,8 +55,12 @@ add_subdirectory("runner")
 
 # Generated plugin build rules, which manage building the plugins and adding
 # them to the application.
+include(cmake/media_archive_cache.cmake)
+xgtv_copy_plugin_archives("${XGTV_MEDIA_CACHE}" "${CMAKE_BINARY_DIR}")
 include(flutter/generated_plugins.cmake)
+xgtv_copy_plugin_archives("${CMAKE_BINARY_DIR}" "${XGTV_MEDIA_CACHE}")
 include(cmake/mpv_runtime.cmake)
+include(cmake/media_kit_video_patch.cmake)
 
 # package_info_plus uses JNI on Android, while its Windows implementation reads
 # version resources. jni 1.1.2 applies DELAYLOAD to an unset TARGET_NAME; keep the

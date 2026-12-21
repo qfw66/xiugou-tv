@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
-/// 构建期私有配置（§43 / §44）：弹幕服务、共享片段服务的地址与令牌。
+/// 构建期私有配置（§43）：弹幕服务与 TMDB 等构建期配置。
 ///
 /// **谁会用到**：只有项目维护者。普通用户直接用维护者打包好的安装包，界面上看不到、也不需要配置这些。
 /// 其他开发者拿仓库代码自行构建时，可以不配置，相关可选功能就不出现，其余功能不受影响。
@@ -32,8 +32,6 @@ abstract final class AppEnv {
         String.fromEnvironment('XIUGOU_DANMAKU_BACKUP_THREE_URL'),
     'XIUGOU_DANMAKU_BACKUP_FOUR_URL':
         String.fromEnvironment('XIUGOU_DANMAKU_BACKUP_FOUR_URL'),
-    'XIUGOU_SEGMENTS_URL': String.fromEnvironment('XIUGOU_SEGMENTS_URL'),
-    'XIUGOU_SEGMENTS_TOKEN': String.fromEnvironment('XIUGOU_SEGMENTS_TOKEN'),
   };
 
   static Map<String, String>? _devFile;

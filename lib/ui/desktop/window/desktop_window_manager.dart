@@ -24,16 +24,16 @@ class DesktopWindowManager with WindowListener {
   final ValueNotifier<bool> isFullScreenNotifier = ValueNotifier<bool>(false);
   final ValueNotifier<bool> isMaximizedNotifier = ValueNotifier<bool>(false);
   final ValueNotifier<bool> isAlwaysOnTopNotifier = ValueNotifier<bool>(false);
-
+  final ValueNotifier<bool> isMinimizedNotifier = ValueNotifier<bool>(false);
+  final ValueNotifier<bool> isFocusedNotifier = ValueNotifier<bool>(true);
   /// 画中画（PiP）小窗模式：true 期间宿主隐藏自绘标题栏（无边框），
   /// 保留原生边缘拖拽缩放（自由比例），且窗口几何不写入配置
   /// （落盘用进入前的快照，避免下次启动开成小窗）。
   final ValueNotifier<bool> isPipNotifier = ValueNotifier<bool>(false);
 
-  /// 沉浸播放（§38）：播放页激活且用户开启「播放时隐藏标题栏」期间为 true。
-  ///
-  /// 与 PiP 并列放在窗口层：业务页销毁不会让窗口卡在无标题栏状态，
-  /// 退出播放页时由播放器 `dispose` 复位。
+  /// 全屏播放时始终由播放器接管顶部热区，退出全屏后恢复窗口播放偏好。
+  bool _windowedImmersive = false;
+  bool _macSystemFullScreen = false;
   final ValueNotifier<bool> isImmersiveNotifier = ValueNotifier<bool>(false);
 
   /// PiP 小窗尺寸（16:9）。
@@ -80,7 +80,9 @@ class DesktopWindowManager with WindowListener {
     this.dismissCloseChoice,
     this.showCloseError,
     this.beforeCloseTimeout = const Duration(seconds: 5),
-  }) : _configRepository = configRepository;
+  }) : _configRepository = configRepository {
+    isFullScreenNotifier.addListener(_syncImmersive);
+  }
 
   void attachDesktopControls(DesktopControlsController controls) {
     _desktopControls = controls;
@@ -255,6 +257,15 @@ class DesktopWindowManager with WindowListener {
     return _changeFullScreen(!isFullScreenNotifier.value);
   }
 
+  Future<void> enterFullScreen() {
+    if (_fullScreenBusy ||
+        _pipBusy ||
+        isPipNotifier.value ||
+        isFullScreenNotifier.value) {
+      return Future.value();
+    }
+    return _changeFullScreen(true);
+  }
   Future<bool> restoreForNavigation() async {
     final transition = _fullScreenTransition;
     if (transition != null) await transition;
@@ -319,6 +330,10 @@ class DesktopWindowManager with WindowListener {
     _pipBusy = true;
     _debounceSaveTimer?.cancel();
     try {
+      if (isMinimizedNotifier.value || await windowManager.isMinimized()) {
+        await windowManager.restore();
+        isMinimizedNotifier.value = false;
+      }
       _pipRestoreFullScreen = isFullScreenNotifier.value;
       if (_pipRestoreFullScreen) {
         await _setFullScreen(false);
@@ -420,8 +435,13 @@ class DesktopWindowManager with WindowListener {
 
   /// 切换「沉浸播放」状态（§38）。只在值真的变化时才通知，避免逐帧重建。
   void setImmersive(bool value) {
-    if (isImmersiveNotifier.value == value) return;
-    isImmersiveNotifier.value = value;
+    _windowedImmersive = value;
+    _syncImmersive();
+  }
+
+  void _syncImmersive() {
+    isImmersiveNotifier.value = _windowedImmersive ||
+        (isFullScreenNotifier.value && !_macSystemFullScreen);
   }
 
   /// 开始拖拽移动窗口
@@ -442,6 +462,7 @@ class DesktopWindowManager with WindowListener {
 
   @override
   void onWindowMinimize() {
+    isMinimizedNotifier.value = true;
     final controls = _desktopControls;
     if (controls == null) return;
     unawaited(
@@ -451,6 +472,21 @@ class DesktopWindowManager with WindowListener {
     );
   }
 
+  @override
+  void onWindowRestore() {
+    isMinimizedNotifier.value = false;
+  }
+
+  @override
+  void onWindowFocus() {
+    isFocusedNotifier.value = true;
+    isMinimizedNotifier.value = false;
+  }
+
+  @override
+  void onWindowBlur() {
+    isFocusedNotifier.value = false;
+  }
   /// 关闭窗口
   Future<void> close() =>
       _closing ??= _close().catchError((Object error, StackTrace stack) {
@@ -509,6 +545,8 @@ class DesktopWindowManager with WindowListener {
 
   void _onMacFullScreenChanged(bool value) {
     if (!Platform.isMacOS) return;
+    // macOS 还允许在浏览页直接通过系统窗口按钮全屏，保留该页导航。
+    _macSystemFullScreen = value && _macFullScreenEvent == null;
     isFullScreenNotifier.value = value;
     final completion = _macFullScreenEvent;
     if (completion != null && !completion.isCompleted) completion.complete();
@@ -631,6 +669,8 @@ class DesktopWindowManager with WindowListener {
     isFullScreenNotifier.dispose();
     isMaximizedNotifier.dispose();
     isAlwaysOnTopNotifier.dispose();
+    isMinimizedNotifier.dispose();
+    isFocusedNotifier.dispose();
     isPipNotifier.dispose();
     isImmersiveNotifier.dispose();
   }

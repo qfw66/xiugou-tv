@@ -13,6 +13,7 @@ if (Test-Path -LiteralPath $stageRoot) {
 $inputRoots = @(
     'android-bridge/src', 'android-bridge/resources',
     'companion/src', 'companion/lib', 'companion/lib-unidbg', 'companion/libs',
+    'companion/dist/udf',
     'companion/pyshell', 'companion/pyruntime', 'companion/noderuntime', 'companion/phpruntime'
 )
 $inputs = [Collections.Generic.List[IO.FileInfo]]::new()
@@ -46,34 +47,59 @@ try {
 
 $jar = Join-Path $stageRoot 'dist/companion-service.jar'
 $signatureFile = Join-Path $stageRoot '.source-signature'
-if ((Test-Path -LiteralPath $jar -PathType Leaf) -and
-    (Test-Path -LiteralPath $signatureFile -PathType Leaf) -and
-    ((Get-Content -LiteralPath $signatureFile -Raw).Trim() -eq $sourceSignature)) {
-    Write-Host 'Debug Companion is current.'
-    exit 0
+
+function Initialize-DebugCompanion {
+    # Only reuse the exact JAR that passed the build's class inventory check.
+    # A legacy stamp containing only the source signature forces one rebuild.
+    $repoUdf = Join-Path $projectRoot 'companion/dist/udf/xiugou-udf.exe'
+    $stageUdf = Join-Path $stageRoot 'dist/udf/xiugou-udf.exe'
+    $udfReady = (-not (Test-Path -LiteralPath $repoUdf -PathType Leaf)) -or
+        (Test-Path -LiteralPath $stageUdf -PathType Leaf)
+    if ($udfReady -and
+        (Test-Path -LiteralPath $jar -PathType Leaf) -and
+        (Test-Path -LiteralPath $signatureFile -PathType Leaf)) {
+        $stamp = @(Get-Content -LiteralPath $signatureFile)
+        if ($stamp.Count -eq 2 -and $stamp[0] -eq $sourceSignature -and
+            $stamp[1] -eq (Get-FileHash -LiteralPath $jar -Algorithm SHA256).Hash) {
+            Write-Host 'Debug Companion is current.'
+            return
+        }
+    }
+
+    $javac = Get-Command javac.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $jarTool = Get-Command jar.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $javac -or -not $jarTool) {
+        throw 'Building the Debug Companion requires JDK 21+ (javac and jar on PATH).'
+    }
+    $compilerVersion = (& $javac.Source -version 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $compilerVersion -notmatch '^javac\s+(\d+)' -or [int]$Matches[1] -lt 21) {
+        throw "Building the Debug Companion requires JDK 21+; found '$compilerVersion'."
+    }
+
+    if (Test-Path -LiteralPath $stageRoot) {
+        Remove-Item -LiteralPath $stageRoot -Recurse -Force
+    }
+    & $buildScript.FullName -StagingDirectory $stageRoot -SkipNativeUdf
+    if ($LASTEXITCODE -ne 0) {
+        throw "Debug Companion build failed with exit code $LASTEXITCODE."
+    }
+    $digest = (Get-FileHash -LiteralPath $jar -Algorithm SHA256).Hash
+    [IO.File]::WriteAllLines($signatureFile, [string[]]@($sourceSignature, $digest), [Text.Encoding]::ASCII)
+    Write-Host "Built Debug Companion from current sources: $jar"
 }
 
-$javac = Get-Command javac.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-$jarTool = Get-Command jar.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-if (-not $javac -or -not $jarTool) {
-    throw 'Building the Debug Companion requires JDK 21+ (javac and jar on PATH).'
+# Serialize clean/build/stamp for this checkout, including concurrent flutter runs.
+[void][IO.Directory]::CreateDirectory((Split-Path -Parent $stageRoot))
+$deadline = [DateTime]::UtcNow.AddMinutes(5)
+while ($true) {
+    try {
+        $lock = [IO.File]::Open("$stageRoot.lock", 'OpenOrCreate', 'ReadWrite', 'None')
+        break
+    } catch [IO.IOException] {
+        if (($_.Exception.HResult -band 0xffff) -ne 32 -or [DateTime]::UtcNow -ge $deadline) { throw }
+        Start-Sleep -Milliseconds 250
+    }
 }
-$compilerVersion = (& $javac.Source -version 2>&1 | Out-String).Trim()
-if ($LASTEXITCODE -ne 0 -or $compilerVersion -notmatch '^javac\s+(\d+)' -or [int]$Matches[1] -lt 21) {
-    throw "Building the Debug Companion requires JDK 21+; found '$compilerVersion'."
-}
-
-if (Test-Path -LiteralPath $stageRoot) {
-    Remove-Item -LiteralPath $stageRoot -Recurse -Force
-}
-
-$companionBuild = Join-Path $projectRoot 'companion/build.ps1'
-& $companionBuild -StagingDirectory $stageRoot -SkipNativeUdf
-if ($LASTEXITCODE -ne 0) {
-    throw "Debug Companion build failed with exit code $LASTEXITCODE."
-}
-if (-not (Test-Path -LiteralPath $jar -PathType Leaf) -or (Get-Item -LiteralPath $jar).Length -eq 0) {
-    throw 'Debug Companion build did not produce companion-service.jar.'
-}
-[IO.File]::WriteAllText($signatureFile, $sourceSignature, [Text.Encoding]::ASCII)
-Write-Host "Built Debug Companion from current sources: $jar"
+try {
+    Initialize-DebugCompanion
+} finally { $lock.Dispose() }

@@ -47,25 +47,50 @@ class HlsThumbnailIndex {
   }
 }
 
-bool _plainTransportStream(Uri base, List<String> lines, List<_PlaylistBlock> blocks) {
+bool _plainTransportStream(
+  Uri base,
+  List<String> lines,
+  List<_PlaylistBlock> blocks,
+) {
   if (!{'http', 'https'}.contains(base.scheme) ||
-      base.host.isEmpty || base.userInfo.isNotEmpty) {
+      base.host.isEmpty ||
+      base.userInfo.isNotEmpty) {
     return false;
   }
-  final header = RegExp(r'^#EXT-X-(?:VERSION:\d+|TARGETDURATION:\d+|PLAYLIST-TYPE:VOD|MEDIA-SEQUENCE:\d+)$');
+  final header = RegExp(
+    r'^#EXT-X-(?:VERSION:\d+|TARGETDURATION:\d+|PLAYLIST-TYPE:VOD|MEDIA-SEQUENCE:\d+)$',
+  );
+  final cueOut = RegExp(r'^#(?:EXT-X|EXT)-CUE-OUT(?::.*)?$');
+  final cueContinuation = RegExp(r'^#(?:EXT-X|EXT)-CUE-OUT-CONT:.+$');
   for (final raw in lines) {
     final line = raw.trim();
-    if (!line.startsWith('#') || line.startsWith('#EXTINF:') ||
-        line == '#EXTM3U' || line == '#EXT-X-DISCONTINUITY' ||
-        line == '#EXT-X-ENDLIST' || header.hasMatch(line)) {
+    final cue =
+        line == '#EXT-X-CUE-IN' ||
+        line == '#EXT-CUE-IN' ||
+        cueOut.hasMatch(line) ||
+        cueContinuation.hasMatch(line);
+    if (!line.startsWith('#') ||
+        line.startsWith('#EXTINF:') ||
+        line == '#EXTM3U' ||
+        line == '#EXT-X-DISCONTINUITY' ||
+        line == '#EXT-X-ENDLIST' ||
+        cue ||
+        header.hasMatch(line)) {
       continue;
     }
     return false;
   }
-  return blocks.every((block) => block.segments.every((uri) =>
-      {'http', 'https'}.contains(uri.scheme) && uri.host.isNotEmpty &&
-      uri.origin == base.origin && uri.userInfo.isEmpty &&
-      !uri.hasFragment && uri.path.endsWith('.ts')));
+  return blocks.every(
+    (block) => block.segments.every(
+      (uri) =>
+          {'http', 'https'}.contains(uri.scheme) &&
+          uri.host.isNotEmpty &&
+          uri.origin == base.origin &&
+          uri.userInfo.isEmpty &&
+          !uri.hasFragment &&
+          uri.path.endsWith('.ts'),
+    ),
+  );
 }
 
 HlsAdSplice? _splicePlaylist(
@@ -73,10 +98,16 @@ HlsAdSplice? _splicePlaylist(
   List<HlsAdInterval> intervals,
   Duration duration,
 ) {
-  if (intervals.length < 2 ||
+  if (intervals.isEmpty ||
       blocks.length != 2 * intervals.length + 1 ||
-      !intervals.every((i) => i.inserted)) {
+      !intervals.every((i) => i.spliceable)) {
     return null;
+  }
+  final occurrences = <Uri, int>{};
+  for (final block in blocks) {
+    for (final uri in block.segments) {
+      occurrences.update(uri, (count) => count + 1, ifAbsent: () => 1);
+    }
   }
   final body = StringBuffer();
   final replays = <String>[];
@@ -87,7 +118,13 @@ HlsAdSplice? _splicePlaylist(
     final block = blocks[n];
     if (n.isOdd) {
       final interval = intervals[n ~/ 2];
-      if (interval.start != block.start || interval.end != block.end) return null;
+      if (interval.start != block.start || interval.end != block.end) {
+        return null;
+      }
+      if (!interval.inserted &&
+          block.segments.any((uri) => occurrences[uri] != 1)) {
+        return null;
+      }
       final length = block.end - block.start;
       cuts.add((at: block.start - removed, length: length));
       removed += length;

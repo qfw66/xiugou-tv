@@ -86,14 +86,14 @@ String _normalize(String value) {
 
 HistoryMatchLevel? _matchLevel(
   HistoryRecord record, {
-  required String currentId,
+  required bool exactId,
   required String normalizedTitle,
   required _EpisodeIdentity currentEpisode,
   required bool singleEpisode,
 }) {
   final sameTitle = normalizeHistoryTitle(record.vodName) == normalizedTitle;
   // 不同站点可能复用同一 vodId：exact 必须同时校验片名，避免 id 碰撞导致错片续播。
-  if (record.id == currentId && sameTitle) {
+  if (exactId && sameTitle) {
     return HistoryMatchLevel.exact;
   }
   if (!sameTitle) return null;
@@ -131,6 +131,7 @@ HistoryResumeMatch? findLatestHistoryResumeMatch({
   required String vodId,
   required String vodName,
   required String episodeName,
+  String? scopedId,
   bool singleEpisode = false,
 }) {
   final normalizedTitle = normalizeHistoryTitle(vodName);
@@ -143,7 +144,7 @@ HistoryResumeMatch? findLatestHistoryResumeMatch({
     if (record.positionMs <= 0) continue;
     final level = _matchLevel(
       record,
-      currentId: currentId,
+      exactId: record.id == scopedId || record.id == currentId,
       normalizedTitle: normalizedTitle,
       currentEpisode: currentEpisode,
       singleEpisode: singleEpisode,

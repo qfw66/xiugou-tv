@@ -4,7 +4,7 @@
     "workerStatus": 200,
     "document": {
       "version": 1,
-      "revision": 9,
+      "revision": 10,
       "ttlSeconds": 3600,
       "mirrors": [
         {
@@ -29,12 +29,6 @@
           "id": "fastgit-cc",
           "label": "fastgit.cc",
           "prefix": "https://fastgit.cc/",
-          "proxiesApi": false
-        },
-        {
-          "id": "ghproxy-imciel-com",
-          "label": "ghproxy.imciel.com",
-          "prefix": "https://ghproxy.imciel.com/",
           "proxiesApi": false
         },
         {

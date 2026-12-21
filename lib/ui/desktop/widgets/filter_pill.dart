@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../theme/app_palette.dart';
+import '../../theme/liquid_glass.dart';
 import '../../theme/app_tokens.dart';
 import 'focus_ring.dart';
 
@@ -40,10 +41,12 @@ class _FilterPillState extends State<FilterPill> {
     final isSelected = widget.isSelected;
     final palette = context.palette;
 
-    return FocusRing(
-      onTap: widget.onTap,
-      semanticLabel: widget.label,
-      borderRadius: const BorderRadius.all(Radius.circular(AppRadii.pill)),
+    return Semantics(
+      selected: isSelected,
+      child: FocusRing(
+        onTap: widget.onTap,
+        semanticLabel: widget.label,
+        borderRadius: const BorderRadius.all(Radius.circular(AppRadii.pill)),
       child: MouseRegion(
         onEnter: (_) => setState(() => _isHovered = true),
         onExit: (_) => setState(() => _isHovered = false),
@@ -57,13 +60,19 @@ class _FilterPillState extends State<FilterPill> {
             child: AnimatedContainer(
               duration: AppMotion.hover,
               curve: AppMotion.ease,
-              constraints: BoxConstraints(
-                minHeight: widget.subtle || widget.compact ? 28 : 32,
-              ),
+              constraints: const BoxConstraints(minHeight: 32),
               padding: EdgeInsets.symmetric(
                 horizontal: widget.subtle || widget.compact ? 12 : 14,
               ),
-              decoration: BoxDecoration(
+              decoration: context.isGlass && !widget.noResults &&
+                      (!widget.subtle || isSelected || _isHovered)
+                  ? GlassTokens.decoration(
+                      context,
+                      radius: AppRadii.pill,
+                      selected: isSelected,
+                      tint: _isHovered ? palette.hover : palette.s1,
+                    )
+                  : BoxDecoration(
                 color: isSelected
                     ? palette.wash
                     : _isHovered
@@ -132,6 +141,7 @@ class _FilterPillState extends State<FilterPill> {
               ),
             ),
           ),
+        ),
         ),
       ),
     );

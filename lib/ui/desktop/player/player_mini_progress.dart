@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import '../../../core/player/playback_cache.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
+import '../../theme/liquid_glass.dart';
+import 'player_glass.dart';
 import 'segment_panel.dart';
 
 /// Passive two-pixel progress track with trusted ads above cache and playhead.
@@ -78,7 +80,7 @@ class PlayerMiniProgressTrack extends StatelessWidget {
                 bottom: 0,
                 child: ColoredBox(
                   key: const ValueKey('mini-progress-played'),
-                  color: AppPalette.dark.ink.withValues(alpha: alpha),
+                  color: (context.isGlass ? PlayerGlass.mint : AppPalette.dark.ink).withValues(alpha: alpha),
                 ),
               ),
               for (final ad in adRanges)
@@ -88,7 +90,7 @@ class PlayerMiniProgressTrack extends StatelessWidget {
                   top: 0,
                   bottom: 0,
                   child: ColoredBox(
-                    color: SegmentColors.ad.withValues(alpha: alpha),
+                    color: (context.isGlass ? const Color(0xFFFFC568) : SegmentColors.ad).withValues(alpha: alpha),
                   ),
                 ),
               if (label != null)

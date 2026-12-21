@@ -41,15 +41,29 @@ final class QuarkPreviewProxy implements HttpHandler {
     private static final Pattern URI_ATTRIBUTE = Pattern.compile("URI=\"([^\"]+)\"");
     private static final Pattern CONTENT_RANGE = Pattern.compile("bytes ([0-9]+)-([0-9]+)/([0-9]+)");
     private static final List<String> RESOLUTIONS = List.of("4k", "2k", "super", "high", "normal", "low");
-    private final OkHttpClient http;
+    private final Object clientLock = new Object();
+    private OkHttpClient http;
     private final Map<String, Session> sessions = new LinkedHashMap<>(16, 0.75f, true);
     private long generation;
     private String base;
 
-    QuarkPreviewProxy() { this(new OkHttpClient()); }
+    QuarkPreviewProxy() {}
 
     QuarkPreviewProxy(OkHttpClient client) {
-        http = client.newBuilder().cookieJar(CookieJar.NO_COOKIES)
+        http = previewClient(client.newBuilder());
+    }
+
+    // Building the first HTTPS client loads the JVM trust store. Keep that work off
+    // the Companion startup path and outside the session lock used by reset().
+    private OkHttpClient httpClient() {
+        synchronized (clientLock) {
+            if (http == null) http = previewClient(new OkHttpClient.Builder());
+            return http;
+        }
+    }
+
+    private static OkHttpClient previewClient(OkHttpClient.Builder builder) {
+        return builder.cookieJar(CookieJar.NO_COOKIES)
                 .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
                 .connectTimeout(10, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).callTimeout(30, TimeUnit.SECONDS).build();
     }
@@ -96,8 +110,12 @@ final class QuarkPreviewProxy implements HttpHandler {
                     String quality = video.optString("resolution");
                     if (!RESOLUTIONS.contains(quality)) continue;
                     HttpUrl url = HttpUrl.parse(info.optString("url"));
-                    if (!providerUrl(url) || !url.encodedPath().toLowerCase(Locale.ROOT).endsWith(".m3u8")) continue;
-                    if (lines.stream().noneMatch(line -> line.quality.equals(quality))) lines.add(new Line(quality, url));
+                    if (!providerUrl(url)) continue;
+                    boolean playlist = isPlaylist(url);
+                    if (!playlist && !"mp4".equalsIgnoreCase(info.optString("format"))) continue;
+                    if (lines.stream().noneMatch(line -> line.quality.equals(quality))) {
+                        lines.add(new Line(quality, url, playlist));
+                    }
                 }
             }
             if (lines.isEmpty()) return null;
@@ -105,10 +123,12 @@ final class QuarkPreviewProxy implements HttpHandler {
             var values = new JSONArray();
             for (Line line : lines) {
                 values.put(qualityName(line.quality));
-                values.put(session.publish(line.url, true));
+                values.put(session.publish(line.url, line.playlist, !line.playlist));
             }
-            String result = new JSONObject().put("parse", 0).put("jx", 0).put("url", values)
-                    .put("header", new JSONObject()).put("format", "application/vnd.apple.mpegurl").toString();
+            var result = new JSONObject().put("parse", 0).put("jx", 0).put("url", values)
+                    .put("header", new JSONObject());
+            if (lines.stream().allMatch(Line::playlist)) result.put("format", "application/vnd.apple.mpegurl");
+            if (lines.stream().noneMatch(Line::playlist)) result.put("format", "video/mp4");
             synchronized (this) {
                 if (generation != started || Thread.currentThread().isInterrupted()) throw new IOException("夸克预览请求已取消");
                 if (sessions.size() >= MAX_SESSIONS) {
@@ -120,7 +140,7 @@ final class QuarkPreviewProxy implements HttpHandler {
                 published = true;
             }
             System.out.println("[QuarkPreview] stage=resolved qualities=" + lines.size());
-            return result;
+            return result.toString();
         } catch (JSONException | IllegalArgumentException invalid) {
             throw new IOException("夸克预览响应格式无效");
         } catch (IOException failure) {
@@ -158,7 +178,7 @@ final class QuarkPreviewProxy implements HttpHandler {
             var builder = request(session, resource.url);
             if (head && !resource.playlist) builder.head();
             if (range != null) builder.header("Range", range);
-            try (Response response = execute(session, builder.build())) {
+            try (Response response = execute(session, builder.build(), resource.progressive)) {
                 if (!resource.playlist && response.code() == 416 && range != null
                         && response.headers("Content-Range").size() == 1) {
                     String value = response.header("Content-Range");
@@ -206,7 +226,14 @@ final class QuarkPreviewProxy implements HttpHandler {
     }
 
     private Response execute(Session session, Request request) throws IOException {
-        var call = http.newCall(request);
+        return execute(session, request, false);
+    }
+
+    private Response execute(Session session, Request request, boolean progressive) throws IOException {
+        var call = httpClient().newCall(request);
+        // A single progressive response can span the movie. Keep connect/read limits
+        // and session cancellation, without imposing the playlist's total deadline.
+        if (progressive) call.timeout().clearTimeout();
         session.begin(call);
         boolean handedOff = false;
         try {
@@ -332,8 +359,8 @@ final class QuarkPreviewProxy implements HttpHandler {
     }
 
     private static String token() { return UUID.randomUUID().toString().replace("-", ""); }
-    private record Line(String quality, HttpUrl url) {}
-    private record Resource(HttpUrl url, boolean playlist) {}
+    private record Line(String quality, HttpUrl url, boolean playlist) {}
+    private record Resource(HttpUrl url, boolean playlist, boolean progressive) {}
 
     private static final class Session {
         final String base;
@@ -357,12 +384,16 @@ final class QuarkPreviewProxy implements HttpHandler {
         }
 
         synchronized String publish(HttpUrl url, boolean playlist) throws IOException {
+            return publish(url, playlist, false);
+        }
+
+        synchronized String publish(HttpUrl url, boolean playlist, boolean progressive) throws IOException {
             if (closed || !providerUrl(url)) throw new IOException("Preview session unavailable");
-            Resource resource = new Resource(url, playlist);
+            Resource resource = new Resource(url, playlist, progressive);
             String id = addresses.get(resource);
             if (id == null) {
                 if (resources.size() >= MAX_RESOURCES) throw new IOException("Preview resource limit");
-                id = token() + (playlist ? ".m3u8" : ".bin");
+                id = token() + (playlist ? ".m3u8" : progressive ? ".mp4" : ".bin");
                 resources.put(id, resource);
                 addresses.put(resource, id);
             }

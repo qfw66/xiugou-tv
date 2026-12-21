@@ -21,7 +21,8 @@ final class LegacyPayloadRepairs {
         CLONE_TABLE("-fish-arrayclone-v3"),
         CLONE_CALL("-fish-intclone-v1"),
         MODELS("-panconfig-ctor" + new CtorInlineRepair().version() + "-v6-wogg-catalog-v1"),
-        SEGMENTS("-quark-segment-v3");
+        SEGMENTS("-quark-segment-v3"),
+        ORIGINAL("-quark-original-v2");
 
         final String stamp;
         Revision(String stamp) { this.stamp = stamp; }
@@ -49,6 +50,8 @@ final class LegacyPayloadRepairs {
                      "c8513b6fec73c68037cf40b4b4d92908754aee8fb1cdb26939816385a53bfbbf" -> Revision.MODELS;
                 case "35493abcb2817a2e2c1eeb78f9b7c97af084293bd40f331506deff082fb12b12" ->
                         length == 1_704_212 ? Revision.SEGMENTS : Revision.NONE;
+                case "4a64b87086d17c321e1164a0dffc2274079014ed8a100f0bf555166b916baacd" ->
+                        length == 1_264_666 ? Revision.ORIGINAL : Revision.NONE;
                 default -> Revision.NONE;
             });
         } catch (IOException e) {
@@ -65,7 +68,7 @@ final class LegacyPayloadRepairs {
             case NONE -> false;
             case CLONE_TABLE, CLONE_CALL -> FishArrayCloneRepair.repair(converted, this);
             case MODELS -> repairModels(converted.toPath());
-            case SEGMENTS -> QuarkPanSegmentRepair.repair(converted, this);
+            case SEGMENTS, ORIGINAL -> QuarkPanSegmentRepair.repair(converted, this);
         };
     }
 

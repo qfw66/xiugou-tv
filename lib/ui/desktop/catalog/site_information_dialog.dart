@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/api/models/vod_models.dart';
+import '../components/curtain_button.dart';
 import '../dialogs/app_dialog.dart';
 import 'vod_detail_dialog.dart';
 
@@ -64,15 +65,20 @@ class _SiteInformationDialogState extends State<SiteInformationDialog> {
             ],
           ),
       actions: [
+        CurtainButton(
+          variant: url != null
+              ? CurtainButtonVariant.secondary
+              : CurtainButtonVariant.primary,
+          onPressed: () => Navigator.of(context).pop(),
+          label: '关闭',
+        ),
         if (url != null)
-          TextButton.icon(
+          CurtainButton(
+            icon: Icons.open_in_browser_rounded,
             onPressed: _opening ? null : () => _open(url),
-            icon: const Icon(Icons.open_in_browser_rounded),
-            label: Text(_opening ? '正在打开…' : '打开网页配置'),
+            loading: _opening,
+            label: _opening ? '正在打开…' : '打开网页配置',
           ),
-        TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('关闭')),
       ],
     );
   }

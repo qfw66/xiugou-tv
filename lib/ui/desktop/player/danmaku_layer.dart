@@ -75,7 +75,7 @@ bool danmakuAccepted(DanmakuSettings s, DanmakuItem item) {
     case DanmakuMode.advanced:
       if (s.blockAdvanced) return false;
   }
-  if (s.blockColorful && (item.color & 0xFFFFFF) != 0xFFFFFF) return false;
+  if (s.blockColorful && item.isColorful) return false;
   if (s.density > 1 && _sampleHash(item) % s.density != 0) return false;
   return true;
 }
@@ -104,6 +104,8 @@ class _DanmakuLayerState extends State<DanmakuLayer> with SingleTickerProviderSt
   Duration _anchorTick = Duration.zero;
   Duration _lastTick = Duration.zero;
   final ValueNotifier<double> _time = ValueNotifier(0);
+  /// 小于该阈值的短暂反向抖动（如暂停缓冲、切解码/音轨引起的 A/V 校正）保持当前时钟等待追上，不误判为 seek 清屏。
+  static const double _backwardSeekThreshold = 0.5;
 
   /// 文本排版缓存（同一条弹幕只排版一次；离屏即释放）
   final Map<DanmakuItem, TextPainter> _painters = {};
@@ -149,16 +151,23 @@ class _DanmakuLayerState extends State<DanmakuLayer> with SingleTickerProviderSt
     _loadFont(widget.settings.fontFamilyPath);
     _anchorPos = widget.initialPosition.inMilliseconds / 1000;
     _time.value = _anchorPos;
-    _ticker = createTicker(_onTick)..start();
+    _ticker = createTicker(_onTick);
+    if (widget.playing) _ticker.start();
     _subscribe();
   }
 
   void _subscribe() {
     _sub?.cancel();
     _sub = widget.positionStream.listen((pos) {
-      _anchorPos = pos.inMilliseconds / 1000;
+      final seconds = pos.inMilliseconds / 1000;
+      _anchorPos = seconds;
       _anchorTick = _lastTick;
-      if (!widget.playing) _time.value = _anchorPos;
+      if (!widget.playing) {
+        final diff = seconds - _time.value;
+        if (diff >= 0 || diff <= -_backwardSeekThreshold) {
+          _time.value = seconds;
+        }
+      }
     });
   }
 
@@ -175,7 +184,16 @@ class _DanmakuLayerState extends State<DanmakuLayer> with SingleTickerProviderSt
         old.settings.opacity != widget.settings.opacity ||
         (old.fontSize ?? old.settings.fontSize) != _fontSize;
     final layoutChanged = styleChanged ||
-        old.settings.copyWith(blocklist: widget.settings.blocklist) != widget.settings ||
+        old.settings.blockScroll != widget.settings.blockScroll ||
+        old.settings.blockTop != widget.settings.blockTop ||
+        old.settings.blockBottom != widget.settings.blockBottom ||
+        old.settings.blockColorful != widget.settings.blockColorful ||
+        old.settings.blockAdvanced != widget.settings.blockAdvanced ||
+        old.settings.density != widget.settings.density ||
+        old.settings.maxLines != widget.settings.maxLines ||
+        old.settings.scrollDuration != widget.settings.scrollDuration ||
+        old.settings.fixedDuration != widget.settings.fixedDuration ||
+        old.settings.lineHeight != widget.settings.lineHeight ||
         (old.area ?? old.settings.area) != _area ||
         old.maxPerSecond != widget.maxPerSecond;
     final rulesChanged = old.settings.blocklist != widget.settings.blocklist;
@@ -194,7 +212,15 @@ class _DanmakuLayerState extends State<DanmakuLayer> with SingleTickerProviderSt
       _layout?.replaceFilteredTrack(_track);
     }
     if (old.playing != widget.playing) {
-      // 暂停 → 播放：以当前显示时间为锚点继续，避免跳一下
+      _anchorPos = _time.value;
+      _anchorTick = Duration.zero;
+      _lastTick = Duration.zero;
+      if (widget.playing) {
+        _ticker.start();
+      } else {
+        _ticker.stop();
+      }
+    } else if (old.rate != widget.rate) {
       _anchorPos = _time.value;
       _anchorTick = _lastTick;
     }
@@ -205,7 +231,12 @@ class _DanmakuLayerState extends State<DanmakuLayer> with SingleTickerProviderSt
     if (!widget.playing) return;
     final dt = (elapsed - _anchorTick).inMicroseconds / 1e6;
     // 引擎位置流偶尔停发（缓冲）时不要无限外推：最多外推 1.5 s
-    _time.value = _anchorPos + (dt.clamp(0, 1.5)) * widget.rate;
+    final candidate = _anchorPos + (dt.clamp(0, 1.5)) * widget.rate;
+    final current = _time.value;
+    if (candidate < current && current - candidate < _backwardSeekThreshold) {
+      return;
+    }
+    _time.value = candidate;
   }
 
   DanmakuLayoutConfig _config(Size size) {
@@ -215,6 +246,7 @@ class _DanmakuLayerState extends State<DanmakuLayer> with SingleTickerProviderSt
       height: size.height,
       lineHeight: _lineHeight,
       areaFraction: _area,
+      maxLines: s.maxLines,
       scrollDuration: s.scrollDuration,
       fixedDuration: s.fixedDuration,
       maxPerSecond: widget.maxPerSecond,
@@ -225,7 +257,7 @@ class _DanmakuLayerState extends State<DanmakuLayer> with SingleTickerProviderSt
   TextPainter _painterFor(DanmakuItem item) => _painters.putIfAbsent(item, () {
         final s = widget.settings;
         final color = DanmakuRenderSurface.withOpacity(
-          Color(0xFF000000 | item.color),
+          Color(0xFF000000 | (item.color & 0xFFFFFF)),
           s.opacity,
         );
         final weight = FontWeight.values[((s.fontWeight ~/ 100) - 1).clamp(0, 8)];
@@ -234,24 +266,42 @@ class _DanmakuLayerState extends State<DanmakuLayer> with SingleTickerProviderSt
           strokeWidth: stroke,
           opacity: s.opacity,
         );
-        return TextPainter(
-          text: TextSpan(
-            text: item.text,
-            style: TextStyle(
-              color: color,
-              fontSize: _fontSize,
-              fontWeight: weight,
-              height: 1.2,
-              // 用户自选字体（§43 扩展）：没选 / 没加载成功时为 null，跟随系统默认
-              fontFamily: _fontReady
-                  ? danmakuFontFamily(s.fontFamilyPath)
-                  : null,
-              shadows: shadows,
-            ),
-          ),
+        final style = TextStyle(
+          color: color,
+          fontSize: _fontSize,
+          fontWeight: weight,
+          height: 1.2,
+          // 用户自选字体（§43 扩展）：没选 / 没加载成功时为 null，跟随系统默认
+          fontFamily: _fontReady
+              ? danmakuFontFamily(s.fontFamilyPath)
+              : null,
+          shadows: shadows,
+        );
+        final painter = TextPainter(
+          text: TextSpan(text: item.text, style: style),
           textDirection: TextDirection.ltr,
           maxLines: 1,
         )..layout();
+        if (item.colors.length >= 2 && painter.width > 0) {
+          painter.text = TextSpan(
+            text: item.text,
+            style: style.copyWith(
+              color: null,
+              foreground: Paint()
+                ..shader = LinearGradient(
+                  colors: [
+                    for (final c in item.colors)
+                      DanmakuRenderSurface.withOpacity(
+                        Color(0xFF000000 | (c & 0xFFFFFF)),
+                        s.opacity,
+                      ),
+                  ],
+                ).createShader(Rect.fromLTWH(0, 0, painter.width, painter.height)),
+            ),
+          );
+          painter.layout();
+        }
+        return painter;
       });
 
   void _disposePainters() {
@@ -344,7 +394,15 @@ class _DanmakuPainter extends CustomPainter {
           x = (size.width - tp.width) / 2;
           y = areaBottom - (d.lane + 1) * lineHeight - (areaBottom >= size.height ? 8 : 0);
       }
-      tp.paint(canvas, Offset(x, y + (lineHeight - tp.height) / 2));
+      final dy = y + (lineHeight - tp.height) / 2;
+      if (d.item.colors.length >= 2) {
+        canvas.save();
+        canvas.translate(x, dy);
+        tp.paint(canvas, Offset.zero);
+        canvas.restore();
+      } else {
+        tp.paint(canvas, Offset(x, dy));
+      }
     }
   }
 

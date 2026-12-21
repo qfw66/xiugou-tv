@@ -162,7 +162,7 @@ bool _preservesHttpTarget(String raw, Uri uri) =>
     '${uri.path}${uri.hasQuery ? '?${uri.query}' : ''}';
 
 bool _isLoopback(Uri uri) {
-  final host = uri.host;
+  final host = uri.host.toLowerCase();
   if (const {'localhost', 'localhost.', '0.0.0.0', '::'}.contains(host)) {
     return true;
   }
@@ -176,6 +176,48 @@ bool _isLoopback(Uri uri) {
       bytes.take(10).every((byte) => byte == 0);
 }
 
+bool _isPrivateOrLinkLocal(Uri uri) {
+  final ip = InternetAddress.tryParse(uri.host);
+  if (ip == null) return false;
+  final b = ip.rawAddress;
+  if (b.length == 4) {
+    return b[0] == 0 ||
+        b[0] == 10 ||
+        b[0] == 127 ||
+        (b[0] == 100 && b[1] >= 64 && b[1] <= 127) ||
+        (b[0] == 169 && b[1] == 254) ||
+        (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
+        (b[0] == 192 && b[1] == 168);
+  }
+  if (b.length == 16) {
+    final mappedV4 =
+        b.take(10).every((x) => x == 0) && b[10] == 0xff && b[11] == 0xff;
+    if (mappedV4) {
+      final v4 = b.sublist(12);
+      return v4[0] == 0 ||
+          v4[0] == 10 ||
+          v4[0] == 127 ||
+          (v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127) ||
+          (v4[0] == 169 && v4[1] == 254) ||
+          (v4[0] == 172 && v4[1] >= 16 && v4[1] <= 31) ||
+          (v4[0] == 192 && v4[1] == 168);
+    }
+    return (b[0] & 0xfe) == 0xfc || (b[0] == 0xfe && (b[1] & 0xc0) == 0x80);
+  }
+  return false;
+}
+
+bool _sameOrigin(Uri a, Uri b) =>
+    a.scheme == b.scheme && a.host == b.host && a.port == b.port;
+
+const _sensitiveRedirectHeaders = {
+  'x-emby-token',
+  'x-emby-authorization',
+  'x-mediabrowser-token',
+  'authorization',
+  'cookie',
+  'proxy-authorization',
+};
 Map<String, String>? _relayHeaders(Map<String, String>? original) {
   final headers = <String, String>{};
   var size = 0;
@@ -198,8 +240,64 @@ Map<String, String>? _relayHeaders(Map<String, String>? original) {
   return headers;
 }
 
+/// Only fixed descriptions and numeric HTTP codes can leave the relay.
+class ProtectedMediaFailure implements Exception {
+  const ProtectedMediaFailure(
+    this.message, {
+    this.status,
+    this.timedOut = false,
+  });
+  final bool timedOut;
+  final String message;
+  final int? status;
+  @override
+  String toString() => message;
+
+  static ProtectedMediaFailure _from(Object error) {
+    if (error is ProtectedMediaFailure) return error;
+    if (error is TimeoutException) {
+      return const ProtectedMediaFailure('读取媒体超时', timedOut: true);
+    }
+    return ProtectedMediaFailure(switch (error) {
+      TlsException() => '媒体服务器 TLS 连接失败',
+      SocketException() => '媒体服务器连接失败',
+      FormatException(message: 'Unsupported media redirect') => '媒体重定向跨站或无效',
+      FormatException(message: 'Invalid byte range') => '服务器返回的字节范围不正确',
+      FormatException(message: 'Unsupported media container') =>
+        '文件头无法识别，可能是错误页或不支持的封装',
+      FormatException(message: 'Unsupported media response') =>
+        '服务器返回了不支持的内容类型或编码',
+      FormatException() => '媒体数据或播放清单格式错误',
+      _ => '媒体传输中断',
+    });
+  }
+}
+
+class _ProtectedTransfer {
+  String stage = '连接媒体服务器';
+  bool awaitingFirstRead = true;
+  ProtectedMediaFailure timeout() =>
+      ProtectedMediaFailure('$stage超时', timedOut: true);
+  ProtectedMediaFailure? failure;
+  void record(Object error) => failure ??= ProtectedMediaFailure._from(error);
+
+  void checkStatus(HttpClientResponse response) {
+    final status = response.statusCode;
+    if (status != 200 && status != 206 && status != 416) {
+      throw ProtectedMediaFailure('媒体服务器返回 HTTP $status', status: status);
+    }
+  }
+}
+
 class _RelaySource {
-  const _RelaySource(this.origin, this.extension, this.headers, this.route);
+  const _RelaySource(
+    this.origin,
+    this.extension,
+    this.headers,
+    this.route, {
+    this.transfer,
+  });
+  final _ProtectedTransfer? transfer;
   final Uri origin;
   final String? extension;
   final Map<String, String> headers;
@@ -224,32 +322,47 @@ class _RelaySource {
     HttpClient client,
     String method,
     String? range,
-    String? ifRange,
-  ) async {
+    String? ifRange, {
+    bool starting = false,
+  }) async {
     var target = origin;
+    var sameOrigin = true;
     for (var redirects = 0; ; redirects++) {
+      if (starting) transfer?.stage = '连接媒体服务器';
       final request = await client
           .openUrl(method, target)
           .timeout(_readTimeout);
       request.followRedirects = false;
       request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
-      headers.forEach(request.headers.set);
+      headers.forEach((name, value) {
+        if (!sameOrigin &&
+            _sensitiveRedirectHeaders.contains(name.toLowerCase())) {
+          return;
+        }
+        request.headers.set(name, value);
+      });
       if (range != null) request.headers.set(HttpHeaders.rangeHeader, range);
       if (ifRange != null) {
         request.headers.set(HttpHeaders.ifRangeHeader, ifRange);
       }
-      final upstream = await request.close().timeout(_readTimeout);
+      if (starting) transfer?.stage = '等待媒体响应头';
+      final upstream = await request.close().timeout(
+        starting ? _protectedStartTimeout : _readTimeout,
+      );
+      if (starting) transfer?.stage = '读取媒体首包';
       if (!const {301, 302, 303, 307, 308}.contains(upstream.statusCode)) {
+        transfer?.checkStatus(upstream);
         return upstream;
       }
       final next = _redirect(
         target,
         upstream.headers.value(HttpHeaders.locationHeader),
       );
-      if (next == null || redirects >= 3 || next == target) {
+      if (next == null || redirects >= 5 || next == target) {
         throw const FormatException('Unsupported media redirect');
       }
       await upstream.listen(null).cancel();
+      sameOrigin = sameOrigin && _sameOrigin(origin, next);
       target = next;
     }
   }
@@ -257,7 +370,7 @@ class _RelaySource {
   Uri? _redirect(Uri from, String? location) {
     // Capabilities and extensionless inputs only authorize the selected URL.
     if (route != _LocalMediaRoute.fixed ||
-        extension == null ||
+        (extension == null && transfer == null) ||
         location == null ||
         location.isEmpty ||
         _controlChars.hasMatch(location) ||
@@ -279,15 +392,68 @@ class _RelaySource {
       return null;
     }
     final target = from.resolveUri(reference);
-    return target.scheme == origin.scheme &&
-            target.host == origin.host &&
-            target.port == origin.port &&
-            target.userInfo.isEmpty &&
-            _videoExtension.hasMatch(target.path) &&
-            !(_isLoopback(target) && _isLocalAppPath(target))
-        ? target
-        : null;
+    if (target.userInfo.isNotEmpty ||
+        (!target.isScheme('http') && !target.isScheme('https'))) {
+      return null;
+    }
+    if (_sameOrigin(origin, target)) {
+      if (_isLoopback(target) && _isLocalAppPath(target)) return null;
+      if (transfer == null) {
+        return _videoExtension.hasMatch(target.path) ? target : null;
+      }
+      return _protectedResource(target, headers);
+    }
+    // Emby 302/Alist/CDN 跨站直链：仅允许受保护流跳转至非回环公开地址，并剥离全部认证头。
+    if (transfer == null) return null;
+    if (_isLoopback(target)) return null;
+    if (_isPrivateOrLinkLocal(target) &&
+        (!_isPrivateOrLinkLocal(origin) || _isLoopback(origin))) {
+      return null;
+    }
+    final token = headers['x-emby-token'];
+    if (token != null && token.isNotEmpty) {
+      final rawText = target.toString();
+      var decodedText = rawText;
+      try {
+        decodedText = Uri.decodeComponent(rawText);
+      } on ArgumentError {
+        // Preserve signed CDN URLs that carry non-UTF8 percent escapes.
+      }
+      if (rawText.contains(token) || decodedText.contains(token)) return null;
+    }
+    return target;
   }
+}
+
+Uri _protectedResource(Uri target, Map<String, String> headers) {
+  final query = Map.of(target.queryParametersAll)
+    ..removeWhere(
+      (key, _) => const {
+        'api_key',
+        'apikey',
+        'token',
+        'x-emby-token',
+        'access_token',
+        'authorization',
+        'cookie',
+      }.contains(key.toLowerCase()),
+    );
+  final safe = query.length == target.queryParametersAll.length
+      ? target
+      : target.replace(queryParameters: query);
+  final token = headers['x-emby-token'];
+  if (token != null &&
+          token.isNotEmpty &&
+          Uri.decodeComponent(safe.toString()).contains(token) ||
+      _isLoopback(safe) &&
+          query.entries.any(
+            (entry) => entry.value.any(
+              (value) => _isLocalControl(entry.key.toLowerCase(), value),
+            ),
+          )) {
+    throw const FormatException('Unsupported media redirect');
+  }
+  return safe;
 }
 
 final _rangeRequest = RegExp(r'^bytes=(\d{0,19})-(\d{0,19})$');
@@ -312,6 +478,8 @@ const _mediaTypes = {
 };
 
 const _readTimeout = Duration(seconds: 8);
+// A cold protected source can need a remote mount or server-side remux.
+const _protectedStartTimeout = Duration(seconds: 20);
 const _maxActiveReads = 8;
 
 typedef _DetectedMedia = ({String extension, String type, int total});
@@ -365,12 +533,23 @@ Future<_DetectedMedia> _probeMedia(
   // Use a real GET: Guard omits the full length on HEAD, and a URL/MIME
   // alone cannot distinguish progressive media from a playlist or a page.
   const range = 'bytes=0-63';
-  final upstream = await source.open(client, 'GET', range, null);
+  final upstream = await source.open(
+    client,
+    'GET',
+    range,
+    null,
+    starting: source.transfer != null,
+  );
+  if (source.transfer != null && upstream.statusCode == 416) {
+    throw const ProtectedMediaFailure('媒体服务器返回 HTTP 416', status: 416);
+  }
   final type = _mediaResponseType(upstream, sniff: true);
   final total = upstream.statusCode == HttpStatus.partialContent
       ? _partialSpan(upstream, range).total
       : upstream.contentLength;
-  final body = StreamIterator(upstream.timeout(_readTimeout));
+  final body = StreamIterator(
+    source.transfer == null ? upstream.timeout(_readTimeout) : upstream,
+  );
   try {
     final (prefix, _) = await _readPrefix(body, 64);
     if (_hlsPrefix(prefix)) {
@@ -505,11 +684,15 @@ class _NativeHttpRelay implements _NativeMediaRelay {
       // A decoder cancelling a seek must not cancel another read of this session.
       final upstreamClient = client = _source.createClient();
       _active.add(upstreamClient);
+      final starting =
+          request.method == 'GET' &&
+          _source.transfer?.awaitingFirstRead == true;
       final upstream = await _source.open(
         upstreamClient,
         request.method,
         range,
         ifRange,
+        starting: starting,
       );
       final status = upstream.statusCode;
       final contentRange = upstream.headers.value(
@@ -538,10 +721,19 @@ class _NativeHttpRelay implements _NativeMediaRelay {
 
       var prefix = <List<int>>[];
       if (request.method == 'GET') {
-        body = StreamIterator(upstream.timeout(_readTimeout));
+        body = StreamIterator(
+          starting ? upstream : upstream.timeout(_readTimeout),
+        );
         if (start == 0 && (status == HttpStatus.ok || responseLength >= 16)) {
-          prefix = await _verifiedPrefix(body, _extension);
+          final verified = _verifiedPrefix(body, _extension);
+          prefix = await (starting
+              ? verified.timeout(_protectedStartTimeout)
+              : verified);
+        } else if (starting &&
+            await body.moveNext().timeout(_protectedStartTimeout)) {
+          prefix = [body.current];
         }
+        if (starting) _source.transfer!.awaitingFirstRead = false;
       }
       response.statusCode = status;
       if (responseLength >= 0) response.contentLength = responseLength;
@@ -603,7 +795,11 @@ class _NativeHttpRelay implements _NativeMediaRelay {
       for (final chunk in prefix) {
         await send(chunk);
       }
-      while (!_closed && !disconnected && await body.moveNext()) {
+      while (!_closed &&
+          !disconnected &&
+          await (starting
+              ? body.moveNext().timeout(_readTimeout)
+              : body.moveNext())) {
         await send(body.current);
       }
       if (!_closed && !disconnected) {
@@ -612,12 +808,13 @@ class _NativeHttpRelay implements _NativeMediaRelay {
         }
         await socket.close();
       }
-    } catch (_) {
+    } catch (error) {
       if (client != null &&
           request.method == 'GET' &&
           !_closed &&
           !disconnected) {
         failed = true;
+        _source.transfer?.record(error);
       }
       if (writing) return;
       try {

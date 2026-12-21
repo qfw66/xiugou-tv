@@ -1,12 +1,16 @@
 part of 'vod_detail_dialog.dart';
 
-typedef _EpisodePoster = ({String title, List<String> urls});
+typedef _EpisodePoster = ({String title, List<String> urls, ImageProvider? provider});
 
 typedef _EpisodeCardEntry = ({
   int index,
   int? number,
   String label,
+  String? sizeLabel,
+  bool includesNumber,
   String? still,
+  ImageProvider? nativeImage,
+  bool played,
   _EpisodePoster poster,
   bool current,
   HistoryRecord? record,
@@ -26,6 +30,8 @@ class _DetailEpisodeRail extends StatefulWidget {
     required this.entries,
     required this.onPlay,
     this.initialIndex,
+    this.initialOffset,
+    this.onScroll,
     this.stillImage,
     this.emptySkeletonCount = 0,
   });
@@ -33,6 +39,8 @@ class _DetailEpisodeRail extends StatefulWidget {
   final List<_EpisodeCardEntry> entries;
   final ValueChanged<int> onPlay;
   final int? initialIndex;
+  final double? initialOffset;
+  final ValueChanged<double>? onScroll;
   final ImageProvider Function(String)? stillImage;
   final int emptySkeletonCount;
 
@@ -41,8 +49,22 @@ class _DetailEpisodeRail extends StatefulWidget {
 }
 
 class _DetailEpisodeRailState extends State<_DetailEpisodeRail> {
-  final _scroll = ScrollController(keepScrollOffset: false);
+  late final _scroll = ScrollController(
+    keepScrollOffset: false,
+    initialScrollOffset: widget.initialOffset ?? 0,
+  );
   bool _positioned = false;
+  bool _locating = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.onScroll != null) {
+      _scroll.addListener(() {
+        if (!_locating) widget.onScroll?.call(_scroll.offset);
+      });
+    }
+  }
 
   @override
   void dispose() {
@@ -51,7 +73,7 @@ class _DetailEpisodeRailState extends State<_DetailEpisodeRail> {
   }
 
   void _showInitial(double stride) {
-    if (_positioned || widget.entries.isEmpty) return;
+    if (_positioned || widget.initialOffset != null || widget.entries.isEmpty) return;
     _positioned = true;
     final index = widget.entries.indexWhere(
       (entry) => entry.index == widget.initialIndex,
@@ -61,7 +83,10 @@ class _DetailEpisodeRailState extends State<_DetailEpisodeRail> {
       if (!mounted) return;
       final position = _episodeRailPosition(_scroll);
       if (position == null) return;
+      // Automatic resume positioning must not become a manual selection.
+      _locating = true;
       _jumpEpisodeRailTo(position, index * stride - AppSpacing.md);
+      _locating = false;
     });
   }
 
@@ -82,11 +107,11 @@ class _DetailEpisodeRailState extends State<_DetailEpisodeRail> {
           ? widget.emptySkeletonCount
           : entries.length;
       if (count <= 0) return const SizedBox.shrink();
-      final width = math.min(
-        box.maxWidth,
-        (box.maxWidth * .52).clamp(148.0, 208.0).toDouble(),
-      );
-      const gap = AppSpacing.md;
+      final gap = context.isGlass ? 10.0 : AppSpacing.md;
+      final columns = math.max(1, ((box.maxWidth + gap) / (184 + gap)).floor());
+      final width = context.isGlass
+          ? (box.maxWidth + gap) / columns - gap
+          : math.min(box.maxWidth, (box.maxWidth * .52).clamp(148.0, 208.0));
       _showInitial(width + gap);
       final overflow = count * (width + gap) - gap > box.maxWidth;
       return NotificationListener<ScrollMetricsNotification>(
@@ -103,11 +128,11 @@ class _DetailEpisodeRailState extends State<_DetailEpisodeRail> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            GestureDetector(
-              supportedDevices: const {PointerDeviceKind.mouse},
+            MouseHorizontalDragArea(
+              enabled: overflow,
               behavior: HitTestBehavior.opaque,
               dragStartBehavior: DragStartBehavior.down,
-              onHorizontalDragUpdate: overflow ? _drag : null,
+              onHorizontalDragUpdate: _drag,
               child: ScrollConfiguration(
                 behavior: ScrollConfiguration.of(
                   context,
@@ -371,18 +396,20 @@ class _DetailEpisodeCardState extends State<_DetailEpisodeCard> {
     final partial = entry?.record?.resumePosition != null;
     final (status, icon) = entry?.current == true
         ? ('当前播放集', Icons.equalizer_rounded)
+        : entry?.played == true
+        ? ('已看', null)
         : finished
         ? ('已看完', Icons.check_rounded)
         : partial
         ? ('已看部分', Icons.history_rounded)
         : ('未看', null);
     final number = entry?.number;
-    final sequence = entry == null
+    final sequence = entry == null || entry.includesNumber
         ? ''
         : number == null
         ? '选集 ${entry.index + 1}'
         : '第 $number 集';
-    final content = Column(
+    final body = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       spacing: AppSpacing.sm,
@@ -391,12 +418,29 @@ class _DetailEpisodeCardState extends State<_DetailEpisodeCard> {
         _caption(context, p, entry, sequence, icon),
       ],
     );
+    final content = context.isGlass
+        ? _episodeProgress(context, entry?.record, Container(
+            padding: const EdgeInsets.only(bottom: 9),
+            clipBehavior: Clip.antiAlias,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(14),
+              color: _hovered ? p.wash : GlassTokens.wash(context),
+              border: Border.all(
+                color: _focused || entry?.current == true ? p.ink : p.line,
+                width: _focused ? 2 : 1,
+                strokeAlign: BorderSide.strokeAlignOutside,
+              ),
+            ),
+            child: body,
+          ))
+        : body;
     if (entry == null) return ExcludeSemantics(child: content);
 
     final accessible = [
-      sequence,
+      if (sequence.isNotEmpty) sequence,
       if (entry.label.isNotEmpty) entry.label,
       status,
+      if (entry.sizeLabel case final size?) size,
     ].join('，');
     return Tooltip(
       message: accessible,
@@ -465,7 +509,7 @@ class _DetailEpisodeCardState extends State<_DetailEpisodeCard> {
                 SizedBox(width: width * .22, child: block()),
                 SizedBox(width: width * .4, child: block()),
               ] else ...[
-                ConstrainedBox(
+                if (sequence.isNotEmpty) ConstrainedBox(
                   constraints: BoxConstraints(maxWidth: width * .42),
                   child: Text(
                     sequence,
@@ -504,7 +548,7 @@ class _DetailEpisodeCardState extends State<_DetailEpisodeCard> {
   }
 
   Widget _thumbnail(AppPalette p, _EpisodeCardEntry? entry) {
-    const radius = BorderRadius.all(Radius.circular(AppRadii.sm));
+    final radius = context.isGlass ? BorderRadius.zero : BorderRadius.circular(AppRadii.sm);
     ImageProvider provider(String url) =>
         widget.stillImage?.call(url) ?? tmdbArtworkImage(url);
     Widget artwork(_EpisodeCardEntry card) {
@@ -534,7 +578,13 @@ class _DetailEpisodeCardState extends State<_DetailEpisodeCard> {
               errorBuilder: (_, _, _) => cover(index + 1),
             );
       Widget fallback() => Stack(fit: StackFit.expand, children: [
-        cover(0),
+        if (poster.provider case final image?)
+          Image(
+            image: image, fit: BoxFit.cover, excludeFromSemantics: true,
+            errorBuilder: (_, _, _) => cover(0),
+          )
+        else
+          cover(0),
         Positioned(
           right: AppSpacing.xs, bottom: AppSpacing.xs,
           child: DecoratedBox(
@@ -549,13 +599,14 @@ class _DetailEpisodeCardState extends State<_DetailEpisodeCard> {
         ),
       ]);
       final still = card.still;
-      return still == null ? fallback() : Image(
-        image: provider(still), fit: BoxFit.cover, excludeFromSemantics: true,
+      final image = card.nativeImage ?? (still == null ? null : provider(still));
+      return image == null ? fallback() : Image(
+        image: image, fit: BoxFit.cover, excludeFromSemantics: true,
         errorBuilder: (_, _, _) => fallback(),
       );
     }
     return AspectRatio(
-      aspectRatio: 16 / 9,
+      aspectRatio: context.isGlass ? 2.5 : 16 / 9,
       child: ClipRRect(
         borderRadius: radius,
         child: DecoratedBox(
@@ -577,12 +628,56 @@ class _DetailEpisodeCardState extends State<_DetailEpisodeCard> {
               ColoredBox(color: p.card),
               if (entry != null && !entry.skeleton)
                 _inThumbWindow(artwork(entry)),
+              if (entry != null && !entry.skeleton &&
+                  (entry.played || entry.sizeLabel != null))
+                Positioned(
+                  left: AppSpacing.xs,
+                  right: AppSpacing.xs,
+                  top: AppSpacing.xs,
+                  child: IgnorePointer(child: _posterTags(entry)),
+                ),
             ],
           ),
         ),
       ),
     );
   }
+
+  Widget _posterTags(_EpisodeCardEntry entry) => Row(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    spacing: AppSpacing.xs,
+    children: [
+      if (entry.played) const EmbyPosterTags(showSource: false, played: true),
+      if (entry.sizeLabel case final size?)
+        Expanded(
+          child: Align(
+            alignment: Alignment.topRight,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: DecoratedBox(
+                decoration: const BoxDecoration(
+                  color: AppOverlay.panel,
+                  borderRadius: BorderRadius.all(Radius.circular(AppRadii.xs)),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  child: DefaultTextStyle(
+                    style: const TextStyle(
+                      color: AppOverlay.foreground,
+                      fontSize: AppType.caption,
+                      fontWeight: FontWeight.w600,
+                      fontFeatures: AppType.numbers,
+                      height: 1.25,
+                    ),
+                    child: Text(size),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+    ],
+  );
 
   Widget _inThumbWindow(Widget image) {
     final window = widget.thumbWindow;

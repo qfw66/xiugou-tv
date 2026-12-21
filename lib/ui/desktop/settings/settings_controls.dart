@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
+import '../../theme/liquid_glass.dart';
 import '../widgets/focus_ring.dart';
 
 /// Non-source settings keep Material's switch and checkbox interaction, but
@@ -18,23 +19,24 @@ class SettingsFormTheme extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.palette;
     final theme = Theme.of(context);
+    final glass = context.isGlass;
     return Theme(
       data: theme.copyWith(
         switchTheme: theme.switchTheme.copyWith(
           thumbColor: WidgetStateProperty.fromMap({
             WidgetState.disabled: p.t3,
-            WidgetState.selected: p.ink,
+            WidgetState.selected: glass ? p.onAccent : p.ink,
             WidgetState.any: p.t2,
           }),
           trackColor: WidgetStateProperty.fromMap({
             WidgetState.disabled: p.s2,
-            WidgetState.selected: p.wash,
-            WidgetState.any: p.s2,
+            WidgetState.selected: glass ? p.accent : p.wash,
+            WidgetState.any: glass ? GlassTokens.wash(context) : p.s2,
           }),
           trackOutlineColor: WidgetStateProperty.fromMap({
             WidgetState.disabled: p.lineStrong,
             WidgetState.selected: p.ink,
-            WidgetState.any: p.ctl,
+            WidgetState.any: glass ? p.lineStrong : p.ctl,
           }),
           trackOutlineWidth: const WidgetStatePropertyAll(1),
         ),
@@ -49,10 +51,10 @@ class SettingsFormTheme extends StatelessWidget {
           }),
           fillColor: WidgetStateProperty.fromMap({
             WidgetState.disabled: p.s2,
-            WidgetState.selected: p.wash,
+            WidgetState.selected: glass ? p.accent : p.wash,
             WidgetState.any: Colors.transparent,
           }),
-          checkColor: WidgetStatePropertyAll(p.ink),
+          checkColor: WidgetStatePropertyAll(glass ? p.onAccent : p.ink),
         ),
       ),
       child: child,
@@ -148,6 +150,7 @@ class _SettingsSelectState<T> extends State<SettingsSelect<T>> {
   Widget build(BuildContext context) {
     final p = context.palette;
     final theme = Theme.of(context);
+    final glass = context.isGlass;
     final enabled = _enabled;
     final mac = theme.platform == TargetPlatform.macOS;
     final controlHeight = mac ? 30.0 : 36.0;
@@ -207,7 +210,7 @@ class _SettingsSelectState<T> extends State<SettingsSelect<T>> {
                 elevation: const WidgetStatePropertyAll(8),
                 shape: WidgetStatePropertyAll(
                   RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(AppRadii.md),
+                    borderRadius: BorderRadius.circular(glass ? 18 : AppRadii.md),
                   ),
                 ),
                 side: WidgetStatePropertyAll(BorderSide(color: p.lineStrong)),
@@ -267,7 +270,7 @@ class _SettingsSelectState<T> extends State<SettingsSelect<T>> {
                               shape: WidgetStatePropertyAll(
                                 RoundedRectangleBorder(
                                   borderRadius: BorderRadius.circular(
-                                    AppRadii.xs,
+                                    glass ? 12 : AppRadii.xs,
                                   ),
                                 ),
                               ),
@@ -340,16 +343,22 @@ class _SettingsSelectState<T> extends State<SettingsSelect<T>> {
                           ),
                           shape: WidgetStatePropertyAll(
                             RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(AppRadii.sm),
+                              borderRadius: BorderRadius.circular(glass ? 18 : AppRadii.sm),
                             ),
                           ),
-                          side: WidgetStatePropertyAll(
-                            BorderSide(color: enabled ? p.ctl : p.lineStrong),
-                          ),
+                          side: glass
+                              ? WidgetStateProperty.fromMap({
+                                  WidgetState.focused: BorderSide(color: p.focus),
+                                  WidgetState.hovered: BorderSide(color: p.ink.withValues(alpha: .55)),
+                                  WidgetState.any: BorderSide(color: p.line),
+                                })
+                              : WidgetStatePropertyAll(
+                                  BorderSide(color: enabled ? p.ctl : p.lineStrong),
+                                ),
                           backgroundColor: WidgetStateProperty.fromMap({
                             WidgetState.pressed: p.wash,
-                            WidgetState.hovered: p.s3,
-                            WidgetState.any: p.s2,
+                            WidgetState.hovered: glass ? p.ink.withValues(alpha: .1) : p.s3,
+                            WidgetState.any: glass ? GlassTokens.wash(context) : p.s2,
                           }),
                           overlayColor: const WidgetStatePropertyAll(
                             Colors.transparent,
@@ -377,7 +386,7 @@ class _SettingsSelectState<T> extends State<SettingsSelect<T>> {
                                     : menu.isOpen
                                     ? Icons.keyboard_arrow_up_rounded
                                     : Icons.keyboard_arrow_down_rounded,
-                                size: 18,
+                                size: glass ? 16 : 18,
                                 color: enabled ? p.t2 : p.t3,
                               ),
                             ),

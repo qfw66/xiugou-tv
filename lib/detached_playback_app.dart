@@ -117,7 +117,7 @@ class DetachedPlaybackCoordinator {
     bool stale() => _disposed || epoch != _epoch || (isStale?.call() ?? false);
     final result = _launchTail.then((_) async {
       if (stale()) throw StateError('播放请求已取消');
-      if (multiple && vod != null && await focusMatching(identity, site, vod)) return;
+      if (multiple && spec.embyId == null && vod != null && await focusMatching(identity, site, vod)) return;
       final window = (multiple ? null : _current) ?? _PlaybackWindow(ref, _remove);
       if (!_windows.contains(window)) {
         _windows.add(window);
@@ -180,6 +180,8 @@ class _PlaybackWindow {
   Future<void> _preferenceTail = Future.value();
   final _random = Random.secure();
   String _token = '', _session = '';
+  String? _embyId;
+  String? _pendingEmbyId;
   int _generation = 0;
   VodConfig? _contextConfig;
   String? _configIdentity;
@@ -230,11 +232,13 @@ class _PlaybackWindow {
     final settings = ref.read(settingsRepositoryProvider);
     return {
       'player': settings.playerSettings.toJson(),
-      'appearance': settings.appearancePreferences
-          .withThemeFrom(settings.activeThemePreferences).toJson(),
+      'appearance': DetachedSettingsStorage.appearanceSnapshot(settings),
       'historyPreferences': settings.historyPreferences.toJson(),
       'network': settings.networkPreferences.toJson(),
-      'playSkip': settings.playSkipPreferences.toJson(),
+      'playSkip': settings.playSkipPreferences.copyWith(
+        introDbEnabled: !settings.historyReadFailed && !settings.playSkipReadFailed &&
+            settings.playSkipPreferences.introDbEnabled,
+      ).toJson(),
       'searchPreferences': settings.searchPreferences.toJson(),
       'desktopControls': settings.desktopControlsPreferences.toJson(),
       'companionPort': ref.read(siteApiProvider).playbackCompanionPort,
@@ -327,6 +331,7 @@ class _PlaybackWindow {
     _contextConfig = config;
     _configIdentity = identity;
     _session = '$pid-${++_generation}-${_random.nextInt(1 << 32)}';
+    _embyId = spec.embyId;
     _lease = ref.read(siteApiProvider).companionManager.acquireLease('detached-playback');
     final record = repo.findHistoryById(historyRecordId ?? '');
     if (record != null) _historyOwners[record.id] = record;
@@ -378,6 +383,118 @@ class _PlaybackWindow {
         _resolutionRequests[args['requestId']]?.isCancelled != true;
     if (!current() || args['session'] != owner || args['generation'] != generation) {
       throw StateError('播放会话已更新');
+    }
+    if (method == 'watch.thumbnail') {
+      final repo = ref.read(configRepositoryProvider);
+      final emby = _embyId;
+      final history = _historyOwners[args['historyId']];
+      String? keyForOwner() {
+        if (!current() || repo.historyIncognito || _embyId != emby) return null;
+        if (emby != null) {
+          if (args['key'] != emby) return null;
+          return _embySnapshotKey(ref.read(embyPlaybackProvider), emby);
+        }
+        if (history == null || repo.currentConfigIdentity != _configIdentity) return null;
+        final latest = repo.findHistoryById(history.id);
+        final key = WatchSnapshotStore.keyFor(_configIdentity, history);
+        if (key != args['key'] || latest == null ||
+            WatchSnapshotStore.keyFor(_configIdentity, latest) != key) return null;
+        return key;
+      }
+      final key = keyForOwner();
+      if (key == null) return false;
+      return ref.read(watchSnapshotStoreProvider).receiveThumbnail(key,
+          args['thumbnail'], isCurrent: () => keyForOwner() == key);
+    }
+    if (method == 'emby.episode') {
+      final id = _embyId;
+      if (id == null || args['id'] != id || args['index'] is! int) return null;
+      final playback = ref.read(embyPlaybackProvider);
+      final next = await playback.episode(id, args['index'] as int);
+      if (!current() || _embyId != id) {
+        await playback.end(next.embyId!);
+        return null;
+      }
+      if (_pendingEmbyId case final abandoned?) unawaited(playback.end(abandoned));
+      _pendingEmbyId = next.embyId;
+      return encodePlaybackSpec(next);
+    }
+    if (method == 'emby.switchVersion') {
+      final id = _embyId;
+      if (id == null ||
+          args['id'] != id ||
+          args['index'] is! int ||
+          args['at'] is! int) {
+        return null;
+      }
+      final playback = ref.read(embyPlaybackProvider);
+      final next = await playback.switchVersion(
+        id,
+        args['index'] as int,
+        Duration(milliseconds: args['at'] as int),
+      );
+      if (!current() || _embyId != id) {
+        await playback.end(next.embyId!);
+        return null;
+      }
+      if (_pendingEmbyId case final abandoned?) unawaited(playback.end(abandoned));
+      _pendingEmbyId = next.embyId;
+      return encodePlaybackSpec(next);
+    }
+    if (method == 'emby.commitEpisode' ||
+        method == 'emby.cancelEpisode' ||
+        method == 'emby.commitVersion' ||
+        method == 'emby.cancelVersion') {
+      final next = _pendingEmbyId;
+      if (next == null || args['next'] != next) return false;
+      final old = _embyId;
+      final commit =
+          (method == 'emby.commitEpisode' || method == 'emby.commitVersion') &&
+          old != null &&
+          old == args['id'];
+      _pendingEmbyId = null;
+      if (commit) {
+        _embyId = next;
+        if (method == 'emby.commitVersion') {
+          final owner = ref.read(embyPlaybackProvider).versionOwner(next);
+          if (owner != null) {
+            _rememberEmbyVersion(ref.read, owner.item, owner.source);
+          }
+        }
+      }
+      unawaited(ref.read(embyPlaybackProvider).end(commit ? old : next));
+      return commit;
+    }
+    if (method == 'emby.reopen') {
+      final id = _embyId;
+      if (id == null || args['id'] != id) return null;
+      final playback = ref.read(embyPlaybackProvider);
+      final next = await playback.reopen(id, Duration(milliseconds: args['at'] as int));
+      if (!current() || _embyId != id) {
+        await playback.end(next.embyId!);
+        return null;
+      }
+      _embyId = next.embyId;
+      unawaited(playback.end(id));
+      return encodePlaybackSpec(next);
+    }
+    if (method == 'app.quit') {
+      // Acknowledge before the owner's shutdown hook calls back into this peer.
+      final manager = ref.read(windowManagerProvider);
+      Timer.run(() {
+        if (!current()) return;
+        unawaited(manager.close().catchError((Object _) {
+          manager.showCloseError?.call('退出失败，请重试');
+        }));
+      });
+      return true;
+    }
+    if (method == 'emby.event') {
+      final id = args['id'];
+      if (id is! String || id != _embyId && id != _pendingEmbyId) return false;
+      final event = playbackMap(args['data']);
+      // Retain the opaque id for replay. end() removes the session exactly once.
+      return ref.read(embyPlaybackProvider).event(id, event);
     }
     if (method.startsWith('tracks.')) {
       return DetachedTrackPreferenceStore.handle(
@@ -468,8 +585,16 @@ class _PlaybackWindow {
           return error.message;
         }
         return true;
+      case 'settings.introDb':
+        await settings.updateIntroDb(args['selected'] as bool, category: args['category'] as String?);
+        return true;
       case 'settings.playSkip':
-        await settings.updatePlaySkipPreferences(PlaySkipPreferences.fromJson(playbackMap(args['value'])));
+        // The child edits local markers, not the owner's external lookup consent.
+        final owner = settings.playSkipPreferences;
+        final incoming = PlaySkipPreferences.fromJson(playbackMap(args['value']));
+        await settings.updatePlaySkipPreferences(incoming.copyWith(
+          introDbEnabled: owner.introDbEnabled, introDbAuto: owner.introDbAuto,
+        ));
         return true;
       case 'search.clear':
         ref.read(homeSearchBridgeProvider).onClear?.call();
@@ -548,6 +673,12 @@ class _PlaybackWindow {
   }
 
   void _clearSession() {
+    final emby = _embyId;
+    _embyId = null;
+    final pending = _pendingEmbyId;
+    _pendingEmbyId = null;
+    if (pending != null) unawaited(ref.read(embyPlaybackProvider).end(pending));
+    if (emby != null) unawaited(ref.read(embyPlaybackProvider).end(emby));
     _session = '';
     _lease?.release();
     _lease = null;
@@ -605,6 +736,7 @@ class _PlaybackWindow {
 Map<String, dynamic>? _encodeSession(PlaybackSession? session) => session == null ? null : {
   'item': session.item.toJson(), 'sourceName': session.sourceName,
   'sources': encodePlaybackSources(session.sources),
+  if (session.tvBoxIntro case final intro?) 'tvBoxIntro': intro.toJson(),
   'episodes': [for (final episode in session.episodes) {'name': episode.name, 'url': episode.url}],
   'index': session.index, 'episodeNumber': session.episodeNumber,
   'siteKey': session.site?.key, 'sourceIndex': session.sourceIndex,
@@ -616,6 +748,7 @@ PlaybackSession? _decodeSession(Object? raw, VodConfig config) {
   final value = playbackMap(raw);
   return PlaybackSession(item: VodItem.fromJson(playbackMap(value['item'])),
     sourceName: value['sourceName'] as String,
+    tvBoxIntro: TvBoxIntro.fromJson(value['tvBoxIntro']),
     episodes: [for (final row in value['episodes'] as List)
       VodEpisode(name: playbackMap(row)['name'] as String, url: playbackMap(row)['url'] as String)],
     index: value['index'] as int, episodeNumber: value['episodeNumber'] as int,
@@ -658,6 +791,14 @@ class DetachedPlaybackClient {
   Future<Object?> request(String method, Map<String, dynamic> args) => peer.call(method,
     {...args, 'session': session, 'generation': generation});
 
+  Future<bool> sendThumbnail(String key, String encoded) async {
+    final tracker = scope?.read(playbackHistoryTrackerProvider);
+    if (tracker == null || tracker.snapshotOwner != key) return false;
+    return await request('watch.thumbnail', {
+      'key': key, 'historyId': tracker.activeRecordId, 'thumbnail': encoded,
+    }) == true;
+  }
+
   Future<void> finish() async {
     final container = scope!;
     _playbackSessionEpoch++;
@@ -666,9 +807,12 @@ class DetachedPlaybackClient {
     container.read(playbackDetailSiteChangeProvider)?.cancel();
     container.read(autoLineSwitchProvider).disarm();
     container.read(_episodePreloadProvider).cancel();
+    await container.read(embyObserverProvider).stop();
     final tracker = container.read(playbackHistoryTrackerProvider);
     final spec = container.read(activePlaySpecProvider);
-    if (spec != null && !spec.isLive) await tracker.captureExitSnapshot(spec);
+    if (spec != null && !spec.isLive && spec.embyId == null) {
+      await tracker.captureExitSnapshot(spec);
+    }
     await tracker.stop();
     await container.read(playerEngineProvider).stop();
     container.read(activePlaySpecProvider.notifier).state = null;
@@ -676,7 +820,6 @@ class DetachedPlaybackClient {
     container.read(playbackIntentProvider.notifier).state = null;
     container.read(pendingPlayProvider.notifier).state = null;
     container.read(danmakuControllerProvider).clear();
-    container.read(segmentsControllerProvider).clear();
     container.read(danmakuSessionOverrideProvider.notifier).state = null;
   }
 
@@ -718,7 +861,7 @@ class DetachedPlaybackClient {
         unawaited(engine.videoController.waitUntilFirstFrameRendered.then((_) {
           _firstFrameRendered = true;
         }));
-        if (playbackSession != null && !spec.isLive && playbackSession.episodes.isNotEmpty) {
+        if (playbackSession != null && spec.embyId == null && !spec.isLive && playbackSession.episodes.isNotEmpty) {
           final episode = playbackSession.episodes[playbackSession.index];
           container.read(autoLineSwitchProvider).arm(
             sources: playbackSession.sources, currentSourceIndex: playbackSession.sourceIndex,

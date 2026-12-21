@@ -99,20 +99,22 @@ const _packedFields = {'vodplayurl', 'playurl', 'playurls', 'playlist'};
 
 /// Retain only public URLs from a catalog response; don't preserve raw secrets
 /// from a structured play/share payload in the catalog model.
-List<String> netdiskShareUrlsFromSiteFields(Map<String, dynamic> json) =>
-    List.unmodifiable([
-      for (final link in uniqueNetdiskShareLinks([
-        ..._sharesIn(json['vod_id'] ?? json['id'], 0),
-        for (final entry in json.entries)
-          if (_packedFields.contains(_fieldKey(entry.key)))
-            ..._sharesIn(entry.value, 0, packed: true),
-        for (final entry in json.entries)
-          if (_siteFields.contains(_fieldKey(entry.key)) &&
-              !_packedFields.contains(_fieldKey(entry.key)))
-            ..._sharesIn(entry.value, 0),
-      ]))
-        link.url,
-    ]);
+List<String> netdiskShareUrlsFromSiteFields(Map<String, dynamic> json) {
+  // Keep ID and playlist evidence ahead of descriptions regardless of field order.
+  final links = [..._sharesIn(json['vod_id'] ?? json['id'], 0)];
+  final descriptions = <NetdiskShareLink>[];
+  for (final entry in json.entries) {
+    final key = _fieldKey(entry.key);
+    if (_packedFields.contains(key)) {
+      links.addAll(_sharesIn(entry.value, 0, packed: true));
+    } else if (_siteFields.contains(key)) {
+      descriptions.addAll(_sharesIn(entry.value, 0));
+    }
+  }
+  if (links.isEmpty && descriptions.isEmpty) return const [];
+  links.addAll(descriptions);
+  return List.unmodifiable(uniqueNetdiskShareLinks(links).map((link) => link.url));
+}
 
 List<NetdiskShareLink> extractNetdiskShareLinksFromValue(
   Object? value, {
@@ -137,9 +139,10 @@ Iterable<NetdiskShareLink> _sharesIn(Object? value, int depth, {bool packed = fa
       yield* _sharesIn(part, depth + 1, packed: packed);
     }
   } else if (value is String) {
-    final text = value.trim().replaceAll(_htmlAmpersand, '&');
+    final trimmed = value.trim();
+    final text = trimmed.contains('&') ? trimmed.replaceAll(_htmlAmpersand, '&') : trimmed;
     if (text.isEmpty) return;
-    if (packed || _episodeLabel.matchAsPrefix(text) != null) {
+    if (text.contains(r'$') && (packed || _episodeLabel.matchAsPrefix(text) != null)) {
       final fields = _playlistTokens(text).toList();
       if (fields.length != 1 || fields.single != text) {
         for (final field in fields) {
@@ -156,23 +159,27 @@ Iterable<NetdiskShareLink> _sharesIn(Object? value, int depth, {bool packed = fa
       }
       return;
     }
-    final decoded = text.replaceAll(r'\/', '/');
-    for (final match in _linkPattern.allMatches(decoded)) {
-      final raw = match[0]!.replaceFirst(_trailingPunctuation, '');
-      final url = switch (match[1]) {
-        null => 'https://$raw',
-        '//' => 'https:$raw',
-        _ => raw,
-      };
-      final share = _publicShare(url);
-      if (share != null) yield share;
+    // Every literal route requires a slash. Encoded tokens below need not have one.
+    if (text.contains('/')) {
+      final decoded = text.replaceAll(r'\/', '/');
+      for (final match in _linkPattern.allMatches(decoded)) {
+        final raw = match[0]!.replaceFirst(_trailingPunctuation, '');
+        final url = switch (match[1]) {
+          null => 'https://$raw',
+          '//' => 'https:$raw',
+          _ => raw,
+        };
+        final share = _publicShare(url);
+        if (share != null) yield share;
+      }
+      if (decoded.contains('://')) return;
     }
     // Only unwrap a whole, reversible token. Never decode fields of an outer URL
     // or reconstruct a share from file IDs, session tokens, or credentials.
-    if (text.length > 4096 || decoded.contains('://')) return;
+    if (text.length > 4096) return;
     String? unwrapped;
     try {
-      if (_encodedToken.hasMatch(text)) {
+      if (text.contains('%') && _encodedToken.hasMatch(text)) {
         unwrapped = Uri.decodeComponent(text);
       } else if (text.length >= 16 && _base64Token.hasMatch(text)) {
         final body = text.startsWith('base64:') ? text.substring(7) : text;

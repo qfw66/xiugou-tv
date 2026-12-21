@@ -39,6 +39,7 @@ final class ScriptHttpTransport {
     }
 
     HttpResponse<InputStream> send(HttpRequest request) throws IOException, InterruptedException {
+        request = CloudAccountRegistry.applyToJdkRequest(request);
         ProxySelector selector = ProxySelector.getDefault();
         if (selector instanceof FallbackProxySelector) selector = FallbackProxySelector.snapshot();
         for (int hop = 0; hop <= 20; hop++) {

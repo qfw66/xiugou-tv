@@ -15,6 +15,8 @@ import '../../../core/storage/data_restore_guard.dart';
 import '../../theme/app_appearance.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
+import '../../theme/liquid_glass.dart';
+import '../catalog/glass_media.dart';
 import '../catalog/poster_image.dart';
 import '../widgets/app_motion.dart';
 import '../components/curtain_components.dart';
@@ -25,6 +27,8 @@ import '../widgets/app_message.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/horizontal_scroll_area.dart';
 import '../widgets/playing_marker.dart';
+import 'emby_tag.dart';
+import 'watch_artwork.dart';
 
 part 'library_cards.dart';
 part 'library_favorites.dart';
@@ -33,10 +37,19 @@ part 'classic_library_dialog.dart';
 
 enum _Section { history, favorites }
 
+String? _embyHistorySource(HistoryRecord record) => record.sourceName
+    .split(' · ')
+    .where((s) => s.isNotEmpty && s != '已看' && s != 'Emby')
+    .firstOrNull;
+
 String? _nonBlank(String? value) {
   final text = value?.trim();
   return text == null || text.isEmpty ? null : text;
 }
+
+Key _favoriteKey(VodItem item) => item.sourceType == VodSourceType.emby
+    ? ValueKey((item.sourceType, item.favoriteIdentity))
+    : ValueKey(item.favoriteIdentity);
 
 /// 「我的」主视图。列表由父级订阅；续播、打开详情和播放频道不改变本页导航。
 class CurtainLibraryPage extends StatefulWidget {
@@ -48,9 +61,16 @@ class CurtainLibraryPage extends StatefulWidget {
     required this.favorites,
     required this.liveFavorites,
     required this.onResume,
+    this.needsHistorySearch,
     required this.onOpenFavorite,
     required this.onPlayLive,
     this.classicModalFavorites,
+    this.embyEntry,
+    this.artwork,
+    this.historyImageFor,
+    this.favoriteImageFor,
+    this.onRemoveEmbyFavorite,
+    this.onRemoveEmbyHistory,
   });
 
   final ConfigRepository repository;
@@ -59,8 +79,15 @@ class CurtainLibraryPage extends StatefulWidget {
   final List<VodItem> favorites;
   final List<Live> liveFavorites;
   final ValueChanged<HistoryRecord> onResume;
+  final bool Function(HistoryRecord)? needsHistorySearch;
   final ValueChanged<VodItem> onOpenFavorite;
   final ValueChanged<Live> onPlayLive;
+  final Widget? embyEntry;
+  final WatchArtwork? artwork;
+  final ImageProvider? Function(HistoryRecord)? historyImageFor;
+  final ImageProvider? Function(VodItem)? favoriteImageFor;
+  final Future<void> Function(VodItem)? onRemoveEmbyFavorite;
+  final Future<void> Function(HistoryRecord)? onRemoveEmbyHistory;
 
   /// Non-null only when the classic sidebar opened a dialog route.
   final bool? classicModalFavorites;
@@ -79,6 +106,33 @@ class CurtainLibraryPageState extends State<CurtainLibraryPage> {
   VoidCallback? _retry;
   bool _writing = false;
   bool _confirming = false;
+
+  bool get _hasLocalHistory =>
+      widget.history.any((r) => !r.isEmby && !_pendingRemovals.containsKey(r));
+
+  VoidCallback? _removeHistoryFor(HistoryRecord record) {
+    if (_writing) return null;
+    if (!record.isEmby) return () => _removeHistory(record);
+    final remove = widget.onRemoveEmbyHistory;
+    if (remove == null) return null;
+    return () async {
+      if (_confirming || _writing) return;
+      _confirming = true;
+      final confirmed = await confirmCurtainAction(
+        context: context,
+        title: '删除记录？',
+        message: '从本机播放历史中移除「${record.vodName}」及其分集。保留 Emby 服务器上的进度、已看状态和收藏。',
+        confirmLabel: '删除记录',
+      );
+      _confirming = false;
+      if (!mounted || !confirmed) return;
+      await _write(
+        () => remove(record),
+        '删除记录失败，请检查账号和本机存储后重试。',
+        success: () => _notice('已删除「${record.vodName}」的本机播放记录'),
+      );
+    };
+  }
 
   @override
   void dispose() {
@@ -168,6 +222,7 @@ class CurtainLibraryPageState extends State<CurtainLibraryPage> {
 
   // addHistory 会置顶、去重、裁剪，并在无痕下跳过。撤销期仅隐藏原记录，不写回旧快照。
   void _removeHistory(HistoryRecord record) {
+    if (record.isEmby) return;
     final repo = widget.repository;
     if (_pendingRemovals.containsKey(record)) return;
     if (dataRestorePendingRestart) {
@@ -258,13 +313,13 @@ class CurtainLibraryPageState extends State<CurtainLibraryPage> {
   }
 
   Future<void> _clear() async {
-    if (_writing || _confirming) return;
+    if (_writing || _confirming || !_hasLocalHistory) return;
     _confirming = true;
     final repo = widget.repository;
     final confirmed = await confirmCurtainAction(
       context: context,
-      title: '清空播放历史？',
-      message: '所有观看记录和续播进度都将被移除。此操作不可撤销，收藏不受影响。',
+      title: '清空本机播放历史？',
+      message: '仅移除本机 TVBox 观看记录和续播进度。此操作不可撤销，Emby 历史和收藏不受影响。',
       confirmLabel: '确定清空',
     );
     _confirming = false;
@@ -276,8 +331,8 @@ class CurtainLibraryPageState extends State<CurtainLibraryPage> {
         _pendingRemovals.clear();
         return repo.clearHistory();
       },
-      '清空历史未能保存，请检查存储后重试。',
-      success: () => _notice('已清空播放历史'),
+      '清空本机历史未能保存，请检查存储后重试。',
+      success: () => _notice('已清空本机播放历史'),
     );
   }
 
@@ -301,12 +356,35 @@ class CurtainLibraryPageState extends State<CurtainLibraryPage> {
     );
   }
 
-  void _removeVod(VodItem item) {
-    final repo = widget.repository;
-    if (!repo.isFavorite(item)) return;
-    _removeFavorite(item.name, () => repo.removeFavorite(item), () async {
-      if (!repo.isFavorite(item)) await repo.toggleFavorite(item);
-    });
+  VoidCallback? _removeVodFor(VodItem item) {
+    if (_writing) return null;
+    if (item.sourceType == VodSourceType.emby) {
+      final remove = widget.onRemoveEmbyFavorite;
+      if (remove == null) return null;
+      // 远端取消收藏不提供本机撤销，也不触发待处理的本机删除。
+      return () async {
+        if (_writing) return;
+        setState(() {
+          _writing = true;
+          _error = null;
+          _retry = null;
+        });
+        try {
+          await remove(item);
+        } catch (_) {
+          if (mounted) _report('取消 Emby 收藏失败，请稍后重试。');
+        } finally {
+          if (mounted) setState(() => _writing = false);
+        }
+      };
+    }
+    return () {
+      final repo = widget.repository;
+      if (!repo.isFavorite(item)) return;
+      _removeFavorite(item.name, () => repo.removeFavorite(item), () async {
+        if (!repo.isFavorite(item)) await repo.toggleFavorite(item);
+      });
+    };
   }
 
   void _removeLive(Live channel) {
@@ -332,7 +410,14 @@ class CurtainLibraryPageState extends State<CurtainLibraryPage> {
         : widget.history
               .where((r) => !_pendingRemovals.containsKey(r))
               .toList();
-    final sections = groupHistoryRecords(records);
+    bool undated(HistoryRecord r) => r.isEmby && r.timestamp == 0;
+    final unknown = records.where(undated).toList();
+    final sections = groupHistoryRecords(
+      unknown.isEmpty ? records : records.where((r) => !undated(r)).toList(),
+    );
+    if (unknown.isNotEmpty) {
+      sections.add(HistorySection(title: '时间未知', records: unknown));
+    }
     if (widget.classicModalFavorites case final favorites?
         when AppAppearance.of(context).isClassic) {
       return _ClassicLibraryDialog(
@@ -345,42 +430,64 @@ class CurtainLibraryPageState extends State<CurtainLibraryPage> {
     final favoriteCount = widget.favorites.length + widget.liveFavorites.length;
     return LayoutBuilder(
       builder: (context, page) {
-        final inset = switch (page.maxWidth) {
-          >= 880 => AppSpacing.page,
-          >= 600 => AppSpacing.xl,
-          _ => AppSpacing.lg,
-        };
+        final glass = context.isGlass
+            ? GlassMediaMetrics(context, page.maxWidth)
+            : null;
+        final inset = glass != null
+            ? GlassTokens.gutter(page.maxWidth)
+            : switch (page.maxWidth) {
+                >= 880 => AppSpacing.page,
+                >= 600 => AppSpacing.xl,
+                _ => AppSpacing.lg,
+              };
         final width = math.max(1.0, page.maxWidth - 2 * inset);
         final labelScale =
             MediaQuery.textScalerOf(context).scale(AppType.label) /
             AppType.label;
         final minTileWidth = AppSpacing.xxl + 128 * math.max(1.0, labelScale);
+        final gap = glass?.gap ?? AppSpacing.lg;
         final columns =
+            glass?.columns(width, wide: true) ??
             ((width + AppSpacing.lg) / (minTileWidth + AppSpacing.lg))
                 .floor()
                 .clamp(1, 5);
-        final tileWidth = (width - (columns - 1) * AppSpacing.lg) / columns;
-        return Padding(
+        final tileWidth = (width - (columns - 1) * gap) / columns;
+        final controls = <Widget>[
+          _LibraryHeader(
+            key: ObjectKey(widget.settings),
+            settings: widget.settings,
+            section: _section,
+            historyCount: records.length,
+            favoriteCount: favoriteCount,
+            onAnchor: _goTo,
+            onClear: !_hasLocalHistory || _writing ? null : _clear,
+          ),
+          if (_error case final message?)
+            _Banner(
+              message: message,
+              icon: Icons.error_outline_rounded,
+              color: context.palette.danger,
+              actionLabel: _retry == null ? '关闭提示' : '重试',
+              onAction: _retry ?? _dismissError,
+            ),
+        ];
+        final body = Padding(
           padding: EdgeInsets.symmetric(horizontal: inset),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _LibraryHeader(
-                key: ObjectKey(widget.settings),
-                settings: widget.settings,
-                section: _section,
-                historyCount: records.length,
-                favoriteCount: favoriteCount,
-                onAnchor: _goTo,
-                onClear: records.isEmpty || _writing ? null : _clear,
-              ),
-              if (_error case final message?)
-                _Banner(
-                  message: message,
-                  icon: Icons.error_outline_rounded,
-                  color: context.palette.danger,
-                  actionLabel: _retry == null ? '关闭提示' : '重试',
-                  onAction: _retry ?? _dismissError,
+              if (glass == null)
+                ...controls
+              else
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: page.maxHeight * .55),
+                  child: SingleChildScrollView(
+                    primary: false,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: controls,
+                    ),
+                  ),
                 ),
               Expanded(
                 child: LayoutBuilder(
@@ -391,6 +498,8 @@ class CurtainLibraryPageState extends State<CurtainLibraryPage> {
                           key: const PageStorageKey('curtain-library-scroll'),
                           controller: _scroll,
                           slivers: [
+                            if (widget.embyEntry case final entry?)
+                              SliverToBoxAdapter(child: entry),
                             if (records.isEmpty)
                               SliverToBoxAdapter(
                                 child: Padding(
@@ -413,9 +522,11 @@ class CurtainLibraryPageState extends State<CurtainLibraryPage> {
                             for (final group in sections) ...[
                               SliverToBoxAdapter(
                                 child: Padding(
-                                  padding: const EdgeInsets.only(
-                                    top: 20,
-                                    bottom: AppSpacing.md,
+                                  padding: EdgeInsets.only(
+                                    top: glass != null
+                                        ? (group == sections.first ? 28 : 38)
+                                        : 20,
+                                    bottom: glass != null ? 18 : AppSpacing.md,
                                   ),
                                   child: Row(
                                     crossAxisAlignment:
@@ -426,9 +537,20 @@ class CurtainLibraryPageState extends State<CurtainLibraryPage> {
                                         header: true,
                                         child: Text(
                                           group.title,
-                                          style: Theme.of(
-                                            context,
-                                          ).textTheme.titleMedium,
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .titleMedium
+                                              ?.copyWith(
+                                                fontSize: glass == null
+                                                    ? null
+                                                    : glass.width <= 720
+                                                    ? 20
+                                                    : glass.width <= 979
+                                                    ? 22
+                                                    : glass.width < 1600
+                                                    ? 26
+                                                    : 30,
+                                              ),
                                         ),
                                       ),
                                       const SizedBox(width: AppSpacing.sm),
@@ -446,21 +568,28 @@ class CurtainLibraryPageState extends State<CurtainLibraryPage> {
                                 gridDelegate:
                                     SliverGridDelegateWithFixedCrossAxisCount(
                                       crossAxisCount: columns,
-                                      crossAxisSpacing: AppSpacing.lg,
-                                      mainAxisSpacing: 20,
+                                      crossAxisSpacing: gap,
+                                      mainAxisSpacing: glass?.rowGap ?? 20,
                                       mainAxisExtent:
                                           tileWidth * 9 / 16 +
-                                          _captionHeight(context, byline: true),
+                                          (glass?.captionHeight(byline: true) ??
+                                              _captionHeight(
+                                                context,
+                                                byline: true,
+                                              )),
                                     ),
                                 itemCount: group.records.length,
                                 itemBuilder: (context, index) {
                                   final record = group.records[index];
                                   return _historyCard(
                                     record,
+                                    glass: glass,
                                     onResume: () => widget.onResume(record),
-                                    onRemove: _writing
-                                        ? null
-                                        : () => _removeHistory(record),
+                                    search: widget.needsHistorySearch?.call(record) ?? false,
+                                    image: widget.historyImageFor?.call(record),
+                                    artwork: widget.artwork,
+                                    onRemove: _removeHistoryFor(record),
+                                    mixed: _hasLocalHistory,
                                   );
                                 },
                               ),
@@ -475,13 +604,17 @@ class CurtainLibraryPageState extends State<CurtainLibraryPage> {
                                   minHeight: viewport.maxHeight,
                                 ),
                                 child: Padding(
-                                  padding: const EdgeInsets.only(bottom: 40),
+                                  padding: EdgeInsets.only(
+                                    bottom: glass != null ? 54 : 40,
+                                  ),
                                   child: _LibraryFavorites(
+                                    glass: glass,
                                     vod: widget.favorites,
                                     live: widget.liveFavorites,
                                     onOpen: widget.onOpenFavorite,
                                     onPlay: widget.onPlayLive,
-                                    onRemoveVod: _writing ? null : _removeVod,
+                                    favoriteImageFor: widget.favoriteImageFor,
+                                    removeVodFor: _removeVodFor,
                                     onRemoveLive: _writing ? null : _removeLive,
                                   ),
                                 ),
@@ -495,6 +628,7 @@ class CurtainLibraryPageState extends State<CurtainLibraryPage> {
             ],
           ),
         );
+        return body;
       },
     );
   }

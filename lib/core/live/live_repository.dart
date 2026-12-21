@@ -126,6 +126,7 @@ class LiveRepository {
 
   /// 拉取失败时回退用的频道缓存（每源可达数千频道）；按 [_maxConfiguredSources] 淘汰最早的源。
   final _configuredCache = <String, List<Live>>{};
+  final _playlistLoads = <String, ({(int, int, int) scope, Future<List<Live>> result})>{};
   static const int _maxConfiguredSources = 16;
   List<LiveSource> _sources = const [];
   Future<void>? _initializing;
@@ -487,10 +488,12 @@ class LiveRepository {
 
   /// 读取落盘状态：直播源 + 上次频道 + 直链主机记忆 + 独立直播源（互相独立，互不因对方损坏而失败）。
   Future<void> _readStorage() async {
-    await _readSources();
-    await _readLastChannelKey();
-    await _readDirectModes();
-    await _readSourceHistory();
+    await Future.wait([
+      _readSources(),
+      _readLastChannelKey(),
+      _readDirectModes(),
+      _readSourceHistory(),
+    ]);
   }
 
   /// 读取独立直播源（live_source_history.json）；没有文件 = 跟随主配置源（老版本数据不变）。
@@ -724,17 +727,33 @@ class LiveRepository {
     );
   }
 
+  // A slow source occupies just its own slot. Always assemble by input index.
+  static Future<void> _loadSources(int count, Future<void> Function(int) load) {
+    var next = 0;
+    Future<void> worker() async {
+      while (next < count) {
+        await load(next++);
+      }
+    }
+
+    return Future.wait([for (var i = 0; i < count && i < 4; i++) worker()]);
+  }
+
   Future<void> _refreshImported(
     List<LiveSource> sources,
     List<String> warnings,
   ) async {
     final updates = <LiveSource, LiveSource>{};
-    for (final source in sources) {
-      if (source.location == null || source.service != null) continue;
+    final failures = List<String?>.filled(sources.length, null);
+    await _loadSources(sources.length, (index) async {
+      final source = sources[index];
+      if (source.location == null || source.service != null) return;
+      final requestHeaders = _liveHeaders(source.userAgent);
       try {
         final document = await loadLiveText(
           Uri.parse(source.location!),
           dio: _dio,
+          headers: requestHeaders,
           allowFile: true,
           maxBytes: 5 * 1024 * 1024,
         );
@@ -743,16 +762,19 @@ class LiveRepository {
           name: source.name,
           location: source.location,
           epg: source.epg,
+          userAgent: source.userAgent,
           channels: _parser.parse(
             document.content,
             baseUri: document.uri,
             epg: source.epg,
+            headers: requestHeaders,
           ),
         );
       } catch (error) {
-        warnings.add('${source.name}：更新失败，保留缓存。${liveErrorMessage(error)}');
+        failures[index] = '${source.name}：更新失败，保留缓存。${liveErrorMessage(error)}';
       }
-    }
+    });
+    warnings.addAll(failures.whereType<String>());
     if (updates.isEmpty) return;
     try {
       // 按快照对象应用，避免慢请求复活已删除或覆盖已重新导入的源。
@@ -788,21 +810,19 @@ class LiveRepository {
           inline,
     ];
     final results = List<List<Live>>.generate(configured.length, (_) => []);
-    // 限制订阅并发，不同时请求所有站点。
-    for (var offset = 0; offset < configured.length; offset += 4) {
-      final end = (offset + 4).clamp(0, configured.length);
-      await Future.wait([
-        for (var index = offset; index < end; index++)
-          _loadConfigured(
-            configured[index],
-            baseUri,
-            refresh,
-            warnings,
-            origins[index].id,
-            isCurrent: isCurrent,
-          ).then((value) => results[index] = value),
-      ]);
-    }
+    final sourceWarnings = List<List<String>>.generate(configured.length, (_) => []);
+    await _loadSources(configured.length, (index) async {
+      if (isCurrent != null && !isCurrent()) return;
+      results[index] = await _loadConfigured(
+        configured[index],
+        baseUri,
+        refresh,
+        sourceWarnings[index],
+        origins[index].id,
+        isCurrent: isCurrent,
+      );
+    });
+    warnings.addAll(sourceWarnings.expand((items) => items));
     return [
       for (var index = 0; index < results.length; index++)
         for (final channel in results[index])
@@ -953,26 +973,32 @@ class LiveRepository {
     if (!refresh && _configuredCache.containsKey(cacheKey)) {
       return _configuredCache[cacheKey]!;
     }
+    // cacheKey 已含配置基址、请求头和同源出现序号。网络策略或活动源改变时另起请求。
+    final scope = (
+      _activeSourceRevision,
+      HttpClientFactory.outboundProxyRevision,
+      HttpClientFactory.dohRevision,
+    );
+    final pending = _playlistLoads[cacheKey];
     try {
-      final document = await loadLiveText(
-        Uri.parse(url),
-        dio: _dio,
-        headers: source.headers,
-        allowFile: baseUri?.scheme == 'file',
-        maxBytes: 5 * 1024 * 1024,
-      );
-      final channels = _parser.parse(
-        document.content,
-        baseUri: document.uri,
-        group: source.group,
-        epg: source.epg,
-        logo: source.logo,
-        headers: source.headers,
-      );
-      if (isCurrent?.call() ?? true) {
-        _configuredCache.putBounded(cacheKey, channels, _maxConfiguredSources);
+      if (!refresh && pending != null && pending.scope == scope) {
+        return await pending.result;
       }
-      return channels;
+      // 显式刷新始终重新拉取，较早的响应只能返回给原调用者。
+      final result = _fetchConfiguredPlaylist(source, url, baseUri);
+      _playlistLoads[cacheKey] = (scope: scope, result: result);
+      try {
+        final channels = await result;
+        if (identical(_playlistLoads[cacheKey]?.result, result) &&
+            (isCurrent?.call() ?? true)) {
+          _configuredCache.putBounded(cacheKey, channels, _maxConfiguredSources);
+        }
+        return channels;
+      } finally {
+        if (identical(_playlistLoads[cacheKey]?.result, result)) {
+          _playlistLoads.remove(cacheKey);
+        }
+      }
     } catch (error) {
       final cached = _configuredCache[cacheKey];
       warnings.add(
@@ -982,6 +1008,28 @@ class LiveRepository {
     }
   }
 
+  Future<List<Live>> _fetchConfiguredPlaylist(
+    Live source,
+    String url,
+    Uri? baseUri,
+  ) async {
+    final document = await loadLiveText(
+      Uri.parse(url),
+      dio: _dio,
+      headers: source.headers,
+      allowFile: baseUri?.scheme == 'file',
+      maxBytes: 5 * 1024 * 1024,
+    );
+    return _parser.parse(
+      document.content,
+      baseUri: document.uri,
+      group: source.group,
+      epg: source.epg,
+      logo: source.logo,
+      headers: source.headers,
+    );
+  }
+
   /// 设置页「直播源」输入：自动识别并生效。
   ///
   /// - 频道清单（txt / m3u / m3u8，多个频道）或配置 JSON（只取 lives）：设为当前独立直播源并记入历史；
@@ -989,7 +1037,7 @@ class LiveRepository {
   ///   同地址只更新名称，当前直播源和历史都不变。
   ///
   /// 识别或拉取失败抛 [FormatException]，当前直播源保持不变。
-  Future<LiveSourceApplyResult> applySourceInput(String input) async {
+  Future<LiveSourceApplyResult> applySourceInput(String input, {String? note}) async {
     await _initialize();
     final parsed = _parseSourceInput(input);
     final uri = parsed.uri;
@@ -1018,12 +1066,13 @@ class LiveRepository {
       await _activateSource(
         detected.value as LiveSourceEntry,
         onCommitted: detected.warmCache,
+        note: note,
       ),
     );
   }
 
   /// 从历史切换：重新拉取并识别；失败抛出，当前直播源不变。
-  Future<LiveSourceEntry> useSourceEntry(String location) async {
+  Future<LiveSourceEntry> useSourceEntry(String location, {String? note}) async {
     await _initialize();
     final linked = _sourceHistory.entries.where((entry) => entry.location == location).firstOrNull;
     final service = linked?.serviceId == null ? _serviceAt(location) : serviceForEntry(linked!);
@@ -1037,6 +1086,7 @@ class LiveRepository {
     return _activateSource(
       detected.value as LiveSourceEntry,
       onCommitted: detected.warmCache,
+      note: note,
     );
   }
 
@@ -1276,7 +1326,9 @@ class LiveRepository {
   Future<LiveSourceEntry> _activateSource(
     LiveSourceEntry entry, {
     void Function()? onCommitted,
+    String? note,
   }) async {
+    final cleanedNote = _nonEmpty(note);
     var activated = entry;
     await _commitSourceHistory((history) {
       final index = history.entries.indexWhere(
@@ -1284,9 +1336,11 @@ class LiveRepository {
       );
       if (index >= 0) {
         activated = entry.copyWith(
-          note: history.entries[index].note,
+          note: cleanedNote ?? history.entries[index].note,
           category: history.entries[index].category,
         );
+      } else if (cleanedNote != null) {
+        activated = entry.copyWith(note: cleanedNote);
       }
       return history.activate(activated);
     }, onCommitted: onCommitted);
@@ -1770,13 +1824,30 @@ class LiveRepository {
     });
   }
 
+  static String? _validatedUserAgent(String? value) {
+    final cleaned = _nonEmpty(value);
+    if (cleaned == null) return null;
+    if (cleaned.length > 2048 || RegExp(r'[\r\n\x00]').hasMatch(cleaned)) {
+      throw const FormatException('User-Agent 不能包含换行符，且长度不超过 2048');
+    }
+    return cleaned;
+  }
+
+  static Map<String, String> _liveHeaders(String? userAgent) {
+    final cleaned = _nonEmpty(userAgent);
+    return cleaned == null ? const {} : {'User-Agent': cleaned};
+  }
+
   Future<LiveSource> importInput(
     String input, {
     String? name,
     String? epg,
+    String? userAgent,
+    String? note,
   }) async {
     final value = input.trim();
     if (value.isEmpty) throw const FormatException('请输入直播清单地址或内容');
+    final selectedUa = _validatedUserAgent(userAgent);
     final uri = Uri.tryParse(value);
     if (!value.contains('\n') &&
         uri != null &&
@@ -1785,6 +1856,7 @@ class LiveRepository {
       final document = await loadLiveText(
         uri,
         dio: _dio,
+        headers: _liveHeaders(selectedUa),
         maxBytes: 5 * 1024 * 1024,
       );
       return _import(
@@ -1792,12 +1864,16 @@ class LiveRepository {
         name: _nonEmpty(name) ?? uri.host,
         location: uri.toString(),
         epg: epg,
+        userAgent: selectedUa,
+        note: note,
       );
     }
     return _import(
       LiveTextDocument(value, Uri()),
       name: _nonEmpty(name) ?? '自定义直播',
       epg: epg,
+      userAgent: selectedUa,
+      note: note,
     );
   }
 
@@ -1805,7 +1881,10 @@ class LiveRepository {
     String path, {
     String? name,
     String? epg,
+    String? userAgent,
+    String? note,
   }) async {
+    final selectedUa = _validatedUserAgent(userAgent);
     final uri = File(path).absolute.uri;
     final document = await loadLiveText(
       uri,
@@ -1818,6 +1897,8 @@ class LiveRepository {
       name: _nonEmpty(name) ?? p.basename(path),
       location: uri.toString(),
       epg: epg,
+      userAgent: selectedUa,
+      note: note,
     );
   }
 
@@ -1826,6 +1907,8 @@ class LiveRepository {
     LiveTextDocument document, {
     String? name,
     String? epg,
+    String? userAgent,
+    String? note,
   }) {
     bool isHttp(Uri uri) =>
         (uri.scheme == 'http' || uri.scheme == 'https') && uri.host.isNotEmpty;
@@ -1835,11 +1918,14 @@ class LiveRepository {
     if (utf8.encode(document.content).length > 5 * 1024 * 1024) {
       throw const FormatException('返回内容过大，请缩小清单范围');
     }
+    final selectedUa = _validatedUserAgent(userAgent);
     return _import(
       document,
       name: _nonEmpty(name) ?? source.host,
       location: source.toString(),
       epg: epg,
+      userAgent: selectedUa,
+      note: note,
     );
   }
 
@@ -1848,12 +1934,17 @@ class LiveRepository {
     required String name,
     String? location,
     String? epg,
+    String? userAgent,
+    String? note,
   }) async {
     final selectedEpg = _nonEmpty(epg);
+    final selectedUa = _validatedUserAgent(userAgent);
+    final selectedNote = _nonEmpty(note);
     final channels = _parser.parse(
       document.content,
       baseUri: document.uri.hasScheme ? document.uri : null,
       epg: selectedEpg,
+      headers: _liveHeaders(selectedUa),
     );
     final id =
         location ??
@@ -1863,6 +1954,8 @@ class LiveRepository {
       name: name,
       location: location,
       epg: selectedEpg,
+      userAgent: selectedUa,
+      note: selectedNote ?? '',
       channels: channels,
     );
     await _commit((current) {
@@ -1883,12 +1976,20 @@ class LiveRepository {
           name: name,
           location: location,
           epg: selectedEpg,
+          userAgent: selectedUa,
+          note: selectedNote ?? current[index].note,
           channels: channels,
         );
         next[index] = imported;
       }
       return next;
-    });
+    }, updateHistory: location != null && selectedNote != null
+        ? (history) {
+            final index = history.entries.indexWhere((e) => e.location == location);
+            if (index < 0) return history;
+            return history.replace(history.entries[index].copyWith(note: selectedNote));
+          }
+        : null);
     return imported;
   }
 

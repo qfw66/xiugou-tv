@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show PlatformDispatcher;
 import 'models/player_settings.dart';
 
 /// 方法成功返回意味着已完成回读确认，而不只是发出了写入请求。
@@ -63,12 +64,35 @@ class PlayerSettingsApplication {
 
   Future<void> update(PlayerSettings settings) {
     if (_closed) throw StateError('播放器设置应用已关闭');
-    _settings = settings.normalized();
-    _generation++;
+    final normalized = settings.normalized();
+    if (normalized == _settings && _failures.isEmpty) {
+      return Future<void>.value();
+    }
+    final prevDefaultsPending = _startupSettings != null &&
+        _settings.defaultVolume != _startupSettings!.defaultVolume;
+    _settings = normalized;
     if (_target == null) {
+      _generation++;
       _publish();
       return Future<void>.value();
     }
+    if (_pending == 0 && _failures.isEmpty && _startupConfirmed.length == 2) {
+      final nextProps = _settings.toMpvProperties(
+        detectedDisplayFps: _detectDisplayRefreshRate(),
+      );
+      final hasRemoved = _confirmed.keys.any(
+        (k) => !nextProps.containsKey(k) && _resetDefaults.containsKey(k),
+      );
+      final hasChanged = !hasRemoved &&
+          nextProps.entries.any((e) => _confirmed[e.key] != e.value);
+      if (!hasRemoved && !hasChanged) {
+        final nextDefaultsPending = _startupSettings != null &&
+            _settings.defaultVolume != _startupSettings!.defaultVolume;
+        if (nextDefaultsPending != prevDefaultsPending) _publish();
+        return Future<void>.value();
+      }
+    }
+    _generation++;
     return _enqueue();
   }
 
@@ -98,6 +122,46 @@ class PlayerSettingsApplication {
     return _enqueue();
   }
 
+  static const Map<String, String> _resetDefaults = {
+    'hdr-compute-peak': 'yes',
+    'target-peak': 'auto',
+    'tone-mapping-max-boost': '1.0',
+    'gamut-mapping-mode': 'auto',
+    'icc-profile-auto': 'no',
+    'icc-profile': '',
+    'target-prim': 'auto',
+    'target-trc': 'auto',
+    'video-output-levels': 'auto',
+    'deband': 'no',
+    'dither-depth': 'auto',
+    'scale': 'lanczos',
+    'cscale': 'bilinear',
+    'dscale': 'hermite',
+    'sigmoid-upscaling': 'no',
+    'correct-downscaling': 'no',
+    'interpolation': 'no',
+    'video-sync': 'audio',
+    'tscale': 'oversample',
+    'display-fps-override': '0',
+    'volume-max': '100',
+    'af': '',
+    'sub-pos': '100',
+    'sub-color': '#FFFFFF',
+    'sub-border-size': '3.0',
+    'sub-bold': 'no',
+  };
+
+  static double? _detectDisplayRefreshRate() {
+    try {
+      final views = PlatformDispatcher.instance.views;
+      if (views.isEmpty) return null;
+      final hz = views.first.display.refreshRate;
+      return hz.isFinite && hz >= 24 && hz <= 480 ? hz : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> _enqueue() {
     final settings = _settings;
     final generation = _generation;
@@ -110,7 +174,25 @@ class PlayerSettingsApplication {
       try {
         if (!current()) return;
         final failures = <String, String>{};
-        for (final entry in settings.toMpvProperties().entries) {
+        final nextProps = settings.toMpvProperties(
+          detectedDisplayFps: _detectDisplayRefreshRate(),
+        );
+        final removedKeys = _confirmed.keys
+            .where((k) => !nextProps.containsKey(k) && _resetDefaults.containsKey(k))
+            .toList();
+        for (final key in removedKeys) {
+          if (!current()) return;
+          final resetValue = _resetDefaults[key]!;
+          try {
+            await target.setProperty(key, resetValue);
+            if (!sameTarget()) return;
+            _confirmed.remove(key);
+          } catch (_) {
+            if (!sameTarget()) return;
+            _confirmed.remove(key);
+          }
+        }
+        for (final entry in nextProps.entries) {
           if (!current()) return;
           if (_confirmed[entry.key] == entry.value) continue;
           try {

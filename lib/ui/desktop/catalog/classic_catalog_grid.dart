@@ -6,7 +6,9 @@ import '../../../core/api/models/vod_models.dart';
 import '../../theme/app_appearance.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
+import '../library/emby_tag.dart';
 import '../widgets/focus_ring.dart';
+import 'catalog_poster_tags.dart';
 import 'poster_image.dart';
 
 /// v1.2.0 used the same fixed-ratio layout for the loading and populated grids.
@@ -43,6 +45,7 @@ class ClassicCatalogGrid extends StatelessWidget {
       final dpr = MediaQuery.devicePixelRatioOf(context);
       int tier(double value) =>
           math.max(1, (value * dpr * 1.02 / 32).ceil()) * 32;
+      final tagsFor = posterTagsFor(items);
       final positions = <Key, int>{
         for (final (i, item) in items.indexed) ObjectKey(item): i,
       };
@@ -74,6 +77,7 @@ class ClassicCatalogGrid extends StatelessWidget {
           return _ClassicCatalogCard(
             key: ObjectKey(item),
             item: item,
+            tags: tagsFor(item),
             image:
                 imageProviderFor?.call(item) ??
                 coverPosterImageProvider(
@@ -148,11 +152,13 @@ class _ClassicCatalogCard extends StatefulWidget {
   const _ClassicCatalogCard({
     super.key,
     required this.item,
+    required this.tags,
     required this.image,
     required this.onOpen,
     this.onSearch,
   });
   final VodItem item;
+  final Widget? tags;
   final ImageProvider? image;
   final VoidCallback onOpen;
   final VoidCallback? onSearch;
@@ -166,8 +172,17 @@ class _ClassicCatalogCardState extends State<_ClassicCatalogCard> {
 
   String? get _badge {
     final item = widget.item;
-    if (item.isFolder) return '目录';
-    if (item.tag case final tag? when tag.trim().isNotEmpty) return tag;
+    if (item.isFolder) {
+      final kind = item.typeName?.trim() ?? '';
+      if (item.sourceType == VodSourceType.emby && kind.isNotEmpty) {
+        return kind;
+      }
+      return '目录';
+    }
+    if (item.tag case final tag?
+        when item.sourceType == VodSourceType.site && tag.trim().isNotEmpty) {
+      return tag;
+    }
     final remarks = item.remarks ?? '';
     return const ['4K', '1080P', 'HD', '更新至', '完结', '超清'].any(remarks.contains)
         ? remarks
@@ -178,6 +193,7 @@ class _ClassicCatalogCardState extends State<_ClassicCatalogCard> {
   Widget build(BuildContext context) {
     final item = widget.item;
     final p = context.palette;
+    final badge = _badge;
     final duration = AppMotion.durationOf(
       context,
       _hover ? AppMotion.enter : ClassicTokens.motionExit,
@@ -204,7 +220,7 @@ class _ClassicCatalogCardState extends State<_ClassicCatalogCard> {
           child: GestureDetector(
             onTap: widget.onOpen,
             onLongPress: widget.onSearch,
-            excludeFromSemantics: true,
+            excludeFromSemantics: item.sourceType != VodSourceType.emby,
             child: TweenAnimationBuilder<double>(
               tween: Tween(end: _hover ? 1.0 : 0.0),
               duration: duration,
@@ -240,47 +256,58 @@ class _ClassicCatalogCardState extends State<_ClassicCatalogCard> {
                           ),
                         ),
                       ),
-                    if (_badge case final badge?)
+                    if (badge != null || widget.tags != null || item.embyFavorite)
                       Positioned(
                         left: 8,
                         top: 8,
                         right: 8,
-                        child: Align(
-                          alignment: Alignment.topLeft,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 7,
-                              vertical: 3.5,
-                            ),
-                            decoration: BoxDecoration(
-                              color: const Color(0xB3121218),
-                              borderRadius: BorderRadius.circular(
-                                ClassicTokens.xsRadius,
-                              ),
-                              border: Border.all(
-                                color: const Color(0x33FFFFFF),
-                                width: .8,
-                              ),
-                              boxShadow: const [
-                                BoxShadow(
-                                  color: Color(0x59000000),
-                                  blurRadius: 4,
-                                  offset: Offset(0, 1),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          spacing: 4,
+                          children: [
+                            ?widget.tags,
+                            if (badge != null)
+                              Flexible(
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 3.5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xB3121218),
+                                    borderRadius: BorderRadius.circular(
+                                      ClassicTokens.xsRadius,
+                                    ),
+                                    border: Border.all(
+                                      color: const Color(0x33FFFFFF),
+                                      width: .8,
+                                    ),
+                                    boxShadow: const [
+                                      BoxShadow(
+                                        color: Color(0x59000000),
+                                        blurRadius: 4,
+                                        offset: Offset(0, 1),
+                                      ),
+                                    ],
+                                  ),
+                                  child: Text(
+                                    badge,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: Color(0xFFF2F4F8),
+                                      fontSize: ClassicTokens.body,
+                                      fontWeight: FontWeight.w600,
+                                      letterSpacing: .2,
+                                    ),
+                                  ),
                                 ),
-                              ],
-                            ),
-                            child: Text(
-                              badge,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: Color(0xFFF2F4F8),
-                                fontSize: ClassicTokens.body,
-                                fontWeight: FontWeight.w600,
-                                letterSpacing: .2,
                               ),
-                            ),
-                          ),
+                            if (item.embyFavorite) ...[
+                              const Spacer(),
+                              const EmbyFavoriteBadge(),
+                            ],
+                          ],
                         ),
                       ),
                     Positioned(

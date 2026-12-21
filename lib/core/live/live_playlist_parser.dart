@@ -29,7 +29,19 @@ class LivePlaylistParser {
     var activeGroup = group;
     var activeEpg = epg;
     Map<String, String>? pending;
-    var pendingHeaders = <String, String>{...headers};
+    final defaultHeaders = <String, String>{...headers};
+    var pendingHeaders = <String, String>{...defaultHeaders};
+
+    void setHeader(Map<String, String> target, String name, String value) {
+      final lower = name.toLowerCase();
+      final canonical = switch (lower) {
+        'ua' || 'user-agent' || 'http-user-agent' => 'User-Agent',
+        'referer' || 'referrer' || 'http-referer' || 'http-referrer' => 'Referer',
+        _ => name,
+      };
+      target.removeWhere((k, _) => k.toLowerCase() == canonical.toLowerCase());
+      target[canonical] = value;
+    }
 
     void add(String name, String address, Map<String, String> attributes) {
       if (name.trim().isEmpty) return;
@@ -43,7 +55,10 @@ class LivePlaylistParser {
         final separator = value.indexOf('|');
         if (separator < 0) return;
         try {
-          target.addAll(Uri.splitQueryString(value.substring(separator + 1)));
+          for (final entry in Uri.splitQueryString(value.substring(separator + 1)).entries) {
+            final cleaned = _nonEmpty(entry.value);
+            if (cleaned != null) setHeader(target, entry.key, cleaned);
+          }
         } on FormatException {
           // 非法请求头不应损坏同一清单中的其他频道。
         }
@@ -94,15 +109,26 @@ class LivePlaylistParser {
             _nonEmpty(attrs['tvg-url']);
         // 多 EPG 声明按顺序选择第一个，避免将整串地址作为 URL 请求。
         activeEpg = activeEpg?.split(RegExp(r'[,;]\s*(?=https?://)')).first;
+        final headerUa = _nonEmpty(attrs['http-user-agent']) ??
+            _nonEmpty(attrs['user-agent']);
+        if (headerUa != null &&
+            !defaultHeaders.keys.any((k) => k.toLowerCase() == 'user-agent')) {
+          setHeader(defaultHeaders, 'User-Agent', headerUa);
+          pendingHeaders = {...defaultHeaders};
+        }
       } else if (upper.startsWith('#EXTINF:')) {
         final comma = _metadataComma(line);
         pending = _attributes(comma < 0 ? line : line.substring(0, comma));
         pending['name'] = comma < 0 ? '' : line.substring(comma + 1).trim();
-        pendingHeaders = {...headers};
-        final ua = _nonEmpty(pending['http-user-agent']);
-        if (ua != null) pendingHeaders['User-Agent'] = ua;
-        final referer = _nonEmpty(pending['http-referrer']);
-        if (referer != null) pendingHeaders['Referer'] = referer;
+        pendingHeaders = {...defaultHeaders};
+        final ua = _nonEmpty(pending['http-user-agent']) ??
+            _nonEmpty(pending['user-agent']);
+        if (ua != null) setHeader(pendingHeaders, 'User-Agent', ua);
+        final referer = _nonEmpty(pending['http-referrer']) ??
+            _nonEmpty(pending['http-referer']) ??
+            _nonEmpty(pending['referrer']) ??
+            _nonEmpty(pending['referer']);
+        if (referer != null) setHeader(pendingHeaders, 'Referer', referer);
       } else if (upper.startsWith('#EXTGRP:')) {
         activeGroup = _nonEmpty(line.substring(line.indexOf(':') + 1));
       } else if (upper.startsWith('#EXTVLCOPT:')) {
@@ -111,9 +137,12 @@ class LivePlaylistParser {
         if (separator < 0) continue;
         final key = setting.substring(0, separator).trim().toLowerCase();
         final value = setting.substring(separator + 1).trim();
-        if (key == 'http-user-agent') pendingHeaders['User-Agent'] = value;
+        if (value.isEmpty) continue;
+        if (key == 'http-user-agent' || key == 'user-agent') {
+          setHeader(pendingHeaders, 'User-Agent', value);
+        }
         if (key == 'http-referrer' || key == 'http-referer') {
-          pendingHeaders['Referer'] = value;
+          setHeader(pendingHeaders, 'Referer', value);
         }
       } else if (!line.startsWith('#')) {
         if (m3u) {
@@ -127,7 +156,7 @@ class LivePlaylistParser {
               pending,
             );
             pending = null;
-            pendingHeaders = {...headers};
+            pendingHeaders = {...defaultHeaders};
           }
         } else {
           final comma = line.indexOf(',');
@@ -136,7 +165,7 @@ class LivePlaylistParser {
           final address = line.substring(comma + 1).trim();
           if (address.toLowerCase() == '#genre#') {
             activeGroup = name;
-            pendingHeaders = {...headers};
+            pendingHeaders = {...defaultHeaders};
           } else {
             add(name, address, const {});
           }

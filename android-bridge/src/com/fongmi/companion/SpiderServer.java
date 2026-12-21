@@ -42,6 +42,7 @@ public class SpiderServer {
     private final ScriptDanmakuRegistry danmaku = new ScriptDanmakuRegistry();
     private final QuarkPreviewProxy quarkPreviews = new QuarkPreviewProxy();
     private long proxyRevision;
+    private long cloudAccountsRevision;
 
     public SpiderServer(int port) {
         this.requestedPort = port;
@@ -69,6 +70,7 @@ public class SpiderServer {
 
         server.createContext("/health", guarded(new HealthHandler()));
         server.createContext("/config/proxy", guarded(this::configureProxy));
+        server.createContext("/config/cloud-accounts", guarded(this::configureCloudAccounts));
         server.createContext("/spider/load", guarded(new LoadHandler()));
         server.createContext("/spider/call", guarded(new CallHandler()));
         server.createContext("/spider/cancel", guarded(new CancelHandler()));
@@ -89,6 +91,7 @@ public class SpiderServer {
         com.fongmi.companion.ui.UiBridge.install();
         // 网盘直链分块并发代理（替代载荷 8096 加速代理），见 docs/NETDISK_PLAYBACK_PLAN.md
         server.createContext(NetdiskChunkProxy.PREFIX, new NetdiskChunkProxy());
+        server.createContext(HttpUdfProxy.PREFIX, new HttpUdfProxy());
         server.createContext(QuarkPreviewProxy.PREFIX, quarkPreviews);
 
         server.start();
@@ -139,6 +142,56 @@ public class SpiderServer {
         }
         sendJsonResponse(exchange, 200, JsonCodec.stringify(Map.of(
                 "mode", mode, "http", http, "https", https, "generation", generation,
+                "revision", revision.longValue())));
+    }
+
+    private void configureCloudAccounts(HttpExchange exchange) throws IOException {
+        if (!"/config/cloud-accounts".equals(exchange.getRequestURI().getPath())
+                || !"POST".equals(exchange.getRequestMethod())) {
+            sendJsonResponse(exchange, 405, "{\"error\":\"Method Not Allowed\"}");
+            return;
+        }
+        String contentType = exchange.getRequestHeaders().getFirst("Content-Type");
+        if (!(("127.0.0.1:" + boundPort).equals(exchange.getRequestHeaders().getFirst("Host")))
+                || exchange.getRequestHeaders().getFirst("Origin") != null
+                || contentType == null || !contentType.split(";", 2)[0].equalsIgnoreCase("application/json")) {
+            sendJsonResponse(exchange, 403, "{\"error\":\"Cloud account sync requires local JSON RPC\"}");
+            return;
+        }
+        Map<String, Object> input = JsonCodec.parseObject(readBody(exchange));
+        if (!(input.get("revision") instanceof Number revision) || revision.longValue() <= 0) {
+            sendJsonResponse(exchange, 400, "{\"error\":\"Invalid cloud accounts revision\"}");
+            return;
+        }
+        Map<String, CloudAccountRegistry.Account> accounts =
+                CloudAccountRegistry.parseAccountsPayload(input.get("accounts"));
+        long generation;
+        int count;
+        boolean changed = false;
+        synchronized (this) {
+            if (revision.longValue() <= cloudAccountsRevision) {
+                generation = -1;
+                count = CloudAccountRegistry.size();
+            } else {
+                CloudAccountRegistry.UpdateOutcome outcome = CloudAccountRegistry.updateWithOutcome(accounts);
+                generation = outcome.generation();
+                changed = outcome.changed();
+                cloudAccountsRevision = revision.longValue();
+                count = outcome.count();
+            }
+        }
+        if (generation < 0) {
+            sendJsonResponse(exchange, 409, "{\"error\":\"Stale cloud accounts revision\"}");
+            return;
+        }
+        // 网盘凭据发生实质变更时释放内存中的 Spider 与 ClassLoader（保留磁盘 -jvm17 转换缓存），
+        // 防止载荷静态单例继续持有旧的空 Cookie 或过期会话。
+        if (changed) {
+            loader.clear();
+        }
+        sendJsonResponse(exchange, 200, JsonCodec.stringify(Map.of(
+                "count", count,
+                "generation", generation,
                 "revision", revision.longValue())));
     }
 
@@ -747,8 +800,37 @@ public class SpiderServer {
                 if (configuredFlags instanceof List<?>) {
                     for (Object value : (List<?>) configuredFlags) if (value instanceof String) flags.add((String) value);
                 }
-                result = QuarkPreviewAdapter.tryPlay(api, flag, id, GuardProxyServer.payloadLoader(spider), quarkPreviews);
-                if (result == null) result = spider.playerContent(flag, id, flags);
+                String originalKey = map.getOrDefault("originalKey", siteKey);
+                DriveLoginGuard.skip(spider, flag);
+                Exception playError = null;
+                try {
+                    result = QuarkPreviewAdapter.tryPlay(api, flag, id, GuardProxyServer.payloadLoader(spider), quarkPreviews);
+                    if (result == null) result = spider.playerContent(flag, id, flags);
+                } catch (Exception e) {
+                    playError = e;
+                    result = null;
+                }
+                String authProvider = detectAuthFailureProvider(result, playError, flag, api);
+                if (authProvider != null && CloudAccountRegistry.account(authProvider) != null) {
+                    System.out.println("[SpiderServer] playerContent 命中疑似未登录/凭据失效(" + authProvider
+                            + ")，自动刷新会话并重置站点后重试一次: site=" + siteKey + " flag=" + flag);
+                    CloudSessionRefresher.refreshAndApply(authProvider);
+                    loader.invalidateForRetry(siteKey, jar);
+                    Spider fresh = loader.getSpider(siteKey, originalKey, api, ext, jar);
+                    if (fresh != null && !(fresh instanceof SpiderNull)) {
+                        spider = fresh;
+                        DriveLoginGuard.skip(spider, flag);
+                        playError = null;
+                        try {
+                            result = QuarkPreviewAdapter.tryPlay(api, flag, id, GuardProxyServer.payloadLoader(spider), quarkPreviews);
+                            if (result == null) result = spider.playerContent(flag, id, flags);
+                        } catch (Exception retryError) {
+                            playError = retryError;
+                            result = null;
+                        }
+                    }
+                }
+                if (playError != null) throw playError;
                 break;
             }
             case "action": {
@@ -787,11 +869,16 @@ public class SpiderServer {
         if (result != null && "playerContent".equals(method)) {
             result = PgPlaybackRoute.check(result, owner);
             result = NetdiskProxyUnwrap.unwrap(result);
+            result = XiaoyaPlaybackRoute.route(api, jar, result);
         }
         // 配置中心入口（局域网 IP:19988/config）也换成本机代理地址：代理只绑回环（issue #6）。
         if (result == null) return "";
         String rewritten = GuardProxyServer.rewriteLocalProxyUrls(result, owner);
-        return "playerContent".equals(method) ? GuardProxyServer.prepareQuarkUdfPlayback(rewritten, owner) : rewritten;
+        if ("playerContent".equals(method)) {
+            rewritten = GuardProxyServer.prepareQuarkUdfPlayback(rewritten, owner);
+            rewritten = HttpUdfProxy.prepare(rewritten, map.getOrDefault("id", ""));
+        }
+        return rewritten;
     }
 
     private static boolean isEmptyDetail(String result) {
@@ -807,6 +894,104 @@ public class SpiderServer {
         return false;
     }
 
+    /**
+     * 判断 {@code playerContent} 的返回值或异常是否属于「网盘未登录 / Cookie 过期 / download 404」信号，
+     * 并推断对应网盘 ID（规范化为 {@link CloudAccountRegistry} 键名）。
+     * 仅在未拿到有效播放地址时触发；若已有合法播放 URL 则绝不误判重试。
+     */
+    static String detectAuthFailureProvider(String result, Throwable error, String flag, String api) {
+        String text = "";
+        if (error != null) {
+            StringBuilder sb = new StringBuilder();
+            for (Throwable cur = error; cur != null; cur = cur.getCause()) {
+                if (cur.getMessage() != null && !cur.getMessage().isBlank()) {
+                    if (sb.length() > 0) sb.append(' ');
+                    sb.append(cur.getMessage());
+                }
+            }
+            text = sb.toString();
+        } else if (result != null && !result.isBlank()) {
+            if (hasPlayableUrl(result)) return null;
+            text = result;
+        }
+        if (text.isBlank()) return null;
+        String lower = text.toLowerCase(Locale.ROOT);
+
+        boolean quarkDownload404 = (text.contains("夸克") || lower.contains("quark"))
+                && lower.contains("404")
+                && (lower.contains("download") || text.contains("下载"));
+        if (quarkDownload404) return "quark";
+
+        boolean apiError = lower.contains("jsonobject[\"data\"] not found")
+                || lower.contains("require login")
+                || lower.contains("31001");
+        boolean authLike = apiError
+                || text.contains("未登录")
+                || text.contains("未扫码")
+                || text.contains("请先登录")
+                || text.contains("配置中心")
+                || text.contains("还没有配置")
+                || text.contains("没有配置")
+                || text.contains("请先配置")
+                || text.contains("登录失效")
+                || text.contains("登录已过期")
+                || text.contains("登录过期")
+                || lower.contains("cookie")
+                || lower.contains("(auth)");
+        if (!authLike) return null;
+
+        String provider = inferDriveProvider(text);
+        if (provider == null) provider = inferDriveProvider(flag);
+        if (provider == null) provider = inferDriveProvider(api);
+        return provider;
+    }
+
+    private static boolean hasPlayableUrl(String result) {
+        String trimmed = result.trim();
+        if (!trimmed.startsWith("{")) return false;
+        try {
+            org.json.JSONObject obj = new org.json.JSONObject(trimmed);
+            Object urlObj = obj.opt("url");
+            if (urlObj instanceof org.json.JSONArray arr) {
+                for (int i = 0; i < arr.length(); i++) {
+                    String u = arr.optString(i, "").trim();
+                    if (looksLikeMediaUrl(u)) return true;
+                }
+                return false;
+            }
+            if (urlObj instanceof String s) {
+                return looksLikeMediaUrl(s.trim());
+            }
+        } catch (org.json.JSONException ignored) {}
+        return false;
+    }
+
+    private static boolean looksLikeMediaUrl(String u) {
+        if (u == null || u.isEmpty()) return false;
+        String lower = u.toLowerCase(Locale.ROOT);
+        return lower.startsWith("http://") || lower.startsWith("https://")
+                || lower.startsWith("proxy://") || lower.startsWith("rtmp://")
+                || lower.startsWith("rtsp://") || lower.startsWith("file://");
+    }
+
+    private static String inferDriveProvider(String hint) {
+        if (hint == null || hint.isBlank()) return null;
+        String lower = hint.toLowerCase(Locale.ROOT);
+        if (hint.contains("夸克") || lower.contains("quark")) return "quark";
+        if (hint.contains("百度") || lower.contains("baidu")) return "baidu";
+        if (hint.contains("115")) return "p115";
+        if (hint.contains("哔哩") || hint.contains("B站") || lower.contains("b站") || lower.contains("bili")) return "bilibili";
+        if (hint.contains("迅雷") || lower.contains("xunlei") || lower.contains("thunder")) return "xunlei";
+        if (hint.contains("光鸭") || lower.contains("guangya")) return "guangya";
+        if (hint.contains("天翼") || lower.contains("tianyi") || lower.contains("189")) return "tianyi";
+        if (hint.contains("123")) return "p123";
+        if (hint.contains("移动") || lower.contains("139") || lower.contains("caiyun") || lower.contains("yidong")) return "yun139";
+        if (hint.contains("UC") || hint.contains("优视") || lower.contains("ucpan")
+                || lower.equals("uc") || lower.startsWith("uc") || lower.contains("uc网盘") || lower.contains("[uc]")) {
+            return "uc";
+        }
+        return null;
+    }
     private static boolean isPendingCatalog(String method, String result) {
         if (!"homeContent".equals(method) && !"homeVideoContent".equals(method)
                 && !"categoryContent".equals(method) && !"searchContent".equals(method)) return false;

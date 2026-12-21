@@ -136,9 +136,9 @@ final class PayloadClassLoader extends URLClassLoader {
             synchronized (getClassLoadingLock(name)) {
                 Class<?> loaded = findLoadedClass(name);
                 if (loaded == null) {
-                    // 仅已验证原生库的载荷使用宿主代调，未知修订保持自己的类定义。
                     boolean supported = fish ? FishNativeService.supports(this) : WuyiNativeService.supports(this);
-                    loaded = supported ? getParent().loadClass(name) : findClass(name);
+                    boolean useHost = supported && hostCoversPayloadBridge(name);
+                    loaded = useHost ? getParent().loadClass(name) : findClass(name);
                 }
                 if (resolve) resolveClass(loaded);
                 return loaded;
@@ -159,6 +159,31 @@ final class PayloadClassLoader extends URLClassLoader {
         }
     }
 
+    /** 检查宿主静态替身类是否覆盖载荷类声明的全部静态方法；若载荷新增了方法，则启用 ASM 动态改写后的载荷类。 */
+    private boolean hostCoversPayloadBridge(String dottedName) {
+        URL resource = findResource(dottedName.replace('.', '/') + ".class");
+        if (resource == null) return true;
+        Set<String> hostMembers = bridgeMembersOf(dottedName, getParent());
+        if (hostMembers == null) return true;
+        try (InputStream in = resource.openStream()) {
+            org.objectweb.asm.tree.ClassNode cn = new org.objectweb.asm.tree.ClassNode();
+            new org.objectweb.asm.ClassReader(in.readAllBytes()).accept(cn,
+                    org.objectweb.asm.ClassReader.SKIP_CODE | org.objectweb.asm.ClassReader.SKIP_DEBUG
+                            | org.objectweb.asm.ClassReader.SKIP_FRAMES);
+            for (org.objectweb.asm.tree.MethodNode mn : cn.methods) {
+                if ("<init>".equals(mn.name) || "<clinit>".equals(mn.name)) continue;
+                if ((mn.access & org.objectweb.asm.Opcodes.ACC_STATIC) == 0) continue;
+                if (!hostMembers.contains(mn.name + ":" + mn.desc)) {
+                    System.out.println("[PayloadClassLoader] " + dottedName + " 含宿主缺失方法 "
+                            + mn.name + mn.desc + "，切换至动态代理载荷类");
+                    return false;
+                }
+            }
+            return true;
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
     private boolean isPayloadFirst(String name) {
         if (payloadFirst.isEmpty()) return false;
         String dotted = name.replace('/', '.');

@@ -20,7 +20,7 @@ class _DetailContent extends StatelessWidget {
     alignment: Alignment.topCenter,
     heightFactor: 1,
     child: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 1120),
+      constraints: BoxConstraints(maxWidth: context.isGlass ? double.infinity : 1120),
       child: SizedBox(width: double.infinity, child: child),
     ),
   );
@@ -46,7 +46,15 @@ class _DetailSectionHeading extends StatelessWidget {
               child: Text(
                 title,
                 style: TextStyle(
-                  fontSize: AppType.h2,
+                  fontSize: context.isGlass
+                      ? MediaQuery.sizeOf(context).width <= 720
+                            ? 20
+                            : MediaQuery.sizeOf(context).width <= 979
+                            ? 22
+                            : MediaQuery.sizeOf(context).width < 1600
+                            ? 26
+                            : 30
+                      : AppType.h2,
                   height: 1.35,
                   fontWeight: FontWeight.w600,
                   color: context.palette.t1,
@@ -77,24 +85,30 @@ class _DetailSectionHeading extends StatelessWidget {
 class _DetailNavigation extends StatefulWidget {
   const _DetailNavigation({
     required this.windowBack,
+    required this.onArtworkOffset,
     required this.insets,
     required this.siteCount,
     required this.hero,
     required this.sections,
+    this.viewState,
   });
-
   final bool windowBack;
+  final ValueChanged<double?> onArtworkOffset;
   final EdgeInsets insets;
   final int siteCount;
   final Widget hero;
   final Map<_DetailSection, Widget> sections;
+  final VodDetailViewState? viewState;
 
   @override
   State<_DetailNavigation> createState() => _DetailNavigationState();
 }
 
 class _DetailNavigationState extends State<_DetailNavigation> {
-  final _scroll = ScrollController(keepScrollOffset: false);
+  late final _scroll = ScrollController(
+    initialScrollOffset: widget.viewState?._scroll ?? 0,
+    keepScrollOffset: false,
+  );
   final _tabsScroll = ScrollController();
   final _viewKey = GlobalKey();
   final _heroKey = GlobalKey();
@@ -105,11 +119,15 @@ class _DetailNavigationState extends State<_DetailNavigation> {
   _DetailSection? _requested;
   double? _heroHeight;
 
-  static const _chromeHeight = kDesktopTitleBarHeight;
+  double get _chromeHeight => _detailChromeHeight(context);
   bool _reportedArtwork = true;
+  bool _artworkUpdatePending = false;
+  bool _heroMeasurePending = false;
+  late double _lastArtworkOffset = widget.viewState?._scroll ?? 0;
   bool get _overArtwork => _offset <= (_heroHeight ?? 360) - _chromeHeight;
-
-  double get _tabHeight => math.max(
+  double get _tabHeight => context.isGlass
+      ? (MediaQuery.textScalerOf(context).scale(15) * 1.5).ceil() + 40.0
+      : math.max(
     41,
     MediaQuery.textScalerOf(context).scale(AppType.body) * 1.5 + 12,
   );
@@ -118,6 +136,10 @@ class _DetailNavigationState extends State<_DetailNavigation> {
   @override
   void initState() {
     super.initState();
+    if (widget.viewState case final state?) {
+      _active = state._section;
+      _scroll.addListener(() => state._scroll = _offset);
+    }
     _scroll.addListener(_syncArtwork);
     _measureHero();
   }
@@ -129,22 +151,38 @@ class _DetailNavigationState extends State<_DetailNavigation> {
     super.dispose();
   }
 
-  void _measureHero() => WidgetsBinding.instance.addPostFrameCallback((_) {
-    if (!mounted) return;
-    final height = _heroKey.currentContext?.size?.height;
-    if (height != null && _heroHeight != height) {
-      setState(() => _heroHeight = height);
-      _syncArtwork();
-    }
-  });
+  void _measureHero() {
+    if (_heroMeasurePending) return;
+    _heroMeasurePending = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _heroMeasurePending = false;
+      if (!mounted) return;
+      final height = _heroKey.currentContext?.size?.height;
+      if (height != null && _heroHeight != height) {
+        setState(() => _heroHeight = height);
+        _syncArtwork();
+      }
+    });
+  }
 
   void _syncArtwork() {
-    if (!widget.windowBack || _overArtwork == _reportedArtwork) return;
-    final visible = _reportedArtwork = _overArtwork;
+    if (!widget.windowBack || _artworkUpdatePending) return;
+    if (_overArtwork == _reportedArtwork &&
+        (!_overArtwork || (_offset - _lastArtworkOffset).abs() < 4)) {
+      return;
+    }
+    // Position and visibility must describe the same frame, even on rapid reversals.
+    _artworkUpdatePending = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && visible == _reportedArtwork) {
+      _artworkUpdatePending = false;
+      if (!mounted || !widget.windowBack) return;
+      final visible = _overArtwork;
+      if (visible != _reportedArtwork) {
+        _reportedArtwork = visible;
         DetailArtworkChanged(visible).dispatch(context);
       }
+      _lastArtworkOffset = _offset;
+      widget.onArtworkOffset(visible ? _offset : null);
     });
     WidgetsBinding.instance.ensureVisualUpdate();
   }
@@ -172,6 +210,7 @@ class _DetailNavigationState extends State<_DetailNavigation> {
     if (top == null) return;
     setState(() {
       _active = section;
+      widget.viewState?._section = section;
       _requested = section;
     });
     final target = _clamp(_offset + top - _chromeHeight - _tabHeight - 4);
@@ -189,7 +228,7 @@ class _DetailNavigationState extends State<_DetailNavigation> {
 
   bool _onScrollEnd(ScrollEndNotification event) {
     if (event.depth != 0 || _requested != null) return false;
-    final threshold = _chromeHeight + _tabHeight + AppSpacing.xl;
+    final threshold = _chromeHeight + _tabHeight + (context.isGlass ? 22 : AppSpacing.xl);
     var section = _DetailSection.episodes;
     for (final candidate in widget.sections.keys) {
       if ((_top(_anchors[candidate]!.currentContext) ?? double.infinity) <=
@@ -197,9 +236,15 @@ class _DetailNavigationState extends State<_DetailNavigation> {
         section = candidate;
       }
     }
+    if (context.isGlass && event.metrics.extentAfter <= 1 && event.metrics.extentBefore > 0) {
+      section = widget.sections.keys.last;
+    }
     if (_active != section) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _requested == null) setState(() => _active = section);
+        if (mounted && _requested == null) {
+          setState(() => _active = section);
+          widget.viewState?._section = section;
+        }
       });
     }
     return false;
@@ -309,15 +354,17 @@ class _DetailNavigationState extends State<_DetailNavigation> {
                     _measureHero();
                     return false;
                   },
-                  child: SizeChangedLayoutNotifier(
-                    key: _heroKey,
-                    child: widget.hero,
+                  child: RepaintBoundary(
+                    child: SizeChangedLayoutNotifier(
+                      key: _heroKey,
+                      child: widget.hero,
+                    ),
                   ),
                 ),
               ),
               SizedBox(height: _tabHeight),
               Padding(
-                padding: widget.insets.copyWith(bottom: AppSpacing.page),
+                padding: widget.insets.copyWith(bottom: context.isGlass ? 54 : AppSpacing.page),
                 child: _DetailContent(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -327,12 +374,16 @@ class _DetailNavigationState extends State<_DetailNavigation> {
                           order: NumericFocusOrder(3.0 + entry.key.index),
                           child: Padding(
                             key: _anchors[entry.key],
-                            padding: const EdgeInsets.only(top: 20),
-                            child: KeyedSubtree(
-                              key: ValueKey(
-                                'curtain-detail-section-${entry.key.name}',
+                            padding: context.isGlass
+                                ? const EdgeInsets.only(top: 24, bottom: 20)
+                                : const EdgeInsets.only(top: 20),
+                            child: RepaintBoundary(
+                              child: KeyedSubtree(
+                                key: ValueKey(
+                                  'curtain-detail-section-${entry.key.name}',
+                                ),
+                                child: entry.value,
                               ),
-                              child: entry.value,
                             ),
                           ),
                         ),
@@ -424,9 +475,16 @@ class _DetailNavigationState extends State<_DetailNavigation> {
     final active = widget.sections.containsKey(_active)
         ? _active
         : _DetailSection.episodes;
-    return DecoratedBox(
+    final glass = context.isGlass;
+    final strip = DecoratedBox(
       key: const ValueKey('curtain-detail-anchors'),
-      decoration: BoxDecoration(color: p.bg),
+      decoration: BoxDecoration(
+        color: glass
+            ? p.bg.withValues(
+                alpha: p.brightness == Brightness.light ? .92 : .88,
+              )
+            : p.bg,
+      ),
       child: Padding(
         padding: widget.insets,
         child: _DetailContent(
@@ -446,11 +504,12 @@ class _DetailNavigationState extends State<_DetailNavigation> {
               HorizontalScrollArea(
                 controller: _tabsScroll,
                 child: SingleChildScrollView(
+                  key: widget.viewState == null ? null : const PageStorageKey('tabs'),
                   controller: _tabsScroll,
                   scrollDirection: Axis.horizontal,
                   dragStartBehavior: DragStartBehavior.down,
                   child: Row(
-                    spacing: 28,
+                    spacing: glass ? 4 : 28,
                     children: [
                       for (final section in widget.sections.keys)
                         _tab(section, active: section == active),
@@ -463,17 +522,20 @@ class _DetailNavigationState extends State<_DetailNavigation> {
         ),
       ),
     );
+    return RepaintBoundary(child: strip);
   }
 
   Widget _tab(_DetailSection section, {required bool active}) {
     final p = context.palette;
+    final glass = context.isGlass;
+    final width = MediaQuery.sizeOf(context).width;
     return Semantics(
       selected: active,
       child: Stack(
         alignment: Alignment.bottomCenter,
         children: [
           FocusOutline(
-            radius: AppRadii.xs,
+            radius: glass ? AppRadii.pill : AppRadii.xs,
             child: TextButton(
               key: ValueKey('curtain-detail-anchor-${section.name}'),
               onPressed: () => _jumpTo(section),
@@ -481,13 +543,20 @@ class _DetailNavigationState extends State<_DetailNavigation> {
                   TextButton.styleFrom(
                     animationDuration: Duration.zero,
                     visualDensity: VisualDensity.standard,
-                    padding: EdgeInsets.zero,
-                    overlayColor: Colors.transparent,
-                    minimumSize: Size(32, _tabHeight - 1),
+                    padding: glass
+                        ? EdgeInsets.symmetric(horizontal: width <= 575 ? 9 : (width <= 850 ? 13 : 17))
+                        : EdgeInsets.zero,
+                    shape: glass ? const StadiumBorder() : null,
+                    side: glass && active ? BorderSide(color: p.line) : null,
+                    backgroundColor: glass && active ? GlassTokens.wash(context) : null,
+                    overlayColor: glass ? p.ink : Colors.transparent,
+                    minimumSize: Size(32, _tabHeight - (glass ? 22 : 1)),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    textStyle: const TextStyle(
-                      fontSize: AppType.body,
-                      fontWeight: FontWeight.w600,
+                    textStyle: TextStyle(
+                      fontFamily: glass ? AppType.family : null,
+                      fontFamilyFallback: glass ? AppType.fallback : null,
+                      fontSize: glass ? (width <= 575 ? 13 : 15) : AppType.body,
+                      fontWeight: glass && !active ? FontWeight.w500 : FontWeight.w600,
                       height: 1.5,
                     ),
                   ).copyWith(
@@ -516,7 +585,7 @@ class _DetailNavigationState extends State<_DetailNavigation> {
               ),
             ),
           ),
-          if (active)
+          if (active && !glass)
             Positioned(
               bottom: 0,
               child: IgnorePointer(

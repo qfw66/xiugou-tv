@@ -24,7 +24,13 @@ abstract interface class PlaybackCacheRanges {
 }
 
 /// One poll of the current VOD. [elapsed] is monotonic within an observation.
-typedef VodCacheSample = ({Duration elapsed, int fileSize, bool pausedForCache});
+/// [aheadSeconds] is mpv's current demuxer reserve, independent of seekable ranges.
+typedef VodCacheSample = ({
+  Duration elapsed,
+  int fileSize,
+  bool pausedForCache,
+  double? aheadSeconds,
+});
 
 /// Per-engine side channel from the cache observer to an armed line controller.
 /// Engines without a native observer never publish. Null breaks continuity

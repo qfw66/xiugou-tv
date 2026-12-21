@@ -108,6 +108,11 @@ class DanmakuController extends ValueNotifier<DanmakuState> {
   DanmakuState? _preview;
   int get contextRevision => _contextRevision;
   final _candidateOrigins = Expando<({DanmakuSource source, int revision})>();
+  static const int _maxSearchCacheEntries = 32;
+  final _searchCache = <
+      String,
+      ({DanmakuSource source, List<DanmakuCandidate> candidates})>{};
+  ({String key, String keyword, bool onlyCurrentEpisode})? _lastDialogSearch;
   DanmakuCancelToken? _token;
   bool _disposed = false;
 
@@ -375,16 +380,77 @@ class DanmakuController extends ValueNotifier<DanmakuState> {
     token?.cancel();
   }
 
+  String _searchCacheKey(String trimmedKeyword) =>
+      '${_source.id}|$_customApiUrl|${_customProtocol.id}|${trimmedKeyword.toLowerCase()}';
+
+  List<DanmakuCandidate> _bindCandidatesForCurrentContext(
+    List<DanmakuCandidate> items,
+    DanmakuSource source,
+    int revision,
+  ) {
+    return items.map((item) {
+      final candidate = DanmakuCandidate(name: item.name, url: item.url);
+      _candidateOrigins[candidate] = (source: source, revision: revision);
+      return candidate;
+    }).toList(growable: false);
+  }
+
+  /// 同步读取搜索缓存（若命中则直接刷新 LRU 并绑定到当前上下文修订号，避免重开弹窗重复请求）。
+  List<DanmakuCandidate>? cachedSearchCandidates(String keyword) {
+    final trimmed = keyword.trim();
+    if (_disposed || trimmed.isEmpty) return null;
+    final cacheKey = _searchCacheKey(trimmed);
+    final hit = _searchCache.remove(cacheKey);
+    if (hit == null) return null;
+    _searchCache[cacheKey] = hit;
+    return _bindCandidatesForCurrentContext(
+      hit.candidates,
+      hit.source,
+      _contextRevision,
+    );
+  }
+
+  ({String keyword, bool onlyCurrentEpisode})? savedSearchDialogState() {
+    final saved = _lastDialogSearch;
+    if (saved == null || _key.isEmpty || saved.key != _key) return null;
+    return (
+      keyword: saved.keyword,
+      onlyCurrentEpisode: saved.onlyCurrentEpisode,
+    );
+  }
+
+  void saveSearchDialogState({
+    required String keyword,
+    required bool onlyCurrentEpisode,
+  }) {
+    if (_disposed || _key.isEmpty) return;
+    _lastDialogSearch = (
+      key: _key,
+      keyword: keyword,
+      onlyCurrentEpisode: onlyCurrentEpisode,
+    );
+  }
+
+  void invalidateSearchCache(String keyword) {
+    final trimmed = keyword.trim();
+    if (trimmed.isEmpty) return;
+    _searchCache.remove(_searchCacheKey(trimmed));
+  }
   /// 播放页「搜索弹幕」：用同样的顺序按关键词搜索，不改变当前播放的弹幕。
-  Future<List<DanmakuCandidate>> searchCandidates(String keyword,
-      {DanmakuCancelToken? cancel}) async {
+  Future<List<DanmakuCandidate>> searchCandidates(
+    String keyword, {
+    DanmakuCancelToken? cancel,
+  }) async {
     if (_disposed || (cancel?.isCancelled ?? false)) {
       throw const DanmakuException('已取消');
     }
     _cancelSearch();
     final trimmed = keyword.trim();
     if (trimmed.isEmpty) return const [];
+    final cached = cachedSearchCandidates(trimmed);
+    if (cached != null) return cached;
     final revision = _contextRevision;
+    final cacheKey = _searchCacheKey(trimmed);
     final token = _searchToken = DanmakuCancelToken();
     final unsubscribe = cancel?.onCancel(token.cancel);
     try {
@@ -398,12 +464,17 @@ class DanmakuController extends ValueNotifier<DanmakuState> {
         isEmpty: (result) => result.candidates.isEmpty,
       );
       _checkCancelled(token);
-      return result.candidates.map((item) {
-        // 按这次搜索结果绑定来源；即使客户端复用候选对象，也不会覆盖旧绑定。
-        final candidate = DanmakuCandidate(name: item.name, url: item.url);
-        _candidateOrigins[candidate] = (source: result.source, revision: revision);
-        return candidate;
-      }).toList(growable: false);
+      final bound = _bindCandidatesForCurrentContext(
+        result.candidates,
+        result.source,
+        revision,
+      );
+      _searchCache.remove(cacheKey);
+      _searchCache[cacheKey] = (source: result.source, candidates: bound);
+      while (_searchCache.length > _maxSearchCacheEntries) {
+        _searchCache.remove(_searchCache.keys.first);
+      }
+      return bound;
     } finally {
       unsubscribe?.call();
       if (identical(_searchToken, token)) _searchToken = null;
@@ -584,6 +655,7 @@ class DanmakuController extends ValueNotifier<DanmakuState> {
     _scope = '';
     _manualKey = null;
     _manualBinding = null;
+    _lastDialogSearch = null;
     _set(const DanmakuState());
   }
 
@@ -604,6 +676,8 @@ class DanmakuController extends ValueNotifier<DanmakuState> {
     _token?.cancel();
     _cancelSearch();
     _cancelPreview();
+    _searchCache.clear();
+    _lastDialogSearch = null;
     _closeApis();
     super.dispose();
   }

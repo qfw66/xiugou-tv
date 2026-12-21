@@ -177,6 +177,71 @@ class CompanionProcessManager implements CompanionRecoveryHost {
     return false;
   }
 
+  /// 提供当前统一网盘凭据快照（含 `accounts` 键或直接为 provider -> config 映射），
+  /// 用于伴随服务启动就绪时和登录态变更时自动同步给 Java 侧。
+  FutureOr<Map<String, dynamic>> Function()? cloudAccountsProvider;
+
+  String? _acknowledgedCloudAccountsJson;
+  Future<bool>? _synchronizingCloudAccounts;
+  int _cloudAccountsRevision = 0;
+
+  /// 将当前统一网盘凭据同步到运行中的伴随服务；未运行时返回 false（下次启动时自动同步）。
+  Future<bool> synchronizeCloudAccounts() => !isRunning
+      ? Future.value(false)
+      : _synchronizeCloudAccounts(_process!, _port!);
+
+  Future<bool> _synchronizeCloudAccounts(Process process, int port) =>
+      _synchronizingCloudAccounts ??= _sendCloudAccounts(process, port)
+          .whenComplete(() {
+            _synchronizingCloudAccounts = null;
+          });
+
+  Future<bool> _sendCloudAccounts(Process process, int port) async {
+    final reader = cloudAccountsProvider;
+    if (reader == null) return true;
+    try {
+      while (!_stopRequested && identical(_process, process) && _port == port) {
+        final currentReader = cloudAccountsProvider;
+        if (currentReader == null) return true;
+        final raw = await currentReader();
+        if (_stopRequested || !identical(_process, process) || _port != port) {
+          return false;
+        }
+        final dynamic accountsNode =
+            raw.containsKey('accounts') && raw['accounts'] is Map
+                ? raw['accounts']
+                : raw;
+        final accounts = accountsNode is Map
+            ? Map<String, dynamic>.from(accountsNode)
+            : <String, dynamic>{};
+        final encoded = jsonEncode(accounts);
+        if (_acknowledgedCloudAccountsJson == encoded) return true;
+        final revision = ++_cloudAccountsRevision;
+        _acknowledgedCloudAccountsJson = null;
+        final response = await _dio.post<dynamic>(
+          'http://127.0.0.1:$port/config/cloud-accounts',
+          data: {'revision': revision, 'accounts': accounts},
+          options: Options(followRedirects: false),
+        );
+        if (!identical(_process, process) || _port != port) return false;
+        final body = response.data is String
+            ? jsonDecode(response.data as String)
+            : response.data;
+        if (body is! Map ||
+            body['generation'] is! int ||
+            body['revision'] != revision) {
+          throw const FormatException(
+            'Invalid cloud accounts acknowledgement',
+          );
+        }
+        _acknowledgedCloudAccountsJson = encoded;
+      }
+    } catch (_) {
+      _log.write('[cloud] 未收到网盘登录态同步确认');
+    }
+    return false;
+  }
+
   final String _applicationDirectory;
   final String? _systemUserHome;
   Directory? get stateDirectory =>
@@ -533,6 +598,7 @@ class CompanionProcessManager implements CompanionRecoveryHost {
         }
       }
       _acknowledgedProxy = legacy ? policyAtLaunch : null;
+      _acknowledgedCloudAccountsJson = null;
       _log.write('[start] pid=${process.pid}');
       _stdoutSubscription = process.stdout
           .transform(const Utf8Decoder(allowMalformed: true))
@@ -618,6 +684,10 @@ class CompanionProcessManager implements CompanionRecoveryHost {
       if (_stopRequested) return false;
       if (!policyReady || !identical(_process, process)) {
         throw StateError('Companion outbound proxy acknowledgement failed');
+      }
+      if (cloudAccountsProvider != null) {
+        await _synchronizeCloudAccounts(process, port);
+        if (_stopRequested || !identical(_process, process)) return false;
       }
       _status = CompanionStatus.running;
       _readyPort.value = port;

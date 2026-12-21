@@ -97,6 +97,57 @@ public final class ParseStage {
         }
     }
 
+    /** 按根因自动归类并记录结构化失败诊断（缺 API / 字节码校验 / 原生桥接 / 网络归档）。 */
+    public static void failClassified(String stage, String context, Throwable error) {
+        String summary = classify(error);
+        String detail = (context == null || context.isBlank()) ? summary : context + ": " + summary;
+        fail(stage, detail);
+    }
+
+    /** 遍历异常因果链，输出带分类标签的精确缺口描述，便于快速定位新源不兼容根因。 */
+    public static String classify(Throwable error) {
+        if (error == null) return "未知错误";
+        Throwable root = error;
+        Throwable link = null;
+        for (int depth = 0; root != null && depth < 16; depth++) {
+            if (root instanceof NoClassDefFoundError || root instanceof ClassNotFoundException
+                    || root instanceof NoSuchMethodError || root instanceof NoSuchFieldError
+                    || root instanceof VerifyError || root instanceof ClassFormatError
+                    || root instanceof IncompatibleClassChangeError || root instanceof IllegalAccessError
+                    || root instanceof UnsatisfiedLinkError) {
+                link = root;
+                break;
+            }
+            if (root.getCause() == null || root.getCause() == root) break;
+            root = root.getCause();
+        }
+        Throwable target = link != null ? link : root;
+        String msg = target.getMessage() == null ? "" : target.getMessage().trim();
+        if (target instanceof NoClassDefFoundError || target instanceof ClassNotFoundException) {
+            String scope = (msg.startsWith("android/") || msg.startsWith("android.")
+                    || msg.startsWith("androidx/") || msg.startsWith("androidx.")
+                    || msg.startsWith("dalvik/")) ? "缺少 Android API 类" : "缺少类";
+            return "[MISSING_API] " + scope + ": " + (msg.isEmpty() ? target.getClass().getSimpleName() : msg);
+        }
+        if (target instanceof NoSuchMethodError || target instanceof NoSuchFieldError) {
+            return "[MISSING_API] 缺少成员: " + (msg.isEmpty() ? target.getClass().getSimpleName() : msg);
+        }
+        if (target instanceof VerifyError || target instanceof ClassFormatError
+                || target instanceof IncompatibleClassChangeError || target instanceof IllegalAccessError) {
+            return "[BYTECODE_VERIFY] 字节码/访问校验失败 (" + target.getClass().getSimpleName() + "): " + msg;
+        }
+        if (target instanceof UnsatisfiedLinkError
+                || msg.contains("缺少 JNI 回调") || msg.contains("DynamicNative")
+                || msg.contains("Fish 原生") || msg.contains("Wuyi")) {
+            return "[NATIVE_BRIDGE] 原生桥接失败: " + (msg.isEmpty() ? target.getClass().getSimpleName() : msg);
+        }
+        if (target instanceof java.util.zip.ZipException || target instanceof java.io.EOFException
+                || target instanceof java.net.SocketTimeoutException || target instanceof java.net.UnknownHostException
+                || target instanceof java.net.ConnectException) {
+            return "[NETWORK_ARCHIVE] 网络或归档异常 (" + target.getClass().getSimpleName() + "): " + msg;
+        }
+        return target.getClass().getSimpleName() + (msg.isEmpty() ? "" : ": " + msg);
+    }
     /** Clear a completed preparation diagnostic without losing the current RPC identity. */
     public static void clearFailure() {
         CURRENT.remove();

@@ -53,6 +53,23 @@ class MpvSettingsTarget implements PlayerSettingsTarget {
         return;
       }
     }
+    // mpv 对布尔属性（yes/no）及 target-peak=auto（可能回读为 auto 或 0）做兼容校验。
+    if (name == 'target-peak' &&
+        value == 'auto' &&
+        (actual == 'auto' || actual == '0' || actual == '0.000000')) {
+      return;
+    }
+    if ((value == 'yes' && actual == 'true') ||
+        (value == 'no' && actual == 'false')) {
+      return;
+    }
+    // mpv 对 af 滤镜可能做 %len% 规范化转义，按关键滤镜名确认实际滤镜链已生效。
+    if (name == 'af' && _matchesAudioFilter(value, actual)) {
+      return;
+    }
+    if (name == 'sub-color' && _sameMpvColor(value, actual)) {
+      return;
+    }
     _verify(name, value, actual);
   }
 
@@ -78,6 +95,48 @@ class MpvSettingsTarget implements PlayerSettingsTarget {
         ?.group(1);
     _verify(
         'scaletempo:scale', '${value / _player.state.pitch}', scale ?? filters);
+  }
+
+  static bool _matchesAudioFilter(String expected, String actual) {
+    final exp = expected.trim().toLowerCase();
+    final act = actual.trim().toLowerCase();
+    if (exp.isEmpty) return act.isEmpty;
+    if (act.isEmpty) return false;
+    if (act == exp) return true;
+    final tokens = RegExp(r'[a-z][a-z0-9_]+(?==)')
+        .allMatches(exp)
+        .map((m) => m.group(0)!)
+        .where((t) => t != 'lavfi' && t != 'f' && t != 'g' && t != 'p' && t != 'm' && t != 'w' && t != 'width_type')
+        .toSet();
+    if (tokens.isEmpty) return act.contains(exp);
+    return tokens.every(act.contains);
+  }
+  static bool _sameMpvColor(String expected, String actual) {
+    final exp = expected.trim().toLowerCase().replaceFirst('#', '');
+    final act = actual.trim().toLowerCase().replaceFirst('#', '');
+    if (exp.isEmpty || act.isEmpty) return false;
+    if (act == exp || act == 'ff$exp' || act == '${exp}ff') return true;
+    // 兼容 mpv 以 r/g/b/a 浮点格式回读的颜色字符串（例如 1.0/1.0/1.0/1.0）
+    final parts = act.split('/');
+    if (exp.length == 6 && (parts.length == 3 || parts.length == 4)) {
+      final er = int.tryParse(exp.substring(0, 2), radix: 16);
+      final eg = int.tryParse(exp.substring(2, 4), radix: 16);
+      final eb = int.tryParse(exp.substring(4, 6), radix: 16);
+      final ar = double.tryParse(parts[0]);
+      final ag = double.tryParse(parts[1]);
+      final ab = double.tryParse(parts[2]);
+      if (er != null &&
+          eg != null &&
+          eb != null &&
+          ar != null &&
+          ag != null &&
+          ab != null) {
+        return (ar * 255 - er).abs() <= 2 &&
+            (ag * 255 - eg).abs() <= 2 &&
+            (ab * 255 - eb).abs() <= 2;
+      }
+    }
+    return false;
   }
 
   void _verify(String name, String expected, String actual) {

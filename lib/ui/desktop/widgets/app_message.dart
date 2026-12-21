@@ -27,6 +27,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import '../../theme/app_palette.dart';
+import '../../theme/liquid_glass.dart';
 import '../../theme/app_tokens.dart';
 import 'desktop_title_bar.dart';
 import 'focus_ring.dart';
@@ -221,8 +222,8 @@ class AppMessageHostState extends State<AppMessageHost> {
       );
     }
     return Padding(
-      padding: const EdgeInsets.only(
-        top: kDesktopTitleBarHeight + AppSpacing.sm,
+      padding: EdgeInsets.only(
+        top: (context.isGlass ? desktopTitleBarHeightOf(context) : kDesktopTitleBarHeight) + AppSpacing.sm,
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -466,7 +467,7 @@ class _AppMessageCardState extends State<_AppMessageCard>
                   child: DecoratedBox(
                     decoration: BoxDecoration(
                       color: palette.raised,
-                      borderRadius: BorderRadius.circular(AppRadii.md),
+                      borderRadius: BorderRadius.circular(context.isGlass ? AppRadii.lg : AppRadii.md),
                       border: Border.all(color: palette.borderStrong),
                       // 不投影：浅色主题下黑色投影会在卡片底部形成一条暗带，
                       // 观感像「下划线」（用户反馈）；浮起感由底色 + 描边表达。
@@ -578,7 +579,7 @@ class _MessageActionButtonState extends State<_MessageActionButton> {
           onTap: widget.onTap,
           behavior: HitTestBehavior.opaque,
           child: Container(
-            constraints: const BoxConstraints(minHeight: 24),
+            constraints: const BoxConstraints(minHeight: 32),
             alignment: Alignment.center,
             padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
             decoration: BoxDecoration(

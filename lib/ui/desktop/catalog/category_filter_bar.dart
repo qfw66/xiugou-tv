@@ -20,6 +20,7 @@ import '../../../core/api/models/vod_models.dart';
 import '../../theme/app_appearance.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
+import '../../theme/liquid_glass.dart';
 import '../components/curtain_button.dart';
 import '../widgets/filter_pill.dart';
 import '../widgets/focus_ring.dart';
@@ -182,7 +183,9 @@ class _CategoryFilterToggleState extends State<CategoryFilterToggle> {
           onTap: widget.onToggle,
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            decoration: BoxDecoration(
+            decoration: context.isGlass
+                ? GlassTokens.decoration(context, radius: 99, selected: active || _hovered)
+                : BoxDecoration(
               color: _hovered
                   ? palette.hover
                   : active
@@ -284,6 +287,73 @@ class CategoryFilterBar extends StatelessWidget {
       );
     }
     final count = selection.length;
+    if (context.isGlass) {
+      return LiquidGlass(
+        radius: 22,
+        child: Padding(
+          key: const ValueKey('category-filter-bar'),
+          padding: MediaQuery.sizeOf(context).width <= 575
+              ? const EdgeInsets.all(8)
+              : const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 6,
+            children: [
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Wrap(
+                    spacing: 10,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      CurtainButton(
+                        label: '筛选',
+                        icon: Icons.tune_rounded,
+                        variant: CurtainButtonVariant.text,
+                        size: CurtainButtonSize.small,
+                        onPressed: onCollapse,
+                      ),
+                      Text(count == 0 ? '未筛选' : '已选 $count 项', style: TextStyle(color: p.t2, fontSize: 13)),
+                    ],
+                  ),
+                  Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 10,
+                    children: [
+                      CurtainButton(
+                        label: '清除筛选',
+                        icon: Icons.close_rounded,
+                        variant: CurtainButtonVariant.text,
+                        size: CurtainButtonSize.small,
+                        onPressed: count > 0 ? () => onChanged(const {}) : null,
+                      ),
+                      if (onCollapse != null)
+                        FocusOutline(
+                          radius: AppRadii.pill,
+                          child: IconButton(
+                            key: const ValueKey('category-filter-toggle'),
+                            tooltip: '收起筛选',
+                            onPressed: onCollapse,
+                            icon: const Icon(Icons.expand_less_rounded, size: 18),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+              for (final filter in filters)
+                _FilterRow(
+                  key: ValueKey('category-filter-row-${filter.key}'),
+                  row: FilterRowModel.of(filter),
+                  selection: selection,
+                  onChanged: onChanged,
+                ),
+            ],
+          ),
+        ),
+      );
+    }
     return DecoratedBox(
       key: const ValueKey('category-filter-bar'),
       decoration: BoxDecoration(
@@ -387,6 +457,7 @@ class _FilterRowState extends State<_FilterRow> {
     final row = widget.row;
     final selected = row.selectedIndex(widget.selection);
     final classic = context.palette.classic;
+    final glass = context.isGlass;
     return SizedBox(
       height: classic
           ? math.max(
@@ -394,20 +465,23 @@ class _FilterRowState extends State<_FilterRow> {
               MediaQuery.textScalerOf(context).scale(ClassicTokens.body) * 1.5 +
                   16,
             )
+          : glass
+          ? math.max(36.0, MediaQuery.textScalerOf(context).scale(14) * 1.5 + 16)
           : 32,
       child: Row(
-        spacing: classic ? 0 : AppSpacing.xs,
+        spacing: classic ? 0 : (glass ? 14 : AppSpacing.xs),
         children: [
           SizedBox(
-            width: 52,
+            width: glass ? math.max(52.0, MediaQuery.textScalerOf(context).scale(14) * 2 + 20) : 52,
             child: Text(
               row.filter.name,
+              textAlign: glass ? TextAlign.center : null,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: classic ? ClassicTokens.body : AppType.label,
-                fontWeight: classic ? FontWeight.w600 : null,
-                color: classic ? context.palette.textSub : context.palette.t3,
+                fontSize: classic ? ClassicTokens.body : (glass ? 14 : AppType.label),
+                fontWeight: classic ? FontWeight.w600 : (glass ? FontWeight.w500 : null),
+                color: classic ? context.palette.textSub : (glass ? context.palette.t2 : context.palette.t3),
               ),
             ),
           ),
@@ -420,7 +494,7 @@ class _FilterRowState extends State<_FilterRow> {
                 padding: EdgeInsets.symmetric(vertical: classic ? 3 : 2),
                 itemCount: row.options.length,
                 separatorBuilder: (_, _) =>
-                    SizedBox(width: classic ? 6 : AppSpacing.sm),
+                    SizedBox(width: classic ? 6 : (glass ? 5 : AppSpacing.sm)),
                 itemBuilder: (context, index) {
                   final key = ValueKey(
                     'category-filter-${row.filter.key}-$index',

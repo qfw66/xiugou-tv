@@ -182,6 +182,7 @@ class _SiteSelfCheckDialogState extends State<SiteSelfCheckDialog> {
                   style: TextStyle(
                     fontSize: AppType.body,
                     color: context.palette.textSub,
+                    fontFeatures: AppType.numbers,
                   ),
                 ),
               ),

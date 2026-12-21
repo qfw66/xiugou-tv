@@ -47,7 +47,7 @@ class AutoLineSwitchController {
   StreamSubscription<PlaybackStatus>? _statusSubscription;
   StreamSubscription<Duration>? _positionSubscription;
   StreamSubscription<VodCacheSample?>? _cacheSubscription;
-  final _stalls = _RepeatedCacheStalls();
+  final _stalls = _CacheStallEvidence();
   bool _earlyWindowClosed = false;
   Timer? _timer;
 
@@ -195,7 +195,12 @@ class AutoLineSwitchController {
       _stalls.reset();
       return;
     }
-    if (_stalls.observe(sample)) unawaited(_attempt(buffering: true));
+    if (_stalls.observe(sample)) {
+      unawaited(_attempt(buffering: true));
+    } else if (_stalls.drainingAfterRecovery(sample, engine) &&
+        episodeDeclaresFileSize(armed.currentEpisodeUrl, sample.fileSize)) {
+      unawaited(_attempt(buffering: true, sameFileOnly: true));
+    }
   }
 
   void _onStatus(PlaybackStatus status) {
@@ -236,7 +241,7 @@ class AutoLineSwitchController {
     }
   }
 
-  Future<void> _attempt({bool buffering = false}) async {
+  Future<void> _attempt({bool buffering = false, bool sameFileOnly = false}) async {
     if (!buffering) {
       _timer = null;
       _timerBase = null;
@@ -255,7 +260,12 @@ class AutoLineSwitchController {
 
     final session = _session;
     final useExhaustionHook = !buffering && _hasExhaustionHook;
-    final candidates = _candidates(armed, buffering: buffering);
+    final candidates = _candidates(armed, buffering: buffering, max: sameFileOnly ? 1 : 2);
+    // 提前恢复仅限同一选集句柄的另一条解析线路。普通候选仍等实际再次回缓。
+    if (sameFileOnly && (candidates.isEmpty ||
+        candidates.first.episode.url.trim() != armed.currentEpisodeUrl.trim())) {
+      return;
+    }
     if (candidates.isEmpty) {
       if (buffering) {
         _stopCacheWatch();
@@ -277,7 +287,7 @@ class AutoLineSwitchController {
       for (final candidate in candidates) {
         if (!canSwitch(armed.epoch) || (buffering && isEnabled?.call() == false)) return;
         const basis = '（按选集顺序匹配）';
-        final reason = buffering ? '反复缓冲' : '不可用';
+        final reason = sameFileOnly ? '缓冲即将耗尽' : buffering ? '反复缓冲' : '不可用';
         onNotice('线路「${armed.currentSourceName}」$reason，'
             '正在尝试「${candidate.source.name}」$basis…');
         final switched = await onCandidate(candidate, position, armed.epoch);
@@ -295,7 +305,7 @@ class AutoLineSwitchController {
           return;
         }
       }
-      if (!useExhaustionHook) {
+      if (!useExhaustionHook && !sameFileOnly) {
         onNotice(_defaultExhaustedNotice(armed));
       }
     } finally {
@@ -373,17 +383,47 @@ class AutoLineSwitchController {
     _positionSubscription = null;
   }
 }
-/// Two distinct native cache pauses, each lasting at least two seconds,
-/// within one minute. A missing poll cannot turn app suspension into a stall.
-class _RepeatedCacheStalls {
+/// Two distinct two-second cache pauses within one minute, or one pause lasting eight seconds.
+/// Missing polls still invalidate the evidence so app suspension is not a stall.
+class _CacheStallEvidence {
   Duration? _lastPoll;
   Duration? _stallStart;
   Duration? _lastConfirmed;
+  bool _recorded = false;
   bool _confirmed = false;
+  Duration? _recoveredAt;
+  Duration? _lowSince;
+  double _peakAhead = 0;
+
+  // 仅在一次明显的停顿后短期观察。先攒足前缓，再持续低于约一秒，
+  // 才在第二次停顿前交接。缺少原生时长、片尾自然耗尽都不算。
+  bool drainingAfterRecovery(VodCacheSample sample, PlayerEngine engine) {
+    final recovered = _recoveredAt;
+    if (recovered == null || sample.pausedForCache) return false;
+    final age = sample.elapsed - recovered;
+    final ahead = sample.aheadSeconds;
+    if (age > const Duration(seconds: 15) || ahead == null ||
+        !ahead.isFinite || ahead < 0 || engine.status != PlaybackStatus.playing ||
+        engine.duration - engine.position < const Duration(seconds: 30)) {
+      _recoveredAt = null;
+      return false;
+    }
+    if (ahead > _peakAhead) _peakAhead = ahead;
+    if (_peakAhead < 2 || ahead > 1.1 || _peakAhead - ahead < 1.5 ||
+        age < const Duration(seconds: 3)) {
+      _lowSince = null;
+      return false;
+    }
+    _lowSince ??= sample.elapsed;
+    if (sample.elapsed - _lowSince! < const Duration(milliseconds: 500)) return false;
+    _recoveredAt = null;
+    return true;
+  }
 
   void reset() {
     _lastPoll = _stallStart = _lastConfirmed = null;
-    _confirmed = false;
+    _recoveredAt = _lowSince = null;
+    _recorded = _confirmed = false;
   }
 
   bool observe(VodCacheSample sample) {
@@ -392,16 +432,31 @@ class _RepeatedCacheStalls {
     if (last != null && (now < last || now - last > const Duration(seconds: 1))) reset();
     _lastPoll = now;
     if (!sample.pausedForCache) {
+      if (_stallStart case final start?) {
+        _recoveredAt = now - start >= const Duration(seconds: 3) ? now : null;
+        _peakAhead = 0;
+        _lowSince = null;
+      }
       _stallStart = null;
-      _confirmed = false;
+      _recorded = _confirmed = false;
       return false;
     }
+    _recoveredAt = null;
     _stallStart ??= now;
-    if (_confirmed || now - _stallStart! < const Duration(seconds: 2)) return false;
-    _confirmed = true;
+    if (_confirmed) return false;
+    final duration = now - _stallStart!;
+    if (duration >= const Duration(seconds: 8)) {
+      _confirmed = true;
+      _lastConfirmed = now;
+      return true;
+    }
+    if (duration < const Duration(seconds: 2) || _recorded) return false;
+    _recorded = true;
     final previous = _lastConfirmed;
     _lastConfirmed = now;
-    return previous != null && now - previous <= const Duration(minutes: 1);
+    final repeated = previous != null && now - previous <= const Duration(minutes: 1);
+    if (repeated) _confirmed = true;
+    return repeated;
   }
 }
 

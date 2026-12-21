@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import '../../../core/api/douban_repository.dart';
 import '../../../core/history/search_history_repository.dart';
 import '../../theme/app_palette.dart';
+import '../../theme/liquid_glass.dart';
 import '../../theme/app_tokens.dart';
 
 typedef HotTitlePageLoader = Future<DoubanTitlePage> Function({
@@ -542,7 +543,7 @@ class _HomeTitleSuggestionsState extends State<HomeTitleSuggestions> {
           color: palette.pop,
           elevation: 6,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(AppRadii.sm),
+            borderRadius: BorderRadius.circular(context.isGlass ? 25 : AppRadii.sm),
             side: BorderSide(color: palette.lineStrong),
           ),
           clipBehavior: Clip.antiAlias,

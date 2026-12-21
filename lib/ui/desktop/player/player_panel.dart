@@ -12,10 +12,45 @@ enum _PlayerPage {
   final String label;
 }
 
+class _PanelStateNotifier extends ChangeNotifier {
+  _PlayerPage? page;
+  int? osdPreviewSize;
+
+  void setPage(
+    _PlayerPage? value, {
+    bool clearOsdPreview = false,
+    bool notify = true,
+  }) {
+    final nextOsd = clearOsdPreview ? null : osdPreviewSize;
+    if (page == value && osdPreviewSize == nextOsd) return;
+    page = value;
+    osdPreviewSize = nextOsd;
+    if (notify) notifyListeners();
+  }
+
+  void setOsdPreviewSize(int? value, {bool notify = true}) {
+    if (osdPreviewSize == value) return;
+    osdPreviewSize = value;
+    if (notify) notifyListeners();
+  }
+
+  void bump() => notifyListeners();
+}
 final _playerDarkTheme = buildAppTheme(
   brightness: Brightness.dark,
   palette: AppPalette.dark,
 );
+
+final _playerGlassThemes = <TargetPlatform, ThemeData>{};
+
+ThemeData _playerTheme(BuildContext context) {
+  if (!context.isGlass) return _playerDarkTheme;
+  final platform = Theme.of(context).platform;
+  return _playerGlassThemes.putIfAbsent(
+    platform,
+    () => PlayerGlass.theme.copyWith(platform: platform),
+  );
+}
 
 /// In-player sheet. A focus scope keeps Tab traversal within the open panel;
 /// routes for menus and other dialogs still get their own keyboard focus.
@@ -44,14 +79,27 @@ class _PlayerPanel extends StatefulWidget {
   State<_PlayerPanel> createState() => _PlayerPanelState();
 }
 
-class _PlayerPanelState extends State<_PlayerPanel> {
+class _PlayerPanelState extends State<_PlayerPanel>
+    with SingleTickerProviderStateMixin {
   final _tabs = {
     for (final page in _PlayerPage.values)
       page: FocusNode(debugLabel: page.name),
   };
   final _tabScroll = ScrollController();
-  bool _showTabFocus = true;
-
+  late final AnimationController _enterController = AnimationController(
+    vsync: this,
+    duration: AppMotion.enter,
+  );
+  late final CurvedAnimation _enterOpacity = CurvedAnimation(
+    parent: _enterController,
+    curve: AppMotion.ease,
+  );
+  late final Animation<Offset> _enterSlide = Tween<Offset>(
+    begin: const Offset(0.045, 0),
+    end: Offset.zero,
+  ).animate(_enterOpacity);
+  bool _enterStarted = false;
+  final _showTabFocus = ValueNotifier<bool>(true);
   Future<void> _requestTabFocus(_PlayerPage page, int revision) async {
     final guard = widget.focusGuard;
     if (!await guard.mayRequestFocus(revision: revision)) return;
@@ -89,7 +137,26 @@ class _PlayerPanelState extends State<_PlayerPanel> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_enterStarted) {
+      _enterStarted = true;
+      final duration = AppMotion.durationOf(context, AppMotion.enter);
+      if (duration == Duration.zero) {
+        _enterController.value = 1.0;
+      } else {
+        _enterController
+          ..duration = duration
+          ..forward();
+      }
+    }
+  }
+
+  @override
   void dispose() {
+    _enterOpacity.dispose();
+    _enterController.dispose();
+    _showTabFocus.dispose();
     for (final node in _tabs.values) {
       node.dispose();
     }
@@ -99,50 +166,50 @@ class _PlayerPanelState extends State<_PlayerPanel> {
 
   @override
   Widget build(BuildContext context) {
-    return TweenAnimationBuilder<double>(
-      tween: Tween(begin: AppMotion.reduced(context) ? 1.0 : 0.0, end: 1.0),
-      duration: AppMotion.durationOf(context, AppMotion.enter),
-      curve: AppMotion.ease,
-      builder: (_, value, child) => Opacity(
-        opacity: value,
-        child: Transform.translate(
-          offset: Offset(16 * (1 - value), 0),
-          child: child,
-        ),
-      ),
-      child: Theme(
-        data: _playerDarkTheme,
-        child: FocusScope(
-          autofocus: false,
-          onKeyEvent: (_, event) {
-            if (event is KeyDownEvent &&
-                event.logicalKey == LogicalKeyboardKey.escape) {
-              widget.onClose();
-              return KeyEventResult.handled;
-            }
-            if (event is KeyDownEvent && !_showTabFocus) {
-              setState(() => _showTabFocus = true);
-            }
-            return KeyEventResult.ignored;
-          },
+    final glass = context.isGlass;
+    final width = MediaQuery.sizeOf(context).width;
+    final radius = glass && width > 560 ? 26.0 : AppRadii.lg;
+    return FadeTransition(
+      opacity: _enterOpacity,
+      child: SlideTransition(
+        position: _enterSlide,
+        child: RepaintBoundary(
+          child: Theme(
+            data: _playerTheme(context),
+            child: FocusScope(
+              autofocus: false,
+              onKeyEvent: (_, event) {
+                if (event is KeyDownEvent &&
+                    event.logicalKey == LogicalKeyboardKey.escape) {
+                  widget.onClose();
+                  return KeyEventResult.handled;
+                }
+                if (event is KeyDownEvent && !_showTabFocus.value) {
+                  _showTabFocus.value = true;
+                }
+                return KeyEventResult.ignored;
+              },
           child: DecoratedBox(
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(AppRadii.lg),
-              boxShadow: AppShadows.level3(Brightness.dark),
-            ),
+            decoration: glass
+                ? PlayerGlass.lens(
+                    radius: radius,
+                    tint: width <= 780 ? const Color(0xDC101925) : const Color(0xCE141D26),
+                  )
+                : BoxDecoration(
+                    borderRadius: BorderRadius.circular(AppRadii.lg),
+                    boxShadow: AppShadows.level3(Brightness.dark),
+                  ),
             child: Semantics(
               container: true,
               label: '播放面板',
               child: Material(
                 key: const ValueKey('player-panel'),
                 type: MaterialType.card,
-                color: AppOverlay.panel,
+                color: glass ? Colors.transparent : AppOverlay.panel,
                 surfaceTintColor: Colors.transparent,
                 shape: RoundedRectangleBorder(
-                  side: BorderSide(color: AppPalette.dark.lineStrong),
-                  borderRadius: const BorderRadius.all(
-                    Radius.circular(AppRadii.lg),
-                  ),
+                  side: glass ? BorderSide.none : BorderSide(color: AppPalette.dark.lineStrong),
+                  borderRadius: BorderRadius.circular(radius),
                 ),
                 clipBehavior: Clip.antiAlias,
                 child: Padding(
@@ -151,7 +218,9 @@ class _PlayerPanelState extends State<_PlayerPanel> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Padding(
-                        padding: const EdgeInsets.only(left: 16, right: 8),
+                        padding: glass
+                            ? const EdgeInsets.symmetric(horizontal: 10, vertical: 4)
+                            : const EdgeInsets.only(left: 16, right: 8),
                         child: Row(
                           children: [
                             Expanded(
@@ -161,7 +230,7 @@ class _PlayerPanelState extends State<_PlayerPanel> {
                                   controller: _tabScroll,
                                   scrollDirection: Axis.horizontal,
                                   child: Row(
-                                    spacing: 10,
+                                    spacing: glass ? 2 : 10,
                                     children: [
                                       for (final page in _PlayerPage.values)
                                         _tab(page),
@@ -176,7 +245,7 @@ class _PlayerPanelState extends State<_PlayerPanel> {
                               child: IconButton(
                                 tooltip: '关闭播放面板（Esc）',
                                 onPressed: widget.onClose,
-                                style: _playerIconStyle(const Size.square(32)),
+                                style: _playerIconStyle(const Size.square(32), glass: glass),
                                 icon: const Icon(Icons.close_rounded, size: 18),
                               ),
                             ),
@@ -185,9 +254,20 @@ class _PlayerPanelState extends State<_PlayerPanel> {
                       ),
                       const Divider(height: 1),
                       Expanded(
-                        child: KeyedSubtree(
-                          key: ValueKey(widget.page),
-                          child: widget.child,
+                        child: RepaintBoundary(
+                          child: KeyedSubtree(
+                            key: ValueKey(widget.page),
+                            // Keep slider portals under the panel's entry opacity so
+                            // their semantics cannot precede the slider anchors.
+                            child: switch (widget.page) {
+                              _PlayerPage.danmaku || _PlayerPage.picture =>
+                                Overlay.wrap(
+                                  clipBehavior: Clip.none,
+                                  child: widget.child,
+                                ),
+                              _ => widget.child,
+                            },
+                          ),
                         ),
                       ),
                     ],
@@ -198,11 +278,14 @@ class _PlayerPanelState extends State<_PlayerPanel> {
           ),
         ),
       ),
+        ),
+      ),
     );
   }
 
   Widget _tab(_PlayerPage page) {
     const palette = AppPalette.dark;
+    final glass = context.isGlass;
     final selected = page == widget.page;
     final focusNode = _tabs[page]!;
     final label = widget.live && page == _PlayerPage.episodes
@@ -215,7 +298,7 @@ class _PlayerPanelState extends State<_PlayerPanel> {
         children: [
           Listener(
             onPointerDown: (_) {
-              if (_showTabFocus) setState(() => _showTabFocus = false);
+              if (_showTabFocus.value) _showTabFocus.value = false;
             },
             child: TextButton(
               key: ValueKey('player-panel-tab-${page.name}'),
@@ -232,21 +315,44 @@ class _PlayerPanelState extends State<_PlayerPanel> {
                     splashFactory: NoSplash.splashFactory,
                     // 主题 baseButton 是 StadiumBorder + focused 描边：不压掉时
                     // 焦点态会在文字周围画一圈药丸外框（看起来像圆底）。
-                    shape: const RoundedRectangleBorder(),
+                    shape: glass ? const StadiumBorder() : const RoundedRectangleBorder(),
                     side: BorderSide.none,
-                    padding: EdgeInsets.zero,
+                    padding: glass ? const EdgeInsets.symmetric(horizontal: 9) : EdgeInsets.zero,
                     minimumSize: const Size(24, 44),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     visualDensity: VisualDensity.standard,
-                    textStyle: const TextStyle(
-                      fontSize: AppType.label,
+                    textStyle: TextStyle(
+                      fontFamily: glass ? AppType.family : null,
+                      fontFamilyFallback: glass ? AppType.fallback : null,
+                      fontSize: glass ? 13 : AppType.label,
                       // 选中只加下方短横，字重固定，避免宽度/字形跳动。
                       fontWeight: FontWeight.w600,
                     ),
                   ).copyWith(
+                    backgroundBuilder: glass
+                        ? (_, states, child) => Stack(
+                            alignment: Alignment.center,
+                            children: [
+                              if (selected || states.contains(WidgetState.hovered))
+                                Positioned.fill(
+                                  top: 6,
+                                  bottom: 6,
+                                  child: DecoratedBox(
+                                    decoration: PlayerGlass.chip(
+                                      selected: selected,
+                                      hovered: states.contains(WidgetState.hovered),
+                                    ),
+                                  ),
+                                ),
+                              child!,
+                            ],
+                          )
+                        : null,
                     foregroundColor: WidgetStateProperty.fromMap({
-                      WidgetState.hovered: palette.t1,
-                      WidgetState.any: selected ? palette.t1 : palette.t2,
+                      WidgetState.hovered: glass ? PlayerGlass.text : palette.t1,
+                      WidgetState.any: glass
+                          ? (selected ? PlayerGlass.selectedText : PlayerGlass.muted)
+                          : selected ? palette.t1 : palette.t2,
                     }),
                   ),
               child: Text(label, maxLines: 1),
@@ -256,16 +362,19 @@ class _PlayerPanelState extends State<_PlayerPanel> {
             bottom: 0,
             child: IgnorePointer(
               child: ListenableBuilder(
-                listenable: focusNode,
+                listenable: Listenable.merge([focusNode, _showTabFocus]),
                 builder: (context, _) {
-                  final focused = _showTabFocus && focusNode.hasPrimaryFocus;
-                  if (!selected && !focused) return const SizedBox.shrink();
+                  final focused =
+                      _showTabFocus.value && focusNode.hasPrimaryFocus;
+                  if ((!selected || glass) && !focused) {
+                    return const SizedBox.shrink();
+                  }
                   return SizedBox(
                     width: focused ? 26 : 20,
                     height: focused ? 3 : 2,
                     child: DecoratedBox(
                       decoration: BoxDecoration(
-                        color: selected ? palette.ink : palette.t1,
+                        color: context.isGlass ? PlayerGlass.mint : selected ? palette.ink : palette.t1,
                         borderRadius: BorderRadius.circular(AppRadii.hairline),
                       ),
                     ),
@@ -483,9 +592,9 @@ class _HeaderPlaybackFactsState extends State<_HeaderPlaybackFacts> {
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: TextStyle(
-            color: AppPalette.dark.t2,
+            color: context.isGlass ? const Color(0xFFE2E8F1) : AppPalette.dark.t2,
             fontSize: AppType.caption,
-            shadows: [
+            shadows: const [
               Shadow(
                 color: AppOverlay.ink,
                 blurRadius: 2,
@@ -582,6 +691,7 @@ Widget _buildSelectionPage(_DesktopVideoPlayerState player) {
           label: option.name,
           value: option.current ? '当前线路' : (option.unavailable ? '已失败' : null),
           enabled: !line.busy && !option.current && !option.unavailable,
+          selected: option.current,
           onTap: () {
             player._closePanel();
             line.onSelect(option.index);
@@ -689,10 +799,10 @@ Widget _buildDanmakuPage(_DesktopVideoPlayerState player) {
 Widget _buildSkipPage(_DesktopVideoPlayerState player) {
   final widget = player.widget;
   final nav = widget.skipNav;
-  final segments = widget.segmentsNav;
+  final settings = widget.introSettings;
   if (player._isLiveMode) return const Center(child: Text('直播没有片头片尾'));
   final showAds = canAnalyzeHlsAds(widget.playerEngine.currentSpec);
-  if (!showAds && nav == null && segments == null) {
+  if (!showAds && nav == null && settings == null) {
     return const Center(child: Text('当前播放没有可编辑的跳过点'));
   }
   final busy = player._skipEditBusy;
@@ -738,14 +848,15 @@ Widget _buildSkipPage(_DesktopVideoPlayerState player) {
           ],
         ),
     ],
-    if (segments != null) ...[
-      player._panelSection('片段'),
-      SegmentPanel(
-        key: const ValueKey('segment-drawer'),
-        inline: true,
-        nav: segments,
-        position: () => widget.playerEngine.position,
-        duration: () => widget.playerEngine.duration,
+    if (settings != null) ...[
+      const Divider(height: 24),
+      _IntroDbPanel(
+        key: ObjectKey(settings),
+        settings: settings,
+        playback: player._intro,
+        opening: player._localOpening,
+        ending: player._localEnding,
+        embedded: player._usingEmbedded,
         onSeek: (duration) => unawaited(widget.playerEngine.seek(duration)),
       ),
     ],
@@ -838,4 +949,192 @@ Widget _buildInfoPage(_DesktopVideoPlayerState player) {
         },
       ),
   ]);
+}
+
+class _IntroDbPanel extends StatefulWidget {
+  const _IntroDbPanel({
+    super.key,
+    required this.settings,
+    required this.playback,
+    required this.opening,
+    required this.ending,
+    required this.embedded,
+    required this.onSeek,
+  });
+
+  final SettingsRepository settings;
+  final IntroPlayback? playback;
+  final int opening, ending;
+  final bool embedded;
+  final ValueChanged<Duration> onSeek;
+
+  @override
+  State<_IntroDbPanel> createState() => _IntroDbPanelState();
+}
+class _IntroDbPanelState extends State<_IntroDbPanel> {
+  late final _skip = widget.settings.playSkipPreferencesStream;
+  late final _history = widget.settings.historyPreferencesStream;
+
+  Future<void> _change(bool selected, [SegmentCategory? category]) async {
+    try {
+      await widget.settings.updateIntroDb(selected, category: category?.key);
+    } catch (_) {
+      if (mounted) showAppMessage('TheIntroDB 设置未保存', type: AppMessageType.error);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => StreamBuilder(
+    stream: _history,
+    builder: (_, _) => StreamBuilder(
+      stream: _skip,
+      builder: (_, _) => _content(context),
+    ),
+  );
+
+  Widget _content(BuildContext context) {
+    final settings = widget.settings;
+    final prefs = settings.playSkipPreferences;
+    final playback = widget.playback;
+    final enabled = prefs.introDbEnabled && !settings.playSkipReadFailed;
+    final segments = playback?.visible(
+        opening: widget.opening, ending: widget.ending) ?? const [];
+    String status() {
+      if (settings.playSkipReadFailed || settings.historyReadFailed) return '偏好读取失败，已暂停查询';
+      if (settings.historyPreferences.incognito) return '无痕模式下不查询';
+      if (!enabled) return '开启后匿名查询片段';
+      if (widget.embedded) return '当前播放方式不支持在线片段';
+      if (playback == null || playback.engine.currentSpec?.introMedia == null) return '未确认影片或季集编号，未查询';
+      if (playback.engine.hlsAds.activeSplice != null) return '当前时间轴已裁剪，未使用在线片段';
+      if (playback.engine.duration <= Duration.zero) return '正在等待视频时长…';
+      if (playback.loading) return '正在匹配片段…';
+      return segments.isEmpty ? '当前版本暂无可用的在线片段' : '已匹配 ${segments.length} 个片段';
+    }
+    final palette = context.palette;
+    final glass = context.isGlass;
+    final hint = TextStyle(color: palette.textSub, fontSize: AppType.caption);
+    final showOptions = enabled &&
+        !settings.historyPreferences.incognito &&
+        !settings.historyReadFailed;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SwitchListTile(
+          key: const ValueKey('player-introdb'),
+          dense: true,
+          title: const Text('TheIntroDB 在线片段'),
+          subtitle: Text(status(), style: hint),
+          value: enabled,
+          onChanged: settings.playSkipReadFailed ? null : _change,
+        ),
+        AnimatedSize(
+          duration: AppMotion.durationOf(context, AppMotion.fast),
+          curve: AppMotion.ease,
+          alignment: Alignment.topCenter,
+          child: !showOptions
+              ? const SizedBox.shrink()
+              : Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    AppSpacing.lg,
+                    AppSpacing.xs,
+                    AppSpacing.lg,
+                    AppSpacing.sm,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('选中后自动跳过，未选中只提示', style: hint),
+                      const SizedBox(height: AppSpacing.sm),
+                      Wrap(
+                        spacing: AppSpacing.sm,
+                        runSpacing: AppSpacing.sm,
+                        children: [
+                          for (final category in PlaySkipPreferences.introDbCategories)
+                            Builder(builder: (context) {
+                              final selected = prefs.introDbAuto.contains(category);
+                              return FilterChip(
+                                key: ValueKey('player-introdb-auto-${category.key}'),
+                                label: Text(
+                                  category.label,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                visualDensity: VisualDensity.compact,
+                                shape: const StadiumBorder(),
+                                side: BorderSide(
+                                  color: selected
+                                      ? palette.selectionOutline
+                                      : (glass ? PlayerGlass.line : palette.borderSubtle),
+                                ),
+                                backgroundColor: glass ? PlayerGlass.wash : palette.s2,
+                                selectedColor: palette.selectionFill,
+                                checkmarkColor: palette.selectionInk,
+                                labelStyle: TextStyle(
+                                  fontSize: AppType.caption,
+                                  color: selected ? palette.selectionInk : palette.t2,
+                                ),
+                                selected: selected,
+                                onSelected: (value) => _change(value, category),
+                              );
+                            }),
+                        ],
+                      ),
+                      if (!widget.embedded && segments.isNotEmpty) ...[
+                        const SizedBox(height: AppSpacing.lg),
+                        Text(
+                          '已匹配片段',
+                          style: TextStyle(
+                            color: palette.textDim,
+                            fontSize: AppType.caption,
+                            letterSpacing: 0.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: AppSpacing.xs),
+                        for (final s in segments)
+                          InkWell(
+                            key: ValueKey('player-introdb-seg-${s.id}'),
+                            borderRadius: BorderRadius.circular(AppRadii.xs),
+                            onTap: () => widget.onSeek(Duration(milliseconds: s.startMs)),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: AppSpacing.sm,
+                                vertical: AppSpacing.sm,
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.fast_forward_rounded,
+                                    size: 18,
+                                    color: SegmentColors.of(s.category, s.action),
+                                  ),
+                                  const SizedBox(width: AppSpacing.sm),
+                                  Expanded(
+                                    child: Text(
+                                      s.category.label,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: palette.playerText,
+                                        fontSize: AppType.label,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: AppSpacing.sm),
+                                  Text(
+                                    '${formatSegmentTime(s.startMs)}–${formatSegmentTime(s.endMs)}',
+                                    style: hint.copyWith(fontFeatures: AppType.numbers),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                      ],
+                    ],
+                  ),
+                ),
+        ),
+      ],
+    );
+  }
 }

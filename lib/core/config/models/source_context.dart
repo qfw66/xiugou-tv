@@ -59,6 +59,21 @@ class ConfigLeaf {
       localPackageRoot: json['localPackageRoot'] as String?,
       path: path.cast<String>());
   }
+  bool sameContentAs(ConfigLeaf other) {
+    if (identity != other.identity ||
+        location != other.location ||
+        label != other.label ||
+        rawContent != other.rawContent ||
+        baseUrl != other.baseUrl ||
+        localPackageRoot != other.localPackageRoot ||
+        path.length != other.path.length) {
+      return false;
+    }
+    for (var i = 0; i < path.length; i++) {
+      if (path[i] != other.path[i]) return false;
+    }
+    return true;
+  }
 
   Map<String, dynamic> toJson() => {
     'identity': identity, 'location': location, 'label': label,

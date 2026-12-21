@@ -213,9 +213,15 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   if (resize_content) {
     Win32Window::MessageHandler(hwnd, message, wparam, lparam);
   }
-  if (message == WM_SIZE || message == WM_WINDOWPOSCHANGED ||
-      message == WM_DPICHANGED || message == WM_DWMCOMPOSITIONCHANGED ||
-      message == WM_THEMECHANGED) {
+  const bool pos_move_only =
+      message == WM_WINDOWPOSCHANGED && lparam != 0 &&
+      ((reinterpret_cast<const WINDOWPOS*>(lparam)->flags & SWP_NOSIZE) != 0) &&
+      ((reinterpret_cast<const WINDOWPOS*>(lparam)->flags &
+        (SWP_SHOWWINDOW | SWP_HIDEWINDOW | SWP_FRAMECHANGED)) == 0);
+  if (!pos_move_only &&
+      (message == WM_SIZE || message == WM_WINDOWPOSCHANGED ||
+       message == WM_DPICHANGED || message == WM_DWMCOMPOSITIONCHANGED ||
+       message == WM_THEMECHANGED)) {
     corner_policy_.Update(hwnd, fullscreen_ && fullscreen_->IsFullScreen(),
                           message == WM_DWMCOMPOSITIONCHANGED ||
                               message == WM_THEMECHANGED);

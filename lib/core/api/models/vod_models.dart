@@ -1,4 +1,8 @@
 import '../netdisk_public_share.dart';
+import 'episode_size.dart';
+
+/// Local dispatch only. Site JSON cannot select an authenticated provider.
+enum VodSourceType { site, emby }
 
 /// 影视点播摘要项（用于列表卡片展示与跨站聚合搜索）
 class VodItem {
@@ -15,6 +19,9 @@ class VodItem {
   final String? score;
   final String? doubanId;
   final String? tag;
+  final VodSourceType sourceType;
+  final bool embyPlayed;
+  final bool embyFavorite;
   final String? siteKey;
   final String? siteName;
 
@@ -46,6 +53,9 @@ class VodItem {
     this.score,
     this.doubanId,
     this.tag,
+    this.sourceType = VodSourceType.site,
+    this.embyPlayed = false,
+    this.embyFavorite = false,
     this.siteKey,
     this.siteName,
     this.action,
@@ -87,6 +97,9 @@ class VodItem {
       score: score ?? this.score,
       doubanId: doubanId ?? this.doubanId,
       tag: tag ?? this.tag,
+      sourceType: sourceType,
+      embyPlayed: embyPlayed,
+      embyFavorite: embyFavorite,
       siteKey: siteKey ?? this.siteKey,
       siteName: siteName ?? this.siteName,
       action: action ?? this.action,
@@ -167,6 +180,9 @@ class VodEpisode {
     required this.name,
     required this.url,
   });
+
+  /// 仅供站源选集卡片展示，不作为播放或换线的文件大小证据。
+  String? get fileSizeLabel => siteEpisodeSizeLabel(url, name);
 }
 
 /// 播放来源专线（如：腾讯视频、爱奇艺）
@@ -244,13 +260,18 @@ class VodDetail {
     final rawFrom = json['vod_play_from']?.toString() ?? '';
     final rawUrl = json['vod_play_url']?.toString() ?? '';
 
-    if (rawFrom.isNotEmpty && rawUrl.isNotEmpty) {
-      final fromNames = rawFrom.split(r'$$$');
+    if (rawUrl.isNotEmpty) {
+      final fromNames = rawFrom.isEmpty
+          ? const <String>[]
+          : rawFrom.split(r'$$$');
       final urlGroups = rawUrl.split(r'$$$');
+      final groupCount = fromNames.length > urlGroups.length
+          ? fromNames.length
+          : urlGroups.length;
 
-      for (int i = 0; i < fromNames.length; i++) {
-        final sourceName = fromNames[i].trim();
-        final urlGroupStr = (i < urlGroups.length) ? urlGroups[i] : '';
+      for (int i = 0; i < groupCount; i++) {
+        final sourceName = i < fromNames.length ? fromNames[i].trim() : '';
+        final urlGroupStr = i < urlGroups.length ? urlGroups[i] : '';
         final episodes = <VodEpisode>[];
 
         final epList = urlGroupStr.split('#');
@@ -272,7 +293,9 @@ class VodDetail {
 
         if (episodes.isNotEmpty) {
           sources.add(PlayFrom(
-            name: sourceName.isNotEmpty ? sourceName : '默认线路',
+            name: sourceName.isNotEmpty
+                ? sourceName
+                : (i == 0 ? '默认线路' : '线路${i + 1}'),
             originalPlaylistScanned: true,
             episodes: episodes,
           ));

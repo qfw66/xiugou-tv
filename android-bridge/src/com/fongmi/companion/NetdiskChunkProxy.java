@@ -20,6 +20,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
 import java.util.regex.Pattern;
 
 /**
@@ -42,6 +43,7 @@ public final class NetdiskChunkProxy implements HttpHandler {
     static final int START_WINDOW = 2;
     static final int MAX_WINDOW = 8;
     static final int ATTEMPTS = 3;
+    private static final int XIAOYA_WINDOW = 4;
     /**
      * 全进程缓冲预算（按 1 MB 块计，共约 16 MB）：seek 时多路并发也不会叠到 25 MB+。
      * 每路至少保有一块在途以保证前进：拿不到预算时只用一块（超额借用），不会饿死。
@@ -57,10 +59,11 @@ public final class NetdiskChunkProxy implements HttpHandler {
 
     private static volatile int localPort;
     private static final SecureRandom RANDOM = new SecureRandom();
-    private static final Map<String, Entry> ENTRIES = Collections.synchronizedMap(
-            new LinkedHashMap<String, Entry>(16, 0.75f, true) {
+    private record Registration(Entry direct, XiaoyaPlaybackRoute xiaoya) {}
+    private static final Map<String, Registration> ENTRIES = Collections.synchronizedMap(
+            new LinkedHashMap<String, Registration>(16, 0.75f, true) {
                 @Override
-                protected boolean removeEldestEntry(Map.Entry<String, Entry> eldest) {
+                protected boolean removeEldestEntry(Map.Entry<String, Registration> eldest) {
                     return size() > MAX_ENTRIES;
                 }
             });
@@ -74,11 +77,19 @@ public final class NetdiskChunkProxy implements HttpHandler {
     static final class Entry {
         final String url;
         final Map<String, String> headers;
+        // 片尾索引、顺播和拖动会短暂重叠，云端对同一条直链合计限制并发。
+        final Semaphore slots;
         long total = -1;
         String contentType;
         Boolean rangeOk;
+        boolean strictMedia;
 
         Entry(String url, Map<String, String> headers) {
+            this(url, headers, false);
+        }
+
+        Entry(String url, Map<String, String> headers, boolean xiaoya) {
+            slots = xiaoya ? new Semaphore(XIAOYA_WINDOW, true) : null;
             this.url = url;
             this.headers = headers;
         }
@@ -87,10 +98,16 @@ public final class NetdiskChunkProxy implements HttpHandler {
     /** 上游返回了非预期状态码。4xx（链接过期 / 未登录 / 无权限）不重试。 */
     static final class UpstreamStatus extends IOException {
         final int code;
+        final boolean concurrencyLimited;
 
         UpstreamStatus(int code) {
+            this(code, false);
+        }
+
+        UpstreamStatus(int code, boolean concurrencyLimited) {
             super("upstream HTTP " + code);
             this.code = code;
+            this.concurrencyLimited = concurrencyLimited;
         }
 
         boolean fatal() {
@@ -110,13 +127,21 @@ public final class NetdiskChunkProxy implements HttpHandler {
 
     /** 登记直链，返回本机代理地址；代理未就绪时返回 null（调用方退回直链）。 */
     public static String register(String url, Map<String, String> headers) {
+        return register(new Registration(new Entry(url, headers == null ? Collections.emptyMap() : headers), null));
+    }
+
+    static String register(XiaoyaPlaybackRoute route) {
+        return register(new Registration(null, route));
+    }
+
+    private static String register(Registration registration) {
         int port = localPort;
         if (port <= 0) return null;
         byte[] raw = new byte[12];
         RANDOM.nextBytes(raw);
         StringBuilder id = new StringBuilder();
         for (byte b : raw) id.append(String.format("%02x", b));
-        ENTRIES.put(id.toString(), new Entry(url, headers == null ? Collections.emptyMap() : headers));
+        ENTRIES.put(id.toString(), registration);
         return "http://127.0.0.1:" + port + PREFIX + id;
     }
 
@@ -127,7 +152,7 @@ public final class NetdiskChunkProxy implements HttpHandler {
         } catch (IOException e) {
             // 播放器拖动 / 换集 / 关闭时主动断开，属正常路径
         } catch (Throwable t) {
-            DebugLog.line("Netdisk", "代理异常: " + t);
+            DebugLog.line("Netdisk", "代理异常: " + t.getClass().getSimpleName());
         } finally {
             exchange.close();
         }
@@ -135,16 +160,28 @@ public final class NetdiskChunkProxy implements HttpHandler {
 
     private void serve(HttpExchange exchange) throws IOException {
         String path = exchange.getRequestURI().getPath();
-        Entry entry = ENTRIES.get(path.substring(Math.min(path.length(), PREFIX.length())));
-        if (entry == null) {
+        Registration registration = ENTRIES.get(path.substring(Math.min(path.length(), PREFIX.length())));
+        if (registration == null) {
             sendText(exchange, 404, "unknown netdisk stream");
             return;
         }
         boolean head = "HEAD".equalsIgnoreCase(exchange.getRequestMethod());
+        Entry entry = registration.direct();
         try {
+            if (registration.xiaoya() != null) {
+                entry = registration.xiaoya().resolve();
+                if (entry == null) {
+                    exchange.getResponseHeaders().set("Location", registration.xiaoya().originalUrl());
+                    exchange.sendResponseHeaders(307, -1);
+                    return;
+                }
+            }
             probe(entry);
         } catch (UpstreamStatus e) {
             sendText(exchange, e.code, "upstream " + e.code);
+            return;
+        } catch (IOException e) {
+            sendText(exchange, 502, "upstream probe failed");
             return;
         }
         if (!entry.rangeOk) {
@@ -244,18 +281,20 @@ public final class NetdiskChunkProxy implements HttpHandler {
     /** 并发窗口拉取 [start,end]，按序写给播放器；sent[0] 实时累计已写出字节（播放器中途断开时也准确）。 */
     static void stream(Entry entry, long start, long end, OutputStream body, long[] sent) throws IOException {
         ArrayDeque<Chunk> inflight = new ArrayDeque<>();
-        int window = START_WINDOW;
+        boolean xiaoya = entry.slots != null;
+        int window = xiaoya ? XIAOYA_WINDOW : START_WINDOW;
+        int maxWindow = xiaoya ? XIAOYA_WINDOW : MAX_WINDOW;
+        int firstChunk = xiaoya ? 64 * 1024 : FIRST_CHUNK;
+        int chunkSize = xiaoya ? 256 * 1024 : CHUNK;
         long next = start;
         try {
             while (true) {
                 while (inflight.size() < window && next <= end) {
-                    boolean permit = BUDGET.tryAcquire();
-                    if (!permit && !inflight.isEmpty()) break; // 预算用尽：先消费已在途的块
-                    long size = next == start ? FIRST_CHUNK : CHUNK;
+                    // Keep the legacy stream's one-block progress guarantee under contention.
+                    long size = next == start ? firstChunk : chunkSize;
                     long to = Math.min(end, next + size - 1);
-                    Chunk chunk = new Chunk(entry, next, to);
-                    chunk.holdsBudget = permit;
-                    chunk.future = POOL.submit(chunk);
+                    Chunk chunk = submit(new Chunk(entry, next, to), POOL, inflight.isEmpty());
+                    if (chunk == null) break;
                     inflight.add(chunk);
                     next = to + 1;
                 }
@@ -269,7 +308,7 @@ public final class NetdiskChunkProxy implements HttpHandler {
                 }
                 body.write(data);
                 sent[0] += data.length;
-                if (window < MAX_WINDOW) window++;
+                if (window < maxWindow) window++;
             }
             body.flush();
         } finally {
@@ -280,8 +319,20 @@ public final class NetdiskChunkProxy implements HttpHandler {
         }
     }
 
+    static <T extends Chunk> T submit(T chunk, ExecutorService workers, boolean allowBorrow) {
+        chunk.holdsBudget = BUDGET.tryAcquire();
+        if (!chunk.holdsBudget && !allowBorrow) return null;
+        try {
+            chunk.future = workers.submit(chunk);
+            return chunk;
+        } catch (RuntimeException rejected) {
+            chunk.releaseBudget();
+            throw rejected;
+        }
+    }
+
     /** 一个上游 Range 块；cancel 会断开在途连接，让阻塞的读立即失败。 */
-    static final class Chunk implements java.util.concurrent.Callable<byte[]> {
+    static class Chunk implements java.util.concurrent.Callable<byte[]> {
         final Entry entry;
         final long from;
         final long to;
@@ -309,9 +360,22 @@ public final class NetdiskChunkProxy implements HttpHandler {
             IOException last = null;
             for (int attempt = 1; attempt <= ATTEMPTS && !cancelled; attempt++) {
                 try {
-                    return fetch();
+                    if (entry.slots == null) return fetch();
+                    if (last instanceof UpstreamStatus status && status.code == 403) {
+                        Thread.sleep(800L * (attempt - 1));
+                    }
+                    entry.slots.acquire();
+                    try {
+                        if (cancelled) throw new IOException("cancelled");
+                        return fetch();
+                    } finally {
+                        entry.slots.release();
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("interrupted", e);
                 } catch (UpstreamStatus e) {
-                    if (e.fatal()) throw e;
+                    if (e.fatal() && !e.concurrencyLimited) throw e;
                     last = e;
                 } catch (IOException e) {
                     last = e;
@@ -320,25 +384,38 @@ public final class NetdiskChunkProxy implements HttpHandler {
             throw last != null ? last : new IOException("cancelled");
         }
 
-        private byte[] fetch() throws IOException {
-            HttpURLConnection conn = open(entry, "bytes=" + from + "-" + to);
+        byte[] fetch() throws IOException {
+            return fetchRange(from, null);
+        }
+
+        final byte[] fetchRange(long start, String ifRange) throws IOException {
+            HttpURLConnection conn = open(entry, "bytes=" + start + "-" + to);
+            if (ifRange != null) conn.setRequestProperty("If-Range", ifRange);
             connection = conn;
             boolean complete = false;
             try {
                 if (cancelled) throw new IOException("cancelled");
                 int code = conn.getResponseCode();
-                if (code != 206) throw new UpstreamStatus(code);
-                validateRange(conn.getHeaderField("Content-Range"));
-                int expected = (int) (to - from + 1);
+                if (code != 206) {
+                    boolean busy = code == 403 && entry.slots != null && XiaoyaPlaybackRoute.concurrencyLimited(conn);
+                    throw new UpstreamStatus(code, busy);
+                }
+                validateRange(conn.getHeaderField("Content-Range"), start);
+                if (entry.strictMedia) {
+                    String encoding = conn.getContentEncoding();
+                    if (encoding != null && !"identity".equalsIgnoreCase(encoding)) throw new IOException("encoded media");
+                    String type = conn.getContentType();
+                    if (!QuarkOriginalStream.mediaType(type)) {
+                        throw new IOException("unexpected media type");
+                    }
+                }
+                int expected = (int) (to - start + 1);
                 long declaredLength = conn.getContentLengthLong();
                 if (declaredLength >= 0 && declaredLength != expected) {
                     throw new IOException("chunk length mismatch @" + from + "-" + to);
                 }
                 try (InputStream in = conn.getInputStream()) {
-                    byte[] data = in.readNBytes(expected);
-                    if (data.length != expected) {
-                        throw new IOException("short chunk " + data.length + "/" + expected + " @" + from);
-                    }
+                    byte[] data = readBody(conn, in, expected, declaredLength);
                     complete = true;
                     return data;
                 }
@@ -348,15 +425,26 @@ public final class NetdiskChunkProxy implements HttpHandler {
             }
         }
 
+        byte[] readBody(HttpURLConnection conn, InputStream in, int expected, long declaredLength) throws IOException {
+            byte[] data = in.readNBytes(expected);
+            if (data.length != expected) {
+                throw new IOException("short chunk " + data.length + "/" + expected + " @" + from);
+            }
+            if (entry.strictMedia && declaredLength < 0 && in.read() != -1) {
+                throw new IOException("oversized media block");
+            }
+            return data;
+        }
+
         /** Equal byte counts do not establish that a CDN returned the requested interval. */
-        private void validateRange(String contentRange) throws IOException {
+        private void validateRange(String contentRange, long start) throws IOException {
             var match = CONTENT_RANGE.matcher(contentRange == null ? "" : contentRange.trim());
             try {
                 if (match.matches()
-                        && Long.parseLong(match.group(1)) == from
+                        && Long.parseLong(match.group(1)) == start
                         && Long.parseLong(match.group(2)) == to
-                        && ("*".equals(match.group(3))
-                            || Long.parseLong(match.group(3)) == entry.total)) {
+                        && ("*".equals(match.group(3)) ? !entry.strictMedia
+                            : Long.parseLong(match.group(3)) == entry.total)) {
                     return;
                 }
             } catch (NumberFormatException ignored) {
@@ -407,7 +495,13 @@ public final class NetdiskChunkProxy implements HttpHandler {
                     throw new UpstreamStatus(code);
                 }
                 entry.contentType = conn.getContentType();
-                drain(conn);
+                // A server ignoring bytes=0-0 can send the entire movie here.
+                // Only drain a bounded probe for connection reuse.
+                if (code == 206 && conn.getContentLengthLong() == 1) {
+                    drain(conn);
+                } else {
+                    conn.disconnect();
+                }
             } catch (IOException e) {
                 conn.disconnect();
                 throw e;
@@ -457,7 +551,7 @@ public final class NetdiskChunkProxy implements HttpHandler {
         HttpURLConnection conn = (HttpURLConnection) new URL(entry.url).openConnection();
         conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
         conn.setReadTimeout(READ_TIMEOUT_MS);
-        conn.setInstanceFollowRedirects(true);
+        conn.setInstanceFollowRedirects(entry.slots == null && !entry.strictMedia);
         for (Map.Entry<String, String> h : entry.headers.entrySet()) {
             String name = h.getKey();
             if (name == null || name.equalsIgnoreCase("Range") || name.equalsIgnoreCase("Host")) continue;

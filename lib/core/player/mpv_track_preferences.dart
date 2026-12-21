@@ -75,7 +75,12 @@ extension _MpvTrackPreferences on MpvPlayerEngine {
     final platform = player.platform;
     if (platform is NativePlayer) {
       final path = await platform.getProperty('path');
-      if (!current() || path != _openedMediaUri) return;
+      final expected = _openedMediaUri;
+      if (!current() ||
+          expected == null ||
+          !MpvPlayerEngine._sameSnapshotMediaPath(expected, path)) {
+        return;
+      }
     }
 
     Future<void> restoreNativeTrack(
@@ -84,7 +89,12 @@ extension _MpvTrackPreferences on MpvPlayerEngine {
       Future<void> Function(TrackInfo) select,
       void Function(String) publishSelection,
     ) async {
-      if (_restoredTrackTypes.contains(type) || tracks.isEmpty) return;
+      // media_kit 尚未探测出真实轨道时，tracks.audio 仍含 auto/no 占位项；
+      // 必须等真实轨道到达后再尝试恢复，避免提前锁死并回退到 auto。
+      final realTracks = tracks
+          .where((track) => track.id != 'auto' && track.id != 'no')
+          .toList(growable: false);
+      if (_restoredTrackTypes.contains(type) || realTracks.isEmpty) return;
       final intent = preferences.forType(type);
       _restoredTrackTypes.add(type);
       if (intent == null) return;
@@ -95,7 +105,7 @@ extension _MpvTrackPreferences on MpvPlayerEngine {
       } else if (intent.mode == TrackSelectionMode.automatic) {
         target = TrackInfo(id: 'auto', type: type, title: '自动选择');
       } else {
-        final match = matchTrackPreference(intent, tracks);
+        final match = matchTrackPreference(intent, realTracks);
         target = match ?? TrackInfo(id: 'auto', type: type, title: '自动选择');
       }
 
@@ -163,9 +173,9 @@ extension _MpvTrackPreferences on MpvPlayerEngine {
       _restoredTrackTypes.add(TrackType.subtitle);
       return;
     }
-    _restoredTrackTypes.add(TrackType.subtitle);
 
     if (intent.mode == TrackSelectionMode.disabled) {
+      _restoredTrackTypes.add(TrackType.subtitle);
       await _selectSubtitleTrack(
         const TrackInfo(id: 'no', type: TrackType.subtitle, title: '关闭'),
         persistPreference: false,
@@ -173,6 +183,7 @@ extension _MpvTrackPreferences on MpvPlayerEngine {
       return;
     }
     if (intent.mode == TrackSelectionMode.automatic) {
+      _restoredTrackTypes.add(TrackType.subtitle);
       await _selectSubtitleTrack(
         const TrackInfo(id: 'auto', type: TrackType.subtitle, title: '自动选择'),
         persistPreference: false,
@@ -183,9 +194,9 @@ extension _MpvTrackPreferences on MpvPlayerEngine {
     if (intent.origin == TrackSelectionOrigin.source &&
         _subtitleSelection?.sourceIndex != null &&
         _subtitleSelection?.sourceName == intent.title) {
+      _restoredTrackTypes.add(TrackType.subtitle);
       return;
     }
-
     final List<TrackInfo> candidates;
     if (intent.origin == TrackSelectionOrigin.source) {
       candidates = spec.subtitles
@@ -218,6 +229,11 @@ extension _MpvTrackPreferences on MpvPlayerEngine {
           )
           .toList(growable: false);
     }
+    // 内嵌字幕轨可能晚于 open() 到达，尚无内嵌轨时不提前锁死。
+    if (intent.origin == TrackSelectionOrigin.embedded && candidates.isEmpty) {
+      return;
+    }
+    _restoredTrackTypes.add(TrackType.subtitle);
 
     final match = matchTrackPreference(intent, candidates);
     if (match != null) {
@@ -258,7 +274,7 @@ extension _MpvTrackPreferences on MpvPlayerEngine {
 
     if (intent?.mode == TrackSelectionMode.automatic ||
         intent?.mode == TrackSelectionMode.selected &&
-            !intent!.hasSemanticIdentity) {
+            !intent!.hasIdentity) {
       intent = null;
     }
     _restoredTrackTypes.add(type);

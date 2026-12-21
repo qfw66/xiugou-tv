@@ -14,6 +14,7 @@ import '../../../core/live/local_live_services.dart';
 import '../../../core/player/hls_playlist_probe.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
+import '../../theme/liquid_glass.dart';
 import '../components/curtain_components.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/horizontal_scroll_area.dart';
@@ -731,12 +732,13 @@ class _LiveChannelsDialogState extends State<LiveChannelsDialog> {
   );
 
   Widget _channelSearch(AppPalette p) {
-    OutlineInputBorder border(Color color) => OutlineInputBorder(
-      borderRadius: BorderRadius.circular(AppRadii.sm),
-      borderSide: BorderSide(color: color),
+    final glass = context.isGlass;
+    OutlineInputBorder border(Color color, {bool focused = false}) => OutlineInputBorder(
+      borderRadius: BorderRadius.circular(glass ? AppRadii.pill : AppRadii.sm),
+      borderSide: BorderSide(color: color, width: glass && focused ? 2 : 1),
     );
     return ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: 36),
+      constraints: BoxConstraints(minHeight: glass ? 40 : 36),
       child: TextField(
         key: const ValueKey('live-workspace-search'),
         controller: _search,
@@ -762,9 +764,9 @@ class _LiveChannelsDialogState extends State<LiveChannelsDialog> {
           contentPadding: const EdgeInsets.symmetric(vertical: 8, horizontal: 12),
           isDense: true,
           filled: true,
-          fillColor: p.s2,
-          enabledBorder: border(p.ctl),
-          focusedBorder: border(p.focus),
+          fillColor: glass ? GlassTokens.wash(context) : p.s2,
+          enabledBorder: border(glass ? p.line : p.ctl),
+          focusedBorder: border(p.focus, focused: true),
         ),
       ),
     );

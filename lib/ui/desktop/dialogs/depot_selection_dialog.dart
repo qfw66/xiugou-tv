@@ -9,8 +9,13 @@ import '../widgets/focus_ring.dart';
 /// 多仓（Depot）订阅选择弹窗：列出仓库清单，返回用户选择的条目下标；取消返回 null
 class DepotSelectionDialog extends StatelessWidget {
   final List<DepotEntry> entries;
+  final bool localPackage;
 
-  const DepotSelectionDialog({super.key, required this.entries});
+  const DepotSelectionDialog({
+    super.key,
+    required this.entries,
+    this.localPackage = false,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -41,14 +46,16 @@ class DepotSelectionDialog extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '选择订阅仓库',
+                        localPackage ? '选择本地包入口' : '选择订阅仓库',
                         style: TextStyle(
                             fontSize: AppType.h2,
                             fontWeight: FontWeight.bold,
                             color: palette.textTitle),
                       ),
                       Text(
-                        '检测到多仓订阅，共 ${entries.length} 个来源',
+                        localPackage
+                            ? '压缩包中有 ${entries.length} 个可选配置文件'
+                            : '检测到多仓订阅，共 ${entries.length} 个来源',
                         style: TextStyle(fontSize: AppType.body, color: palette.textSub),
                       ),
                     ],
@@ -79,7 +86,9 @@ class DepotSelectionDialog extends StatelessWidget {
             ),
             const SizedBox(height: 12),
             Text(
-              '提示：选择后将加载对应子配置；若选中的仍是多仓会继续提示选择。',
+              localPackage
+                  ? '选择多仓清单后，可继续选择其中的仓库。'
+                  : '提示：选择后将加载对应子配置；若选中的仍是多仓会继续提示选择。',
               style: TextStyle(fontSize: AppType.caption, color: palette.textDim),
             ),
           ],

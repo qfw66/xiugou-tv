@@ -111,6 +111,9 @@ function Get-PackageSelection {
             }
             # Inno creates these itself; they are never accepted as application inputs.
             if ($Installed -and -not $item.PSIsContainer -and $rel -match '^unins000\.(exe|dat|msg)$') { continue }
+            if ($Installed -and $item.PSIsContainer -and $rel -ieq 'user_data') {
+                if (@(Get-ChildItem -LiteralPath $item.FullName -Force -ErrorAction Stop).Count -eq 0) { continue }
+            }
             $disposition = Get-PackagePathDisposition $rel $item.PSIsContainer
             if ($disposition -eq 'Unknown') { throw "Unknown package path (review the application roots): $rel" }
             if ($disposition -eq 'Exclude') {

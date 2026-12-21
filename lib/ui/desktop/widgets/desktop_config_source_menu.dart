@@ -13,6 +13,7 @@ import '../../../core/config/models/config_source_summary.dart';
 import '../../../core/net/site_icon_url.dart';
 import '../../../core/settings/models/config_source_entry.dart';
 import '../../theme/app_palette.dart';
+import '../../theme/liquid_glass.dart';
 import '../../theme/app_tokens.dart';
 import '../player/live_source_picker.dart' show LiveSourceNav, LiveSourceOption;
 import 'desktop_config_loading.dart';
@@ -31,6 +32,40 @@ typedef DesktopConfigSelection =
       required CancelToken cancelToken,
     });
 
+class EmbySourceOption {
+  const EmbySourceOption({
+    required this.key,
+    required this.label,
+    this.subtitle,
+    this.selected = false,
+  });
+
+  final String key;
+  final String label;
+  final String? subtitle;
+  final bool selected;
+}
+
+class EmbySourceNav {
+  const EmbySourceNav({
+    required this.active,
+    required this.label,
+    required this.options,
+    required this.onSelectAccount,
+    this.onOpenCatalog,
+    this.onReturnToTvBox,
+    required this.onManage,
+  });
+
+  final bool active;
+  final String label;
+  final List<EmbySourceOption> options;
+  final ValueChanged<String> onSelectAccount;
+  final VoidCallback? onOpenCatalog;
+  final VoidCallback? onReturnToTvBox;
+  final VoidCallback onManage;
+}
+
 class DesktopConfigSourceMenu extends StatefulWidget {
   const DesktopConfigSourceMenu({
     super.key,
@@ -47,11 +82,11 @@ class DesktopConfigSourceMenu extends StatefulWidget {
     this.onSelectSite,
     this.onSelectLive,
     this.liveSourceNav,
+    this.embySourceNav,
     this.onRefreshContent,
     this.onReloadConfig,
     this.onDefaultHome,
   });
-
   final ConfigSourceSummary summary;
   final List<ConfigSourceEntry> entries;
   final bool busy;
@@ -65,6 +100,7 @@ class DesktopConfigSourceMenu extends StatefulWidget {
   final VoidCallback? onSelectSite;
   final VoidCallback? onSelectLive;
   final LiveSourceNav? liveSourceNav;
+  final EmbySourceNav? embySourceNav;
 
   /// 刷新当前站源的内容，不重新导入主配置。
   final VoidCallback? onRefreshContent;
@@ -78,9 +114,9 @@ class DesktopConfigSourceMenu extends StatefulWidget {
       onSelectSite != null ||
       onSelectLive != null ||
       liveSourceNav != null ||
+      embySourceNav != null ||
       onRefreshContent != null ||
       onReloadConfig != null;
-
   String? get _siteLabel {
     final name = siteName?.trim();
     return name != null && name.isNotEmpty
@@ -344,6 +380,7 @@ class _SourceMenuPanelState extends State<_SourceMenuPanel> {
   final _focus = FocusNode(debugLabel: '源菜单');
   bool _configsOpen = false;
   bool _liveOpen = false;
+  bool _embyOpen = false;
   bool _switchingLive = false;
   _PendingSwitch? _operation;
   _PendingSwitch? _failed;
@@ -351,8 +388,8 @@ class _SourceMenuPanelState extends State<_SourceMenuPanel> {
   int? _rootFocus;
 
   DesktopConfigSourceMenu get _host => widget.host.value;
-  bool get _atHub => _host._unified && !_configsOpen && !_liveOpen;
-
+  bool get _atHub =>
+      _host._unified && !_configsOpen && !_liveOpen && !_embyOpen;
   @override
   void initState() {
     super.initState();
@@ -411,6 +448,7 @@ class _SourceMenuPanelState extends State<_SourceMenuPanel> {
     setState(() {
       _configsOpen = false;
       _liveOpen = false;
+      _embyOpen = false;
       _focused = 0;
     });
   }
@@ -420,6 +458,7 @@ class _SourceMenuPanelState extends State<_SourceMenuPanel> {
     setState(() {
       _configsOpen = true;
       _liveOpen = false;
+      _embyOpen = false;
       final firstSource = _rootRows().indexWhere((row) => row.onTap != null, 1);
       _focused = firstSource < 0 ? 0 : firstSource;
     });
@@ -430,10 +469,20 @@ class _SourceMenuPanelState extends State<_SourceMenuPanel> {
     setState(() {
       _configsOpen = false;
       _liveOpen = true;
+      _embyOpen = false;
       _focused = 0;
     });
   }
 
+  void _showEmby() {
+    if (_host.busy || _operation != null || _failed != null) return;
+    setState(() {
+      _configsOpen = false;
+      _liveOpen = false;
+      _embyOpen = true;
+      _focused = 0;
+    });
+  }
   Future<void> _switchLive(LiveSourceOption option) async {
     final nav = _host.liveSourceNav;
     if (nav == null ||
@@ -477,6 +526,67 @@ class _SourceMenuPanelState extends State<_SourceMenuPanel> {
                     manage();
                   },
           ),
+      ],
+    ];
+  }
+
+  List<_MenuRow> _embyRows() {
+    final nav = _host.embySourceNav;
+    return [
+      _MenuRow('返回源菜单', icon: Icons.arrow_back_rounded, onTap: _showHub),
+      if (nav != null) ...[
+        for (final option in nav.options)
+          _MenuRow(
+            option.label,
+            detail: option.subtitle,
+            current: nav.active && option.selected,
+            icon: Icons.video_library_outlined,
+            onTap: _host.busy || (nav.active && option.selected)
+                ? null
+                : () {
+                    _close();
+                    nav.onSelectAccount(option.key);
+                  },
+          ),
+        if (nav.options.isEmpty)
+          const _MenuRow('尚未连接 Emby 服务器'),
+        if (!nav.active && nav.onOpenCatalog != null && nav.options.isNotEmpty)
+          _MenuRow(
+            '进入 Emby 片库',
+            icon: Icons.open_in_new_rounded,
+            divider: true,
+            onTap: _host.busy
+                ? null
+                : () {
+                    _close();
+                    nav.onOpenCatalog!();
+                  },
+          ),
+        if (nav.active && nav.onReturnToTvBox != null)
+          _MenuRow(
+            '切回 TVBox 点播站源',
+            icon: Icons.swap_horiz_rounded,
+            divider: true,
+            onTap: _host.busy
+                ? null
+                : () {
+                    _close();
+                    nav.onReturnToTvBox!();
+                  },
+          ),
+        _MenuRow(
+          '管理 Emby 服务器',
+          icon: Icons.settings_outlined,
+          divider: nav.options.isNotEmpty &&
+              !(!nav.active && nav.onOpenCatalog != null) &&
+              !(nav.active && nav.onReturnToTvBox != null),
+          onTap: _host.busy
+              ? null
+              : () {
+                  _close();
+                  nav.onManage();
+                },
+        ),
       ],
     ];
   }
@@ -610,7 +720,7 @@ class _SourceMenuPanelState extends State<_SourceMenuPanel> {
         _showRoot();
       } else if (key == LogicalKeyboardKey.arrowLeft &&
           _host._unified &&
-          (_configsOpen || _liveOpen) &&
+          (_configsOpen || _liveOpen || _embyOpen) &&
           operation == null &&
           _failed == null) {
         _showHub();
@@ -647,6 +757,7 @@ class _SourceMenuPanelState extends State<_SourceMenuPanel> {
       ];
     }
     if (_liveOpen) return _liveRows();
+    if (_embyOpen) return _embyRows();
     return _atHub ? _hubRows() : _rootRows();
   }
 
@@ -690,6 +801,19 @@ class _SourceMenuPanelState extends State<_SourceMenuPanel> {
           headers: _host.siteHeaders,
           submenu: true,
           onTap: action(select),
+        ),
+      if (_host.embySourceNav case final emby?)
+        _MenuRow(
+          'Emby 媒体库',
+          detail: emby.active ? '当前 · ${emby.label}' : emby.label,
+          icon: Icons.video_library_outlined,
+          submenu: true,
+          branch: _embyOpen,
+          onTap: locked
+              ? null
+              : _embyOpen
+              ? _showHub
+              : _showEmby,
         ),
       if (_host.liveSourceNav case final nav?)
         _MenuRow(
@@ -876,6 +1000,8 @@ class _SourceMenuPanelState extends State<_SourceMenuPanel> {
         : operation?.depth ?? -1;
     final heading = _liveOpen
         ? '切换直播源'
+        : _embyOpen
+        ? 'Emby 媒体库'
         : failed != null
         ? '主配置切换'
         : _heading(depth);
@@ -995,7 +1121,7 @@ class _SourceMenuPanelState extends State<_SourceMenuPanel> {
                             theme.brightness,
                           ).first.color,
                           shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(AppRadii.md),
+                            borderRadius: BorderRadius.circular(context.isGlass ? 25 : AppRadii.md),
                             side: BorderSide(color: palette.line),
                           ),
                           elevation: theme.popupMenuTheme.elevation ?? 3,

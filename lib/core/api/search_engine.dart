@@ -6,6 +6,8 @@ import 'search_cancel_token.dart';
 import 'search_result_ranking.dart';
 import 'site_api.dart';
 
+export 'search_result_ranking.dart' show RankedSearchResults, searchItemKey;
+
 /// 单个站点的检索批次（增量搜索用）。
 ///
 /// [completed] / [total] 用于 UI 显示「搜索中 k/N」；单站异常不会中断整条流，
@@ -25,10 +27,6 @@ class SearchBatch {
   final int total;
   final Object? error;
 }
-
-/// 搜索结果去重键：站点 + 条目 id + 片名（与既有 `searchAll` 完全一致）。
-String searchItemKey(VodItem item) =>
-    '${item.siteKey}_${item.id}_${item.name}';
 
 /// 按 [searchItemKey] 去重后追加到 [target]；[seen] 由调用方跨批次持有。
 void appendUniqueSearchItems(
@@ -213,13 +211,12 @@ class SearchEngine {
   /// 批次复用 [searchAllIncremental] 的打标与超时逻辑，结果按片名相关度合并去重。
   Future<List<VodItem>> searchAll(List<Site> sites, String keyword,
       {SearchCancelToken? cancelToken}) async {
-    var aggregated = <VodItem>[];
-    final seenKeys = <String>{};
+    final results = RankedSearchResults(keyword);
     await for (final batch in searchAllIncremental(sites, keyword,
         cancelToken: cancelToken)) {
-      aggregated =
-          mergeRankedSearchItems(aggregated, seenKeys, batch.items, keyword);
+      results.addAll(batch.items);
     }
+    final aggregated = results.items;
     final query = keyword.trim();
     if (query.isNotEmpty) {
       _log('========== [聚合搜索汇总] ==========');

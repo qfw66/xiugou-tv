@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../theme/app_palette.dart';
+import '../../theme/liquid_glass.dart';
 import '../../theme/app_tokens.dart';
 import '../widgets/focus_ring.dart';
 
@@ -100,11 +101,15 @@ class _SelectionGroup<T> extends StatelessWidget {
                   shape: WidgetStatePropertyAll(
                     RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(
-                        tabs ? AppRadii.xs : AppRadii.pill,
+                        tabs && !context.isGlass ? AppRadii.xs : AppRadii.pill,
                       ),
                     ),
                   ),
-                  side: const WidgetStatePropertyAll(BorderSide.none),
+                  side: WidgetStatePropertyAll(
+                    context.isGlass && option.value == value
+                        ? BorderSide(color: p.lineStrong)
+                        : BorderSide.none,
+                  ),
                   overlayColor: const WidgetStatePropertyAll(
                     Colors.transparent,
                   ),
@@ -115,14 +120,14 @@ class _SelectionGroup<T> extends StatelessWidget {
                   backgroundColor: WidgetStateProperty.fromMap({
                     WidgetState.hovered: p.s3,
                     WidgetState.pressed: p.wash,
-                    WidgetState.any: !tabs && option.value == value
-                        ? p.raise
+                    WidgetState.any: (!tabs || context.isGlass) && option.value == value
+                        ? (context.isGlass ? p.wash : p.raise)
                         : Colors.transparent,
                   }),
                 ),
                 child: DecoratedBox(
                   decoration: BoxDecoration(
-                    border: tabs
+                    border: tabs && !context.isGlass
                         ? Border(
                             bottom: BorderSide(
                               color: option.value == value
@@ -157,6 +162,9 @@ class _SelectionGroup<T> extends StatelessWidget {
           ),
       ],
     );
+    if (context.isGlass) {
+      return LiquidGlass(child: Padding(padding: const EdgeInsets.all(4), child: content));
+    }
     return tabs
         ? content
         : DecoratedBox(

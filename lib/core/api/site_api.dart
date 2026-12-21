@@ -171,12 +171,12 @@ class SiteApi {
   /// 如果等用户第一次点详情/播放才做，必然踩超时或报错——表现出来就是
   /// 「必须先做一次全局搜索，站点才被激活」。这里在配置加载完就把它做掉。
   int _prewarmRun = 0;
-  /// 是否已经自动预热过（每进程一次；手动「重试」用 force 绕过）。
+  /// 同一配置只自动预热一次，手动重试用 force 绕过。
   bool _prewarmAttempted = false;
 
-  final _spiderLoads = <(int, String, String, String?, String?), Future<bool>>{};
+  final _spiderLoads = <(int, String, String, String?, String?), Future<SpiderLoadResult>>{};
 
-  Future<bool> _loadPreparedSpider(
+  Future<SpiderLoadResult> _loadPreparedSpider(
     Site site,
     int generation, {
     bool force = false,
@@ -184,8 +184,8 @@ class SiteApi {
     final key = (generation, site.key, site.api, site.jar, site.ext);
     final previous = _spiderLoads[key];
     if (!force && previous != null) return previous;
-    late final Future<bool> load;
-    load = companionSpiderApi.loadSpider(site).whenComplete(() {
+    late final Future<SpiderLoadResult> load;
+    load = companionSpiderApi.loadSpiderResult(site).whenComplete(() {
       if (identical(_spiderLoads[key], load)) _spiderLoads.remove(key);
     });
     return _spiderLoads[key] = load;
@@ -204,18 +204,21 @@ class SiteApi {
         companionUnavailableText(site.name, companionManager.status),
       );
     }
-    final loaded = await _loadPreparedSpider(site, generation);
+    final result = await _loadPreparedSpider(site, generation);
     if (generation != _scriptGeneration) {
       throw const SpiderCallException('站源配置已切换，请重新选择续播记录');
     }
-    if (!loaded) throw const SpiderCallException('续播站点加载失败，请稍后重试');
+    if (!result.loaded) {
+      throw SpiderCallException('续播站点加载失败，请稍后重试',
+          stage: result.stage, httpStatus: result.httpStatus);
+    }
   }
 
   Future<void> prewarmCompanionJars(List<Site> sites,
       {int limit = 1, bool force = false}) async {
     // 已有一次预热在跑就不重复（启动触发 + 配置加载触发可能同时到）。
     if (prewarm.value.running) return;
-    // 每个进程只自动预热一次：loadSiteData 会在切站 / 换分类 / 刷新时反复调用，
+    // 切站、切分类和刷新不重复预热，重置 Spider 后再为新配置准备一次。
     // 若每次都重跑，网络差时会变成无休止的重试，反把首屏（豆瓣等）拖垮。
     if (_prewarmAttempted && !force) return;
     final run = ++_prewarmRun;
@@ -248,8 +251,9 @@ class SiteApi {
     var anyOk = false;
     for (final site in targets) {
       for (var attempt = 0; attempt < 2 && !anyOk; attempt++) {
-        if (generation != _scriptGeneration) break;
+        if (run != _prewarmRun) return;
         final ready = await _ensureCompanionReady(site);
+        if (run != _prewarmRun) return;
         if (!ready) {
           startFailed = true;
           final why = '伴随服务未能启动（site=${site.key}）'
@@ -260,15 +264,18 @@ class SiteApi {
         } else {
           startFailed = false;
           // 使用对齐的初始化预算：服务端 90 秒，客户端 105 秒，超时仍按未完成处理。
-          anyOk = generation == _scriptGeneration &&
-              await _loadPreparedSpider(
-                site,
-                generation,
-                force: force && attempt == 0,
-              );
+          final result = await _loadPreparedSpider(
+            site,
+            generation,
+            force: force && attempt == 0,
+          );
+          if (run != _prewarmRun) return;
+          anyOk = result.loaded;
           if (!anyOk) {
-            ErrorLog.instance.record('预热',
-                '加载未完成（site=${site.key}, api=${site.api}, jar=${site.jar}）');
+            final api = RegExp(r'^csp_[a-zA-Z0-9_]{1,64}$').hasMatch(site.api)
+                ? site.api : 'type${site.type}';
+            ErrorLog.instance.record('预热', '加载未完成（api=$api, '
+                'stage=${result.stage}, http=${result.httpStatus ?? '-'}）');
           }
         }
         if (!anyOk && attempt == 0) {
@@ -288,23 +295,47 @@ class SiteApi {
     if (prewarm.value.failed) prewarm.value = PrewarmStatus.idle;
   }
 
-  /// 确保在访问 Type 3 (Spider) 站源时，伴随服务自动按需拉起就绪
+  Future<bool>? _startingCompanion;
+  Object? _selfCheckAttempt;
+  bool _retrySelfCheck = false;
+
+  // 启动后的设置同步不阻塞首页。失败时只补发一次，旧进程的迟到结果无效。
+  Future<void> _syncStartupSelfCheck({bool retry = false}) async {
+    final attempt = _selfCheckAttempt = Object();
+    _retrySelfCheck = false;
+    var confirmed = false;
+    try {
+      confirmed = await companionSpiderApi.configureSelfCheck(
+        selfCheckEnabled?.call() ?? false,
+      );
+    } catch (_) {
+      // 设置同步失败不影响站点加载。
+    }
+    if (identical(_selfCheckAttempt, attempt)) {
+      _retrySelfCheck = !confirmed && !retry;
+    }
+  }
+
   Future<bool> _ensureCompanionReady(Site site) async {
     if (!site.usesCompanion) return false;
     // reset 会取消 Java 中所有在途请求，新配置的预热和首页都要等旧资源释放。
     await _waitForSpiderReset();
     if (companionManager.isRunning) {
       _clearPrewarmFailure();
+      if (_retrySelfCheck) unawaited(_syncStartupSelfCheck(retry: true));
       return true;
     }
+    return _startingCompanion ??= _startCompanion().whenComplete(() {
+      _startingCompanion = null;
+    });
+  }
 
-    // 尝试按需自动启动 Java 伴随微服务
+  Future<bool> _startCompanion() async {
     try {
       final started = await companionManager.start();
       if (started && companionManager.isRunning) {
         _clearPrewarmFailure();
-        // 新进程默认关闭自检：按当前设置补一次下发，失败不影响主流程。
-        unawaited(companionSpiderApi.configureSelfCheck(selfCheckEnabled?.call() ?? false));
+        unawaited(_syncStartupSelfCheck());
         return true;
       }
     } catch (_) {}
@@ -324,6 +355,9 @@ class SiteApi {
 
   Future<void> resetCompanionSpiders() {
     _scriptGeneration++;
+    _prewarmRun++;
+    _prewarmAttempted = false;
+    prewarm.value = PrewarmStatus.idle;
     final previous = _resettingSpiders;
     return _resettingSpiders = () async {
       await previous;

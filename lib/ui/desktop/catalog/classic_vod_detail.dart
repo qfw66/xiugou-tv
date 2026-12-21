@@ -26,10 +26,37 @@ class _ClassicVodDetailState extends State<_ClassicVodDetail> {
   final _sourceScroll = ScrollController();
   int? _manualSource;
   bool _showOtherSites = false;
+  CancelToken? _nativeCancel;
+  TmdbMovie? _nativeSupplement;
+
+  Future<void> _fillNativeFields() async {
+    final load = _options.loadCinematicMetadata;
+    if (_options._native == null || load == null || _options.cachedCinematicMetadata != null ||
+        !_options._native!.needsMetadata(_item, _options.backdropImage)) {
+      return;
+    }
+    final cancel = _nativeCancel = CancelToken();
+    try {
+      final movie = await load(cancel);
+      if (mounted && !cancel.isCancelled && movie != null) {
+        setState(() => _nativeSupplement = movie);
+      }
+    } on Exception {
+      // Source fields remain usable while the supplementary service is offline.
+    }
+  }
 
   VodDetailDialog get _options => widget.options;
   List<PlayFrom> get _sources => _options.detail.sources;
   VodItem get _item => _options.detail.item;
+  VodDetailViewState? get _viewState => _options._native?.state;
+
+  @override
+  void initState() {
+    super.initState();
+    _manualSource = _viewState?._selectedSource(_sources);
+    unawaited(_fillNativeFields());
+  }
 
   @override
   void didUpdateWidget(covariant _ClassicVodDetail oldWidget) {
@@ -46,13 +73,14 @@ class _ClassicVodDetailState extends State<_ClassicVodDetail> {
               ) ==
               true;
     if (!identical(before.detail.sources, _sources) || !sameEpisode) {
-      _manualSource = null;
+      _manualSource = _viewState?._selectedSource(_sources);
     }
     if (widget.crossSite == null) _showOtherSites = false;
   }
 
   @override
   void dispose() {
+    _nativeCancel?.cancel();
     _sourceScroll.dispose();
     super.dispose();
   }
@@ -171,7 +199,7 @@ class _ClassicVodDetailState extends State<_ClassicVodDetail> {
     final textScale = MediaQuery.textScalerOf(
       context,
     ).scale(ClassicTokens.body);
-    final details = _facts(context, last, resume);
+    final details = _facts(context, last, resume, source, current);
     return Dialog(
       key: const ValueKey('classic-detail'),
       elevation: 0,
@@ -218,6 +246,7 @@ class _ClassicVodDetailState extends State<_ClassicVodDetail> {
                     ],
                   ),
                   Expanded(
+                    key: _viewState == null ? null : const PageStorageKey('classic-grid'),
                     child: CustomScrollView(
                       key: const ValueKey('classic-detail-scroll'),
                       primary: false,
@@ -245,6 +274,7 @@ class _ClassicVodDetailState extends State<_ClassicVodDetail> {
                                     style: TextStyle(color: p.danger),
                                   ),
                                 ),
+                              ?_options.extraActions,
                               if (episodes.isNotEmpty)
                                 Text(
                                   '共 ${episodes.length} 集',
@@ -255,6 +285,8 @@ class _ClassicVodDetailState extends State<_ClassicVodDetail> {
                                   ),
                                 ),
                               if (_sources.length > 1 ||
+                                  (_options._native != null && _sources.length == 1 &&
+                                      _sources.single.name != 'Emby') ||
                                   (_sources.isNotEmpty && _isFailed(source)))
                                 SizedBox(
                                   height: math.max(34.0, textScale + 16),
@@ -296,6 +328,10 @@ class _ClassicVodDetailState extends State<_ClassicVodDetail> {
                                 _ClassicEpisodeButton(
                                   key: ValueKey('detail-episode-$index'),
                                   label: episodes[index].name,
+                                  image: _options._native?.episodeImages[episodes[index].url],
+                                  played: _options._native?.episodePlayed
+                                          ?.call(episodes[index].url) ??
+                                      false,
                                   current:
                                       current == source &&
                                       index == _options.currentEpisode?.index,
@@ -316,6 +352,7 @@ class _ClassicVodDetailState extends State<_ClassicVodDetail> {
                   SizedBox(
                     width: 280,
                     child: SingleChildScrollView(
+                      key: _viewState == null ? null : const PageStorageKey('classic-facts'),
                       primary: false,
                       child: details,
                     ),
@@ -337,14 +374,40 @@ class _ClassicVodDetailState extends State<_ClassicVodDetail> {
     BuildContext context,
     HistoryRecord? last,
     EpisodeSelection? resume,
+    int source,
+    int? current,
   ) {
     final p = context.palette;
-    final labels = [_item.year, _item.area, _item.typeName]
+    final native = _options._native;
+    final movie = native == null ? null : _options.cachedCinematicMetadata ?? _nativeSupplement;
+    final cast = native == null
+        ? const <_DetailRailEntry>[]
+        : _castEntries(native, _item.actor, movie?.cast ?? const []);
+    final labels = [
+      _firstText([_item.year, movie?.year]),
+      _firstText([_item.area, movie?.countries.join(' / ')]),
+      _firstText([_item.typeName, movie?.kind]),
+      if (native != null) ...[
+        if (native.genres.any((g) => g.trim().isNotEmpty))
+          ...native.genres
+        else
+          ...?movie?.genres,
+        _firstText([_item.score, movie?.rating?.toStringAsFixed(1)]),
+      ],
+    ]
         .whereType<String>()
         .map((value) => value.trim())
         .where((value) => value.isNotEmpty)
         .join(' · ');
-    final openResume = _resumeAction(last, resume);
+    final label = _options._sourceLabel;
+    final switched = (label != null || native != null) &&
+        _manualSource != null && resume?.sourceIndex != source;
+    final explicitStart = native != null && current != null &&
+        (resume?.sourceIndex != current || resume?.index != _options.currentEpisode?.index);
+    final openResume = switched || explicitStart
+        ? null
+        : _resumeAction(last, resume);
+    final synopsis = _firstText([_item.content, movie?.overview]);
     final browse = _options.onBrowseCatalog;
     final search = _options.onSearchRecommendation;
     final title = _item.name.trim();
@@ -381,6 +444,8 @@ class _ClassicVodDetailState extends State<_ClassicVodDetail> {
                       fontWeight: FontWeight.w700,
                     ),
                   ),
+                  if (label != null && _item.sourceType != VodSourceType.emby)
+                    _sourceBadge(label, p),
                   if (labels.isNotEmpty)
                     Text(
                       labels,
@@ -435,6 +500,18 @@ class _ClassicVodDetailState extends State<_ClassicVodDetail> {
                 onPressed: openResume,
                 icon: const Icon(Icons.play_arrow_rounded),
                 label: Text('继续播放 ${last!.episodeName}'),
+              )
+            else if (label != null &&
+                _sources.isNotEmpty &&
+                _sources[source].episodes.isNotEmpty)
+              FilledButton.icon(
+                key: const ValueKey('classic-detail-play'),
+                onPressed: () => _selectEpisode(
+                  source,
+                  current == source ? _options.currentEpisode!.index : 0,
+                ),
+                icon: const Icon(Icons.play_arrow_rounded),
+                label: const Text('播放'),
               ),
             ...widget.actions,
             if (browse != null)
@@ -451,7 +528,16 @@ class _ClassicVodDetailState extends State<_ClassicVodDetail> {
         ),
         if (_firstText([_item.director]) case final director?)
           Text('导演：$director', style: style),
-        if (_firstText([_item.actor]) case final actor?)
+        if (cast.isNotEmpty)
+          _DetailRail(
+            heading: '演职员',
+            entries: cast,
+            circularPictures: true,
+            pictureSize: const Size(64, 64),
+            placeholder: Icons.person_outline_rounded,
+            tmdbScope: _options.tmdbScope,
+          )
+        else if (_firstText([_item.actor]) case final actor?)
           Text('主演：$actor', style: style),
         if (widget.crossSite case final otherSites?)
           if (_showOtherSites)
@@ -463,14 +549,20 @@ class _ClassicVodDetailState extends State<_ClassicVodDetail> {
               icon: const Icon(Icons.search_rounded),
               label: const Text('查找其他站点'),
             ),
-        Text('剧情简介', style: heading.copyWith(fontSize: 13)),
-        Text(_firstText([_item.content]) ?? '暂无详细简介。', style: style),
+        if (synopsis != null || label == null) ...[
+          Text('剧情简介', style: heading.copyWith(fontSize: 13)),
+          Text(synopsis ?? '暂无详细简介。', style: style),
+        ],
+        if (native != null && native.similar.isNotEmpty)
+          _similarRail(native, compact: true),
       ],
     );
   }
 
   Widget _poster(AppPalette p) {
     final images = <ImageProvider>[
+      ?_options.posterImage,
+      ?_options.backdropImage,
       for (final url in {
         _item.pic,
         _options.detail.siteCardPic,
@@ -487,9 +579,12 @@ class _ClassicVodDetailState extends State<_ClassicVodDetail> {
         borderRadius: BorderRadius.circular(ClassicTokens.mediumRadius),
         border: Border.all(color: p.borderStrong),
       ),
-      child: _sitePosterImage(
-        images,
-        fallback: Icon(Icons.movie_outlined, size: 36, color: p.textDim),
+      child: posterWithTags(
+        _sitePosterImage(
+          images,
+          fallback: Icon(Icons.movie_outlined, size: 36, color: p.textDim),
+        ),
+        _detailPosterTag(_item, _options._native),
       ),
     );
   }
@@ -499,6 +594,7 @@ class _ClassicVodDetailState extends State<_ClassicVodDetail> {
     return HorizontalScrollArea(
       controller: _sourceScroll,
       child: ListView.separated(
+        key: _viewState == null ? null : const PageStorageKey('classic-seasons'),
         controller: _sourceScroll,
         scrollDirection: Axis.horizontal,
         primary: false,
@@ -545,13 +641,16 @@ class _ClassicVodDetailState extends State<_ClassicVodDetail> {
                 ),
                 onPressed: empty
                     ? null
-                    : () => setState(() => _manualSource = index),
+                    : () => setState(() {
+                        _manualSource = index;
+                        _viewState?._select(line.name);
+                      }),
                 child: Semantics(
                   selected: selected,
                   label: '$label$status',
                   excludeSemantics: true,
                   child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 160),
+                    constraints: BoxConstraints(maxWidth: _options._native == null ? 160 : 260),
                     child: Text(
                       label,
                       maxLines: 1,
@@ -603,11 +702,15 @@ class _ClassicEpisodeButton extends StatelessWidget {
   const _ClassicEpisodeButton({
     super.key,
     required this.label,
+    this.image,
+    required this.played,
     required this.current,
     required this.watched,
     required this.onPressed,
   });
   final String label;
+  final ImageProvider? image;
+  final bool played;
   final bool current;
   final HistoryRecord? watched;
   final VoidCallback onPressed;
@@ -617,6 +720,8 @@ class _ClassicEpisodeButton extends StatelessWidget {
     final p = context.palette;
     final (icon, status) = current
         ? (Icons.play_arrow_rounded, '当前播放集')
+        : played
+        ? (image == null ? Icons.check_rounded : null, '已看')
         : watched?.isFinished == true
         ? (Icons.check_rounded, '已看完')
         : watched?.resumePosition != null
@@ -657,6 +762,24 @@ class _ClassicEpisodeButton extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 spacing: 2,
                 children: [
+                  if (image case final still?)
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(ClassicTokens.smallRadius),
+                      child: SizedBox(
+                        width: 40,
+                        height: 32,
+                        child: posterWithTags(
+                          Image(
+                            image: still,
+                            fit: BoxFit.cover,
+                            excludeFromSemantics: true,
+                            errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                          ),
+                          _playedTag(played),
+                          inset: 2,
+                        ),
+                      ),
+                    ),
                   if (icon != null) Icon(icon, size: 14),
                   Flexible(
                     child: Text(

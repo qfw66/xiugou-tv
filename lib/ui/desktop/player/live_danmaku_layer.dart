@@ -247,7 +247,10 @@ class _LiveDanmakuLayout extends ChangeNotifier {
     _fontFamily = fontFamily;
     _area = area.clamp(0.0, 1.0);
     _maxPerSecond = maxPerSecond;
-    final lanes = (_size.height * _area / _lineHeight).floor().clamp(0, _capacity);
+    final fit = (_size.height / _lineHeight).floor().clamp(0, _capacity);
+    final lanes = settings.maxLines > 0
+        ? math.min(settings.maxLines, fit)
+        : (_size.height * _area / _lineHeight).floor().clamp(0, _capacity);
     _tails = List.filled(lanes, null);
     _active.removeWhere((flight) {
       final progress = (_time - flight.startedAt) / oldDuration;

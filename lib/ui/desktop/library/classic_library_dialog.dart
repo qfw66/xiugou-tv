@@ -120,6 +120,7 @@ class _ClassicLibraryDialogState extends State<_ClassicLibraryDialog> {
                     ],
                   ),
                 ),
+                if (_data.embyEntry case final entry?) entry,
                 if (!favorites) ...[
                   StreamBuilder<HistoryPreferences>(
                     stream: _data.settings.historyPreferencesStream,
@@ -147,10 +148,10 @@ class _ClassicLibraryDialogState extends State<_ClassicLibraryDialog> {
                       );
                     },
                   ),
-                  if (widget.recordCount > 0)
+                  if (_owner._hasLocalHistory)
                     FocusOutline(
                       child: IconButton(
-                        tooltip: '清空播放历史',
+                        tooltip: '清空本机历史',
                         onPressed: _owner._writing ? null : _owner._clear,
                         icon: Icon(
                           Icons.delete_outline_rounded,
@@ -257,7 +258,7 @@ class _ClassicLibraryDialogState extends State<_ClassicLibraryDialog> {
       return const AppEmptyState(
         icon: Icons.history_rounded,
         title: '暂无播放历史',
-        message: '已保存的观看记录和续播进度会出现在这里。',
+        message: '已保存的观看记录和续播进度会出现在这里',
       );
     }
     return CustomScrollView(
@@ -274,14 +275,6 @@ class _ClassicLibraryDialogState extends State<_ClassicLibraryDialog> {
                     child: Row(
                       spacing: 8,
                       children: [
-                        Container(
-                          width: 3.5,
-                          height: 14,
-                          decoration: BoxDecoration(
-                            color: p.accentInk,
-                            borderRadius: BorderRadius.circular(AppRadii.pill),
-                          ),
-                        ),
                         Text(
                           section.title,
                           style: TextStyle(
@@ -295,6 +288,7 @@ class _ClassicLibraryDialogState extends State<_ClassicLibraryDialog> {
                           style: TextStyle(
                             color: p.textSub,
                             fontSize: ClassicTokens.body,
+                            fontFeatures: AppType.numbers,
                           ),
                         ),
                       ],
@@ -318,33 +312,70 @@ class _ClassicLibraryDialogState extends State<_ClassicLibraryDialog> {
 
   Widget _historyRow(HistoryRecord entry) {
     final p = context.palette;
-    final image = posterImageProvider(entry.vodPic, targetWidth: 120);
+    final poster = Builder(builder: (_) => _poster(_libraryPoster(
+      _data.historyImageFor?.call(entry), entry.isEmby, entry.vodPic, 240,
+    )));
+    final search = _data.needsHistorySearch?.call(entry) ?? false;
     final subtitle = [
+      if (search) '在当前源查找',
+      if (entry.isEmby) ?_embyHistorySource(entry),
       ?_nonBlank(entry.episodeName),
-      ?_nonBlank(entry.siteName),
-      if (entry.isFinished)
+      if (!entry.isEmby) ?_nonBlank(entry.siteName),
+      if (entry.isFinished && !entry.isEmby)
         '已看完'
-      else if (entry.hasResumePosition)
+      else if (entry.resumePosition != null)
         formatPlaybackTime(entry.positionMs),
     ].join(' · ');
     void resume() => _close(() => _data.onResume(entry));
     return _libraryRow(
       key: ObjectKey(entry),
       title: entry.vodName,
-      titleLeading: PlayingMarker(configIdentity: entry.configIdentity, siteKey: entry.siteKey, vodId: entry.vodId),
+      titleLeading: entry.isEmby
+          ? null
+          : PlayingMarker(
+              configIdentity: entry.configIdentity,
+              siteKey: entry.siteKey,
+              vodId: entry.vodId,
+            ),
       subtitle: subtitle,
-      name: '续播：${entry.vodName}',
+      name: entry.isEmby
+          ? '查看 Emby 详情：${entry.vodName}'
+          : search
+          ? '在当前源查找：${entry.vodName}'
+          : '续播：${entry.vodName}',
+      actionIcon: search ? Icons.search_rounded : Icons.play_arrow_rounded,
       artwork: SizedBox(
-        width: 46,
+        width: 64 * 16 / 9,
         height: 64,
         child: ClipRRect(
           borderRadius: BorderRadius.circular(ClassicTokens.smallRadius),
-          child: _poster(image),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              _data.artwork?.history(entry, poster) ?? poster,
+              if (entry.isEmby)
+                Positioned(
+                  left: 2,
+                  top: 2,
+                  right: 2,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.topLeft,
+                    child: EmbyPosterTags(
+                      showSource: _owner._hasLocalHistory,
+                      played: entry.embyPlayed,
+                    ),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
       onTap: resume,
       progress: entry.durationMs > 0 ? entry.progress : null,
-      onRemove: _owner._writing ? null : () => _owner._removeHistory(entry),
+      onRemove: _owner._removeHistoryFor(entry),
+      showRemove: !entry.isEmby || _data.onRemoveEmbyHistory != null,
+      embyHistory: entry.isEmby,
       p: p,
     );
   }
@@ -402,17 +433,19 @@ class _ClassicLibraryDialogState extends State<_ClassicLibraryDialog> {
         itemCount: _data.favorites.length,
         itemBuilder: (_, index) {
           final item = _data.favorites[index];
+          final emby = item.sourceType == VodSourceType.emby;
+          final remove = _owner._removeVodFor(item);
           void open() => _close(() => _data.onOpenFavorite(item));
           const radius = BorderRadius.all(
             Radius.circular(ClassicTokens.largeRadius),
           );
           return Stack(
-            key: ValueKey(item.favoriteIdentity),
+            key: _favoriteKey(item),
             fit: StackFit.expand,
             children: [
               FocusRing(
                 onTap: open,
-                semanticLabel: item.name,
+                semanticLabel: emby ? 'Emby：${item.name}' : item.name,
                 borderRadius: radius,
                 child: GestureDetector(
                   onTap: open,
@@ -422,7 +455,12 @@ class _ClassicLibraryDialogState extends State<_ClassicLibraryDialog> {
                       fit: StackFit.expand,
                       children: [
                         _poster(
-                          posterImageProvider(item.pic, targetWidth: 360),
+                          _libraryPoster(
+                            _data.favoriteImageFor?.call(item),
+                            emby,
+                            item.pic,
+                            360,
+                          ),
                         ),
                         const DecoratedBox(
                           decoration: BoxDecoration(
@@ -438,6 +476,17 @@ class _ClassicLibraryDialogState extends State<_ClassicLibraryDialog> {
                             ),
                           ),
                         ),
+                        if (emby)
+                          Positioned(
+                            left: AppSpacing.sm,
+                            top: AppSpacing.sm,
+                            child: EmbyPosterTags(
+                              showSource: _data.favorites.any(
+                                (v) => v.sourceType == VodSourceType.site,
+                              ),
+                              played: item.embyPlayed,
+                            ),
+                          ),
                         Positioned(
                           left: 10,
                           right: 10,
@@ -458,15 +507,17 @@ class _ClassicLibraryDialogState extends State<_ClassicLibraryDialog> {
                   ),
                 ),
               ),
-              Positioned(
-                right: 4,
-                top: 4,
-                child: _removeButton(
-                  item.name,
-                  _owner._writing ? null : () => _owner._removeVod(item),
-                  artwork: true,
+              if (!emby || remove != null)
+                Positioned(
+                  right: 4,
+                  top: 4,
+                  child: _removeButton(
+                    item.name,
+                    remove,
+                    artwork: true,
+                    emby: emby,
+                  ),
                 ),
-              ),
             ],
           );
         },
@@ -485,6 +536,9 @@ class _ClassicLibraryDialogState extends State<_ClassicLibraryDialog> {
     required AppPalette p,
     double? progress,
     Widget? titleLeading,
+    IconData actionIcon = Icons.play_arrow_rounded,
+    bool showRemove = true,
+    bool embyHistory = false,
   }) {
     const radius = BorderRadius.all(
       Radius.circular(ClassicTokens.mediumRadius),
@@ -560,7 +614,7 @@ class _ClassicLibraryDialogState extends State<_ClassicLibraryDialog> {
                         ),
                       ),
                       Icon(
-                        Icons.play_arrow_rounded,
+                        actionIcon,
                         color: p.accentInk,
                         size: 19,
                       ),
@@ -570,8 +624,10 @@ class _ClassicLibraryDialogState extends State<_ClassicLibraryDialog> {
               ),
             ),
           ),
-          _removeButton(title, onRemove),
-          const SizedBox(width: 6),
+          if (showRemove) ...[
+            _removeButton(title, onRemove, history: embyHistory),
+            const SizedBox(width: 6),
+          ],
         ],
       ),
     );
@@ -581,10 +637,16 @@ class _ClassicLibraryDialogState extends State<_ClassicLibraryDialog> {
     String title,
     VoidCallback? remove, {
     bool artwork = false,
+    bool emby = false,
+    bool history = false,
   }) => FocusOutline(
     radius: AppRadii.pill,
     child: IconButton(
-      tooltip: '移除：$title',
+      tooltip: history
+          ? '删除记录：$title'
+          : emby
+          ? '取消 Emby 收藏：$title'
+          : '移除：$title',
       icon: const Icon(Icons.close_rounded, size: 15),
       visualDensity: VisualDensity.compact,
       style: artwork

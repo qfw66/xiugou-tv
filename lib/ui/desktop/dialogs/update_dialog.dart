@@ -4,6 +4,7 @@ import '../../../core/update/update_controller.dart';
 import '../../../core/update/update_service.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
+import '../components/curtain_button.dart';
 import 'app_dialog.dart';
 import 'escape_closable.dart';
 
@@ -146,11 +147,18 @@ class UpdateDialog extends StatelessWidget {
                         fontSize: AppType.body, color: palette.textDim)),
               ),
             const SizedBox(height: 14),
-            Row(children: [
-              FilledButton(onPressed: onRetry, child: const Text('重试')),
-              const SizedBox(width: 8),
-              TextButton(onPressed: onClose, child: const Text('关闭')),
-            ]),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                CurtainButton(
+                  variant: CurtainButtonVariant.secondary,
+                  onPressed: onClose,
+                  label: '关闭',
+                ),
+                const SizedBox(width: 8),
+                CurtainButton(onPressed: onRetry, label: '重试'),
+              ],
+            ),
           ],
         );
       case UpdateCheckStatus.upToDate:
@@ -164,7 +172,7 @@ class UpdateDialog extends StatelessWidget {
             const SizedBox(height: 14),
             Align(
               alignment: Alignment.centerRight,
-              child: FilledButton(onPressed: onClose, child: const Text('关闭')),
+              child: CurtainButton(onPressed: onClose, label: '关闭'),
             ),
           ],
         );
@@ -178,12 +186,18 @@ class UpdateDialog extends StatelessWidget {
                 style: TextStyle(
                     fontSize: AppType.label, color: palette.textMain)),
             const SizedBox(height: 14),
-            Row(children: [
-              FilledButton(
-                  onPressed: onOpenReleasePage, child: const Text('打开发布页')),
-              const SizedBox(width: 8),
-              TextButton(onPressed: onClose, child: const Text('关闭')),
-            ]),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                CurtainButton(
+                  variant: CurtainButtonVariant.secondary,
+                  onPressed: onClose,
+                  label: '关闭',
+                ),
+                const SizedBox(width: 8),
+                CurtainButton(onPressed: onOpenReleasePage, label: '打开发布页'),
+              ],
+            ),
           ],
         );
       case UpdateCheckStatus.available:
@@ -329,13 +343,24 @@ class UpdateDialog extends StatelessWidget {
                     TextStyle(fontSize: AppType.body, color: palette.success)),
           ]),
           const SizedBox(height: 12),
-          Row(children: [
-            FilledButton(onPressed: onInstall, child: const Text('立即安装并退出')),
-            const SizedBox(width: 8),
-            TextButton(onPressed: onOpenFolder, child: const Text('打开所在文件夹')),
-            const SizedBox(width: 8),
-            TextButton(onPressed: onClose, child: const Text('稍后')),
-          ]),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              CurtainButton(
+                variant: CurtainButtonVariant.text,
+                onPressed: onOpenFolder,
+                label: '打开所在文件夹',
+              ),
+              const SizedBox(width: 8),
+              CurtainButton(
+                variant: CurtainButtonVariant.secondary,
+                onPressed: onClose,
+                label: '稍后',
+              ),
+              const SizedBox(width: 8),
+              CurtainButton(onPressed: onInstall, label: '立即安装并退出'),
+            ],
+          ),
           const SizedBox(height: 8),
           Text('安装程序启动后本应用会退出；安装向导按提示下一步即可。',
               style: TextStyle(fontSize: AppType.body, color: palette.textDim)),
@@ -351,12 +376,18 @@ class UpdateDialog extends StatelessWidget {
               style:
                   TextStyle(fontSize: AppType.label, color: palette.textMain)),
           const SizedBox(height: 12),
-          Row(children: [
-            FilledButton(
-                onPressed: onOpenReleasePage, child: const Text('打开发布页')),
-            const SizedBox(width: 8),
-            TextButton(onPressed: onClose, child: const Text('稍后')),
-          ]),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              CurtainButton(
+                variant: CurtainButtonVariant.secondary,
+                onPressed: onClose,
+                label: '稍后',
+              ),
+              const SizedBox(width: 8),
+              CurtainButton(onPressed: onOpenReleasePage, label: '打开发布页'),
+            ],
+          ),
         ],
       );
     }
@@ -370,13 +401,24 @@ class UpdateDialog extends StatelessWidget {
                 style:
                     TextStyle(fontSize: AppType.body, color: palette.danger)),
           ),
-        Row(children: [
-          FilledButton(onPressed: onDownload, child: const Text('下载并安装')),
-          const SizedBox(width: 8),
-          TextButton(onPressed: onSkip, child: const Text('跳过此版本')),
-          const SizedBox(width: 8),
-          TextButton(onPressed: onClose, child: const Text('稍后')),
-        ]),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            CurtainButton(
+              variant: CurtainButtonVariant.text,
+              onPressed: onSkip,
+              label: '跳过此版本',
+            ),
+            const SizedBox(width: 8),
+            CurtainButton(
+              variant: CurtainButtonVariant.secondary,
+              onPressed: onClose,
+              label: '稍后',
+            ),
+            const SizedBox(width: 8),
+            CurtainButton(onPressed: onDownload, label: '下载并安装'),
+          ],
+        ),
         const SizedBox(height: 8),
         Text('安装包会下载到数据目录的 updates 文件夹，校验通过后才会启动安装程序。',
             style: TextStyle(fontSize: AppType.body, color: palette.textDim)),

@@ -28,11 +28,21 @@ class _DetailPlayback {
     ...page.episodeHistory.where(_belongs),
   ];
 
-  late final HistoryRecord? lastWatched = _history.fold<HistoryRecord?>(
-    null,
-    (latest, r) =>
-        latest == null || r.timestamp > latest.timestamp ? r : latest,
-  );
+  // A library can explicitly select a different episode than the most recent one.
+  late final HistoryRecord? lastWatched =
+      page.nativeDetail != null &&
+          (page.current != null ||
+              page.history != null ||
+              page.lastWatched != null)
+      ? [
+          page.history?.resumeRecord,
+          page.lastWatched,
+        ].whereType<HistoryRecord>().where(_belongs).firstOrNull
+      : _history.fold<HistoryRecord?>(
+          null,
+          (latest, r) =>
+              latest == null || r.timestamp > latest.timestamp ? r : latest,
+        );
 
   late final _DetailLocation? current = _currentLocation();
   late final _DetailLocation? history = _historyLocation();
@@ -126,6 +136,7 @@ class _DetailPlayback {
     final r = lastWatched;
     final target = history;
     if (r?.resumePosition != null &&
+        (page.nativeDetail == null || current == null || current == target) &&
         (!followSelectedSource || target?.source == source)) {
       if (target != null) {
         return (
@@ -222,7 +233,9 @@ class _DetailEpisodes extends StatefulWidget {
 class _DetailEpisodesState extends State<_DetailEpisodes> {
   static const _perPage = 24;
   final _sourceScroll = ScrollController();
-  final _rangeScroll = ScrollController(keepScrollOffset: false);
+  late final _rangeScroll = ScrollController(
+    keepScrollOffset: _viewState != null,
+  );
   final _rangeKeys = <int, GlobalKey>{};
   final _lineKeys = <int, GlobalKey>{};
   int _page = 0;
@@ -236,8 +249,10 @@ class _DetailEpisodesState extends State<_DetailEpisodes> {
   CancelToken? _seasonCancel;
 
   _DetailPlayback get _playback => widget.playback;
+  VodNativeDetail? get _native => _playback.page.nativeDetail;
+  VodDetailViewState? get _viewState => _native?.state;
   List<VodEpisode> get _episodes => _playback.episodes(widget.source);
-  List<int> get _displayIndices => _showRail
+  List<int> get _displayIndices => _showRail && _native == null
       ? _numbers.displayIndices(
           _episodes,
           preferred: _playback.initialIndex(widget.source),
@@ -246,15 +261,35 @@ class _DetailEpisodesState extends State<_DetailEpisodes> {
   int get _pages =>
       math.max(1, (_displayIndices.length + _perPage - 1) ~/ _perPage);
   bool get _enhanced =>
-      widget.cinematicPreferences?.cinematic ?? (widget.loadSeason != null);
+      _native?.episodeImages.isNotEmpty == true ||
+      (widget.cinematicPreferences?.cinematic ?? (widget.loadSeason != null));
+
+  bool get _needsEpisodeMetadata {
+    final native = _native;
+    if (native == null) return true;
+    return widget.loadSeason != null &&
+        _showRail &&
+        _episodes.any(
+          (e) =>
+              e.name.trim().isEmpty ||
+              _numberOnly.hasMatch(e.name.trim()) ||
+              !native.episodeImages.containsKey(e.url),
+        );
+  }
 
   TmdbSeriesIdentity? get _activeSeries => widget.movie?.kind == '电影'
       ? null
       : widget.movie?.episodeSeries ?? _series;
 
   bool get _showRail {
-    if (!_enhanced) return false;
-    if (_episodes.isEmpty) return true;
+    if (!_enhanced || _episodes.isEmpty) return false;
+    if (_native != null &&
+        (_episodes.length > 1 ||
+            _episodicType.hasMatch(
+              _playback.page.detail.item.typeName ?? '',
+            ))) {
+      return true;
+    }
     if (widget.movie?.kind == '电影') return false;
     return _activeSeries != null ||
         widget.movie?.kind == '剧集' ||
@@ -267,6 +302,10 @@ class _DetailEpisodesState extends State<_DetailEpisodes> {
     r'剧|动漫|综艺|动画|番剧|series|tv',
     caseSensitive: false,
   );
+  static final _numberOnly = RegExp(
+    r'^(?:第\s*[\d零〇一二两三四五六七八九十百]+\s*[集话話期回]|(?:episode|ep|e)?\s*\d+)$',
+    caseSensitive: false,
+  );
   static final _numberedEpisode = RegExp(
     r'第\s*[\d零〇一二两三四五六七八九十百]+\s*[集话話期回]|(?:^|[^a-z0-9])(?:s\d{1,2}[ ._-]*)?(?:episode|ep|e)\s*\d{1,4}(?!\d)',
     caseSensitive: false,
@@ -275,6 +314,7 @@ class _DetailEpisodesState extends State<_DetailEpisodes> {
   @override
   void initState() {
     super.initState();
+    _descending = _viewState?._descending ?? false;
     _resolveSeries();
     _updateSeason();
     _selectInitialPage();
@@ -297,8 +337,16 @@ class _DetailEpisodesState extends State<_DetailEpisodes> {
         widget.cinematicPreferences != oldWidget.cinematicPreferences ||
         (widget.loadSeason == null) != (oldWidget.loadSeason == null) ||
         (widget.loadSeries == null) != (oldWidget.loadSeries == null);
-    if (scopeChanged) _resolveSeries();
-    if (lineChanged || widget.movie != oldWidget.movie || scopeChanged) {
+    final previous = oldWidget.playback.page.nativeDetail;
+    final nativeChanged =
+        _native != null &&
+        (lineChanged || _native?.episodeImages != previous?.episodeImages);
+    if (scopeChanged || nativeChanged) _resolveSeries();
+    if (lineChanged ||
+        widget.movie != oldWidget.movie ||
+        scopeChanged ||
+        nativeChanged ||
+        _native?.seasonNumbers != previous?.seasonNumbers) {
       _updateSeason(reset: scopeChanged);
     }
     if (lineChanged) _selectInitialPage();
@@ -309,7 +357,12 @@ class _DetailEpisodesState extends State<_DetailEpisodes> {
     _seriesCancel = null;
     _series = null;
     final load = widget.loadSeries;
-    if (!_enhanced || load == null) return;
+    if (!_enhanced ||
+        load == null ||
+        !_needsEpisodeMetadata ||
+        (_native != null && widget.movie?.episodeSeries != null)) {
+      return;
+    }
     final cancel = _seriesCancel = CancelToken();
     unawaited(_loadSeries(load, cancel));
   }
@@ -332,12 +385,14 @@ class _DetailEpisodesState extends State<_DetailEpisodes> {
 
   void _updateSeason({bool reset = false}) {
     final series = _activeSeries;
-    final load = widget.loadSeason;
+    final load = _needsEpisodeMetadata ? widget.loadSeason : null;
     _numbers = _showRail && _episodes.isNotEmpty
         ? _DetailEpisodeNumbers.forLine(
             _playback.page.detail.item.name,
             _playback.sources[widget.source],
             series?.seasonNumbers ?? const [],
+            seasonNumber:
+                _native?.seasonNumbers[_playback.sources[widget.source].name],
           )
         : _DetailEpisodeNumbers.empty;
     final validPage = _page.clamp(0, _pages - 1);
@@ -397,6 +452,13 @@ class _DetailEpisodesState extends State<_DetailEpisodes> {
   }
 
   void _selectInitialPage() {
+    final state = _viewState;
+    if (state != null &&
+        state._selectedSource(_playback.sources) == widget.source &&
+        state._page != null) {
+      _page = state._page!.clamp(0, _pages - 1);
+      return;
+    }
     final initial = _playback.initialIndex(widget.source);
     final position = initial == null ? -1 : _displayIndices.indexOf(initial);
     _page = position < 0
@@ -404,6 +466,12 @@ class _DetailEpisodesState extends State<_DetailEpisodes> {
         : position ~/ _perPage;
     _revealSelectedRange();
   }
+
+  void _rememberPage() => _viewState?._select(
+    _playback.sources[widget.source].name,
+    page: _page,
+    descending: _descending,
+  );
 
   void _revealSelectedLine() =>
       _revealHorizontal(_sourceScroll, () => _lineKeys[widget.source]);
@@ -448,15 +516,25 @@ class _DetailEpisodesState extends State<_DetailEpisodes> {
     final count = _episodes.length;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
-      spacing: AppSpacing.sm,
+      spacing: context.isGlass ? 13 : AppSpacing.sm,
       children: [
         _lineAndControls(),
-        if (_showRail) const SizedBox(height: AppSpacing.sm),
+        if (_showRail && !context.isGlass)
+          const SizedBox(height: AppSpacing.sm),
         if (_pages > 1) _pagination(),
-        if (_showRail)
+        if (count == 0)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
+            child: Text(
+              '该播放源暂无选集',
+              style: TextStyle(
+                color: context.palette.t3,
+                fontSize: AppType.label,
+              ),
+            ),
+          )
+        else if (_showRail)
           _rail()
-        else if (count == 0)
-          const Text('该播放源暂无选集')
         else
           _grid(),
       ],
@@ -474,6 +552,7 @@ class _DetailEpisodesState extends State<_DetailEpisodes> {
           Text(
             '共 ${_displayIndices.length} 集',
             key: const ValueKey('detail-episode-count'),
+            style: const TextStyle(fontFeatures: AppType.numbers),
           ),
           if (_episodes.length > 1) _orderControl(),
         ],
@@ -483,7 +562,9 @@ class _DetailEpisodesState extends State<_DetailEpisodes> {
         spacing: AppSpacing.md,
         children: [
           Text(
-            '线路',
+            _playback.page.detail.item.sourceType == VodSourceType.emby
+                ? (_playback.sources.first.name == 'Emby' ? '来源' : '选季')
+                : '线路',
             style: TextStyle(
               color: context.palette.t2,
               fontSize: AppType.label,
@@ -493,11 +574,14 @@ class _DetailEpisodesState extends State<_DetailEpisodes> {
             child: HorizontalScrollArea(
               controller: _sourceScroll,
               child: SingleChildScrollView(
+                key: _viewState == null
+                    ? null
+                    : const PageStorageKey('seasons'),
                 controller: _sourceScroll,
                 scrollDirection: Axis.horizontal,
                 dragStartBehavior: DragStartBehavior.down,
                 child: Row(
-                  spacing: AppSpacing.sm,
+                  spacing: context.isGlass ? 10 : AppSpacing.sm,
                   children: [
                     for (final (i, source) in _playback.sources.indexed)
                       _line(i, source),
@@ -522,7 +606,28 @@ class _DetailEpisodesState extends State<_DetailEpisodes> {
             );
     },
   );
+  void _changeOrder(bool descending) => setState(() {
+    _descending = descending;
+    _page = descending ? _pages - 1 : 0;
+    _rememberPage();
+    _revealSelectedRange();
+  });
+
   Widget _orderControl() {
+    if (context.isGlass) {
+      return Semantics(
+        container: true,
+        label: '选集顺序',
+        child: CurtainSegmented<bool>(
+          options: const [
+            CurtainOption(value: false, label: '正序'),
+            CurtainOption(value: true, label: '倒序'),
+          ],
+          value: _descending,
+          onChanged: _changeOrder,
+        ),
+      );
+    }
     final p = context.palette;
     return Semantics(
       container: true,
@@ -561,11 +666,7 @@ class _DetailEpisodesState extends State<_DetailEpisodes> {
                 ? 'curtain-detail-order-desc'
                 : 'curtain-detail-order-asc',
           ),
-          onPressed: () => setState(() {
-            _descending = descending;
-            _page = descending ? _pages - 1 : 0;
-            _revealSelectedRange();
-          }),
+          onPressed: () => _changeOrder(descending),
           style: TextButton.styleFrom(
             animationDuration: Duration.zero,
             minimumSize: const Size(32, 32),
@@ -596,23 +697,30 @@ class _DetailEpisodesState extends State<_DetailEpisodes> {
       (i) => _descending ? _pages - 1 - i : i,
     );
     return HorizontalScrollArea(
+      key: _viewState == null ? null : const PageStorageKey('ranges'),
       controller: _rangeScroll,
       child: SingleChildScrollView(
         key: const ValueKey('curtain-detail-range'),
         controller: _rangeScroll,
         scrollDirection: Axis.horizontal,
         child: Row(
-          spacing: AppSpacing.sm,
+          spacing: context.isGlass ? 2 : AppSpacing.sm,
           children: [
             for (final p in order)
               FocusOutline(
                 key: _rangeKeys.putIfAbsent(p, GlobalKey.new),
-                radius: AppRadii.sm,
+                radius: context.isGlass ? AppRadii.pill : AppRadii.sm,
                 child: ChoiceChip(
+                  shape: context.isGlass ? const StadiumBorder() : null,
+                  backgroundColor: context.isGlass
+                      ? GlassTokens.wash(context)
+                      : null,
+                  selectedColor: context.isGlass ? context.palette.wash : null,
                   label: Text(range(p)),
                   selected: p == _page,
                   onSelected: (_) => setState(() {
                     _page = p;
+                    _rememberPage();
                     _revealSelectedRange();
                   }),
                   materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -646,9 +754,11 @@ class _DetailEpisodesState extends State<_DetailEpisodes> {
           child: OutlinedButton(
             style: OutlinedButton.styleFrom(
               shape: const StadiumBorder(),
-              minimumSize: const Size(48, 36),
+              minimumSize: Size(48, context.isGlass ? 38 : 36),
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              backgroundColor: selected ? p.wash : Colors.transparent,
+              backgroundColor: selected
+                  ? p.wash
+                  : (context.isGlass ? p.s1 : Colors.transparent),
               foregroundColor: selected ? p.ink : p.t2,
               disabledForegroundColor: p.t3,
               side: BorderSide(
@@ -658,7 +768,10 @@ class _DetailEpisodesState extends State<_DetailEpisodes> {
                     ? Color.lerp(p.ink, p.wash, .5)!
                     : p.lineStrong,
               ),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              padding: EdgeInsets.symmetric(
+                horizontal: context.isGlass ? 17 : 12,
+                vertical: 4,
+              ),
             ),
             onPressed: empty ? null : () => widget.onSource(i),
             child: Semantics(
@@ -718,7 +831,18 @@ class _DetailEpisodesState extends State<_DetailEpisodes> {
     return _DetailEpisodeRail(
       key: ValueKey((widget.source, _page, _descending, initial)),
       initialIndex: initial,
-      emptySkeletonCount: _episodes.isEmpty ? 5 : 0,
+      initialOffset:
+          _viewState?._selectedSource(_playback.sources) == widget.source &&
+              _viewState?._page == _page
+          ? _viewState?._episodeOffset
+          : null,
+      onScroll: _viewState == null
+          ? null
+          : (offset) {
+              _rememberPage();
+              _viewState?._episodeOffset = offset;
+            },
+      emptySkeletonCount: 0,
       stillImage: widget.stillImage,
       entries: [
         for (final i in _pageIndices())
@@ -738,19 +862,28 @@ class _DetailEpisodesState extends State<_DetailEpisodes> {
     final tmdb = matched?.metadata;
     final number =
         matched?.number ?? _numbers.numbers.elementAtOrNull(index)?.number;
-    var label = _firstText([tmdb?.name, episode.name]) ?? '';
-    if (number != null &&
-        RegExp(
-          r'^(?:第\s*[\d零〇一二两三四五六七八九十百]+\s*[集话話期回]|(?:episode|ep|e)?\s*\d+)$',
-          caseSensitive: false,
-        ).hasMatch(label.trim())) {
+    var label =
+        _firstText([
+          if (_native != null && !_numberOnly.hasMatch(episode.name.trim()))
+            episode.name,
+          tmdb?.name,
+          episode.name,
+        ]) ??
+        '';
+    if (number != null && _numberOnly.hasMatch(label.trim())) {
       label = '';
     }
     return (
       index: index,
       number: number,
       label: label,
+      sizeLabel: _native == null
+          ? episode.fileSizeLabel
+          : episodeSizeLabel(_native?.episodeSizeBytes?.call(episode.url)),
+      includesNumber: _native != null && _numberedEpisode.hasMatch(label),
       still: _artworkUrl(tmdb?.still),
+      nativeImage: _native?.episodeImages[episode.url],
+      played: _native?.episodePlayed?.call(episode.url) ?? false,
       poster: widget.poster,
       current: current,
       record: record,
@@ -760,11 +893,18 @@ class _DetailEpisodesState extends State<_DetailEpisodes> {
 
   Widget _grid() => LayoutBuilder(
     builder: (context, box) {
-      final font = MediaQuery.textScalerOf(context).scale(AppType.label);
-      const gap = AppSpacing.sm;
-      final columns = ((box.maxWidth + gap) / (font * 6.4 + gap)).floor().clamp(
+      final glass = context.isGlass;
+      final font = MediaQuery.textScalerOf(
+        context,
+      ).scale(glass ? 14 : AppType.label);
+      final gap = glass ? 10.0 : AppSpacing.sm;
+      final compact = glass && MediaQuery.sizeOf(context).width <= 575;
+      final minWidth = glass
+          ? (compact ? 64 : 88) * math.max(1.0, font / 14)
+          : font * 6.4;
+      final columns = ((box.maxWidth + gap) / (minWidth + gap)).floor().clamp(
         1,
-        12,
+        compact ? 4 : (glass ? _perPage : 12),
       );
       final watched = _playback.watchedOn(widget.source);
       final current = _playback.current;
@@ -780,7 +920,10 @@ class _DetailEpisodesState extends State<_DetailEpisodes> {
                   ((box.maxWidth - gap * (columns - 1)) / columns * 100)
                       .floorToDouble() /
                   100,
-              height: math.max(40, (font * 2.4 + 8).ceilToDouble()),
+              height: math.max(
+                glass ? 46 : 40,
+                (font * 2.4 + 8).ceilToDouble(),
+              ),
               child: _DetailEpisodeButton(
                 key: ValueKey('detail-episode-$i'),
                 label: _episodes[i].name,
@@ -829,7 +972,9 @@ class _DetailEpisodeButton extends StatelessWidget {
         : partial
         ? Icons.history_rounded
         : null;
-    return FocusOutline(
+    final glass = context.isGlass;
+    final button = FocusOutline(
+      radius: glass ? 14 : AppRadii.sm,
       child: Tooltip(
         message: '$status：$label',
         excludeFromSemantics: true,
@@ -841,18 +986,28 @@ class _DetailEpisodeButton extends StatelessWidget {
               minimumSize: Size.zero,
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
-              backgroundColor: current ? p.wash : p.s2,
+              backgroundColor: current
+                  ? p.wash
+                  : (glass ? GlassTokens.wash(context) : p.s2),
               foregroundColor: current
                   ? p.ink
                   : finished
                   ? p.t3
                   : p.t1,
-              side: BorderSide(color: current ? p.ink : p.lineStrong),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(AppRadii.sm),
+              side: BorderSide(
+                color: current
+                    ? p.ink
+                    : glass
+                    ? p.line
+                    : p.lineStrong,
               ),
-              textStyle: const TextStyle(
-                fontSize: AppType.label,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(glass ? 14 : AppRadii.sm),
+              ),
+              textStyle: TextStyle(
+                fontFamily: glass ? AppType.family : null,
+                fontFamilyFallback: glass ? AppType.fallback : null,
+                fontSize: glass ? 14 : AppType.label,
                 fontWeight: FontWeight.w600,
                 height: 1.15,
               ),
@@ -881,5 +1036,38 @@ class _DetailEpisodeButton extends StatelessWidget {
         ),
       ),
     );
+    return glass ? _episodeProgress(context, record, button) : button;
   }
+}
+
+Widget _episodeProgress(
+  BuildContext context,
+  HistoryRecord? record,
+  Widget child,
+) {
+  if (record == null || record.durationMs <= 0 || record.progress <= 0) {
+    return child;
+  }
+  return Stack(
+    children: [
+      child,
+      Positioned(
+        left: 9,
+        right: 9,
+        bottom: 2,
+        child: IgnorePointer(
+          child: ExcludeSemantics(
+            child: LinearProgressIndicator(
+              value: record.isFinished ? 1 : record.progress,
+              color: context.palette.ink,
+              backgroundColor: Colors.transparent,
+              minHeight: 3,
+              stopIndicatorRadius: 0,
+              borderRadius: BorderRadius.circular(3),
+            ),
+          ),
+        ),
+      ),
+    ],
+  );
 }

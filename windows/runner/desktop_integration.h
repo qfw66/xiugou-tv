@@ -70,6 +70,14 @@ struct DesktopWindowState {
   bool visible = false;
   bool minimized = false;
   bool foreground = false;
+  bool operator==(const DesktopWindowState& other) const {
+    return visible == other.visible &&
+           minimized == other.minimized &&
+           foreground == other.foreground;
+  }
+  bool operator!=(const DesktopWindowState& other) const {
+    return !(*this == other);
+  }
 };
 
 class DesktopIntegration {
@@ -115,11 +123,12 @@ class DesktopIntegration {
   DesktopTrayStatus tray_status_;
   std::map<std::string, ActiveHotkey> hotkeys_;
   std::optional<DWORD> hotkey_cleanup_error_;
+  mutable std::optional<DesktopWindowState> last_emitted_state_;
   DesktopTrayStatus RebuildTray(bool explorer_restarted);
   void RemoveTray();
   void CaptureWindowPlacement();
   void Emit(const flutter::EncodableMap& event) const;
-  void EmitWindowState() const;
+  void EmitWindowState(bool force = false) const;
   void OpenTrayMenu();
   bool MapChord(const DesktopHotkeyBinding& binding, UINT* key, UINT* modifiers) const;
 };

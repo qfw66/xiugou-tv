@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../theme/app_palette.dart';
+import '../../theme/liquid_glass.dart';
 import '../../theme/app_tokens.dart';
 import '../widgets/focus_ring.dart';
 
@@ -37,14 +38,16 @@ class CurtainButton extends StatelessWidget {
     final filled =
         variant == CurtainButtonVariant.primary ||
         variant == CurtainButtonVariant.danger;
+    final lens = context.isGlass && (enabled || loading) &&
+        (variant == CurtainButtonVariant.primary || variant == CurtainButtonVariant.secondary);
     final foreground = switch (variant) {
-      CurtainButtonVariant.primary => p.onAccent,
+      CurtainButtonVariant.primary => lens ? GlassTokens.leadInk : p.onAccent,
       CurtainButtonVariant.danger => p.onDanger,
       CurtainButtonVariant.text => p.ink,
       CurtainButtonVariant.secondary => p.t1,
     };
     final background = switch (variant) {
-      CurtainButtonVariant.primary => p.accent,
+      CurtainButtonVariant.primary => lens ? const Color(0xFFF4F6FA) : p.accent,
       CurtainButtonVariant.danger => p.dangerFill,
       CurtainButtonVariant.secondary => p.s2,
       CurtainButtonVariant.text => Colors.transparent,
@@ -54,7 +57,7 @@ class CurtainButton extends StatelessWidget {
       CurtainButtonSize.regular => 36.0,
       CurtainButtonSize.large => 44.0,
     };
-    return FocusOutline(
+    final button = FocusOutline(
       radius: AppRadii.pill,
       color: p.focus,
       child: TextButton(
@@ -65,9 +68,12 @@ class CurtainButton extends StatelessWidget {
           animationDuration: Duration.zero,
           minimumSize: WidgetStatePropertyAll(Size(height, height)),
           padding: WidgetStatePropertyAll(
-            EdgeInsets.symmetric(
-              horizontal: size == CurtainButtonSize.small ? 12 : 16,
-              vertical: size == CurtainButtonSize.small ? 5 : 8,
+            EdgeInsets.fromLTRB(
+              (size == CurtainButtonSize.small ? 12 : 16) -
+                  (icon != null || loading ? 2 : 0),
+              size == CurtainButtonSize.small ? 5 : 8,
+              size == CurtainButtonSize.small ? 12 : 16,
+              size == CurtainButtonSize.small ? 5 : 8,
             ),
           ),
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -75,7 +81,7 @@ class CurtainButton extends StatelessWidget {
           side: WidgetStatePropertyAll(
             BorderSide(
               color: variant == CurtainButtonVariant.secondary
-                  ? p.lineStrong
+                  ? p.ctl
                   : Colors.transparent,
             ),
           ),
@@ -91,11 +97,11 @@ class CurtainButton extends StatelessWidget {
                   )
                 : p.wash,
             WidgetState.hovered: variant == CurtainButtonVariant.primary
-                ? p.accentHover
+                ? (lens ? Colors.white : p.accentHover)
                 : filled
                 ? background
                 : p.s3,
-            WidgetState.any: background,
+            WidgetState.any: lens ? Colors.transparent : background,
           }),
           overlayColor: const WidgetStatePropertyAll(Colors.transparent),
           textStyle: WidgetStatePropertyAll(
@@ -124,6 +130,12 @@ class CurtainButton extends StatelessWidget {
           ],
         ),
       ),
+    );
+    if (!lens) return button;
+    return LiquidGlass(
+      primary: variant == CurtainButtonVariant.primary,
+      interactive: enabled,
+      child: button,
     );
   }
 }

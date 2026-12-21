@@ -9,20 +9,59 @@ class _HomeRail extends StatefulWidget {
     required this.cardBuilder,
     this.landscape = false,
     this.onViewAll,
+    this.glass = false,
+    this.hasMore = false,
+    this.loadingMore = false,
+    this.onLoadMore,
   });
   final String title;
   final double gutter;
-  final bool landscape;
+  final bool landscape, glass, hasMore, loadingMore;
   final int count;
   final Widget Function(BuildContext, int, _HomeDecode) cardBuilder;
   final VoidCallback? onViewAll;
+  final VoidCallback? onLoadMore;
+
   @override
   State<_HomeRail> createState() => _HomeRailState();
 }
 
 class _HomeRailState extends State<_HomeRail> {
   final _scroll = ScrollController();
+  bool _pendingLoad = false;
+  double? _pendingAdvance;
 
+  @override
+  void didUpdateWidget(_HomeRail oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.count != oldWidget.count ||
+        widget.loadingMore != oldWidget.loadingMore ||
+        widget.hasMore != oldWidget.hasMore) {
+      _pendingLoad = false;
+    }
+    if (widget.count > oldWidget.count && _pendingAdvance != null) {
+      final delta = _pendingAdvance!;
+      _pendingAdvance = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _page(delta);
+      });
+    } else if (!widget.hasMore ||
+        (oldWidget.loadingMore && !widget.loadingMore)) {
+      _pendingAdvance = null;
+    }
+  }
+
+  void _requestMore({double? advanceStep}) {
+    if (!widget.hasMore ||
+        widget.loadingMore ||
+        _pendingLoad ||
+        widget.onLoadMore == null) {
+      return;
+    }
+    _pendingLoad = true;
+    if (advanceStep != null) _pendingAdvance = advanceStep;
+    widget.onLoadMore!();
+  }
   void _page(double delta) {
     if (!_scroll.hasClients) return;
     final target = (_scroll.offset + delta).clamp(
@@ -51,24 +90,34 @@ class _HomeRailState extends State<_HomeRail> {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, bounds) {
-      const gap = AppSpacing.lg;
-      final available = bounds.maxWidth - 2 * widget.gutter;
-      final targetWidth = widget.landscape ? 224 : 156;
-      final columns = math.max(
-        1,
-        ((available + gap) / (targetWidth + gap)).round(),
-      );
-      final w = (available - (columns - 1) * gap) / columns;
-      final maxScroll = (widget.count - columns) * (w + gap);
-      final imageHeight = w * (widget.landscape ? 9 / 16 : 8 / 5);
-      // Upper bound of the rounded column grid. Resize the card, not its decoder.
-      final decodeWidth = (targetWidth + gap) * 1.5 - gap;
+      final width = bounds.maxWidth;
+      final gap = widget.glass ? GlassTokens.gap(width) : AppSpacing.lg;
+      final available = width - 2 * widget.gutter;
+      final targetWidth = widget.landscape ? 224.0 : 156.0;
+      final columns = widget.glass
+          ? GlassTokens.columns(width, wide: widget.landscape)
+          : math.max(1, ((available + gap) / (targetWidth + gap)).round());
+      final cardWidth = (available - (columns - 1) * gap) / columns;
+      final maxScroll = (widget.count - columns) * (cardWidth + gap);
+      final ratio = widget.landscape
+          ? 9 / 16
+          : widget.glass
+          ? 3 / 2
+          : 8 / 5;
+      final imageHeight = cardWidth * ratio;
+      final decodeWidth = widget.glass
+          ? cardWidth
+          : (targetWidth + gap) * 1.5 - gap;
       final decode = _homeDecodeFor(
         context,
-        Size(decodeWidth, decodeWidth * (widget.landscape ? 9 / 16 : 8 / 5)),
+        Size(decodeWidth, decodeWidth * ratio),
         cover: true,
       );
-      final captionHeight = _captionExtent(context);
+      final captionHeight = widget.glass
+          ? (widget.count > 0
+                ? _GlassCardData(width, '').captionHeight(context)
+                : 0.0)
+          : _captionExtent(context);
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -77,6 +126,14 @@ class _HomeRailState extends State<_HomeRail> {
             child: Row(
               spacing: AppSpacing.md,
               children: [
+                if (widget.glass && widget.landscape)
+                  ExcludeSemantics(
+                    child: Icon(
+                      Icons.history_rounded,
+                      size: 22,
+                      color: context.palette.ink,
+                    ),
+                  ),
                 Expanded(
                   child: Semantics(
                     header: true,
@@ -86,8 +143,10 @@ class _HomeRailState extends State<_HomeRail> {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: context.palette.t1,
-                        fontSize: AppType.h2,
-                        height: 1.33,
+                        fontSize: widget.glass
+                            ? (width * .0156).clamp(20.0, 30.0)
+                            : AppType.h2,
+                        height: widget.glass ? 1.32 : 1.33,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
@@ -101,12 +160,13 @@ class _HomeRailState extends State<_HomeRail> {
                     onTap: widget.onViewAll,
                     child: _HomeMore(onTap: widget.onViewAll!),
                   ),
-                if (maxScroll > 0)
+                if (maxScroll > 0 || widget.hasMore)
                   ListenableBuilder(
                     listenable: _scroll,
                     builder: (context, _) {
                       final offset = _scroll.hasClients ? _scroll.offset : 0.0;
-                      final step = (w + gap) * columns;
+                      final step = (cardWidth + gap) * columns;
+                      final canAdvance = offset < maxScroll - .5;
                       return Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -118,11 +178,19 @@ class _HomeRailState extends State<_HomeRail> {
                           ),
                           const SizedBox(width: AppSpacing.xs),
                           _HomeIcon(
-                            tooltip: '向右滚动',
+                            tooltip: canAdvance ? '向右滚动' : '加载更多',
                             icon: Icons.chevron_right_rounded,
                             size: 32,
-                            onTap: offset < maxScroll - .5
-                                ? () => _page(step)
+                            onTap: canAdvance
+                                ? () {
+                                    _page(step);
+                                    if (offset + step >=
+                                        maxScroll - (cardWidth + gap) * 2) {
+                                      _requestMore();
+                                    }
+                                  }
+                                : widget.hasMore && !widget.loadingMore
+                                ? () => _requestMore(advanceStep: step)
                                 : null,
                           ),
                         ],
@@ -132,7 +200,9 @@ class _HomeRailState extends State<_HomeRail> {
               ],
             ),
           ),
-          const SizedBox(height: AppSpacing.xs),
+          SizedBox(
+            height: widget.glass ? (width >= 1600 ? 12 : 6) : AppSpacing.xs,
+          ),
           if (widget.count == 0)
             Padding(
               padding: EdgeInsets.symmetric(
@@ -163,27 +233,42 @@ class _HomeRailState extends State<_HomeRail> {
             )
           else
             SizedBox(
-              height: imageHeight + captionHeight + 18,
-              child: ListView.builder(
-                key: PageStorageKey(('home-rail-offset', widget.key)),
-                controller: _scroll,
-                scrollDirection: Axis.horizontal,
-                primary: false,
-                // 固定步长，未布局的末页与已布局的首屏使用同一滚动范围。
-                itemExtent: w + gap,
-                padding: EdgeInsets.fromLTRB(
-                  widget.gutter,
-                  8,
-                  math.max(0.0, widget.gutter - gap),
-                  10,
-                ),
-                itemCount: widget.count,
-                addSemanticIndexes: false,
-                itemBuilder: (context, i) => Padding(
-                  padding: const EdgeInsets.only(right: gap),
-                  child: IndexedSemantics(
-                    index: i,
-                    child: widget.cardBuilder(context, i, decode),
+              height: imageHeight + captionHeight + (widget.glass ? 16 : 18),
+              child: NotificationListener<ScrollNotification>(
+                onNotification: (notification) {
+                  if (notification.metrics.axis == Axis.horizontal &&
+                      (notification is ScrollUpdateNotification ||
+                          notification is ScrollEndNotification) &&
+                      notification.metrics.extentAfter <=
+                          (cardWidth + gap) * 2) {
+                    _requestMore();
+                  }
+                  return false;
+                },
+                child: ListView.builder(
+                  key: PageStorageKey(('home-rail-offset', widget.key)),
+                  controller: _scroll,
+                  scrollDirection: Axis.horizontal,
+                  primary: false,
+                  itemExtent: cardWidth + gap,
+                  padding: EdgeInsets.fromLTRB(
+                    widget.gutter,
+                    widget.glass ? 6 : 8,
+                    math.max(0.0, widget.gutter - gap),
+                    10,
+                  ),
+                  itemCount: widget.count + (widget.loadingMore ? 1 : 0),
+                  addSemanticIndexes: false,
+                  itemBuilder: (context, i) => Padding(
+                    padding: EdgeInsets.only(right: gap),
+                    child: i == widget.count
+                        ? _HomeRailLoadingTile(imageHeight: imageHeight)
+                        : IndexedSemantics(
+                            index: i,
+                            child: _PosterAnchor(
+                              child: widget.cardBuilder(context, i, decode),
+                            ),
+                          ),
                   ),
                 ),
               ),
@@ -192,6 +277,50 @@ class _HomeRailState extends State<_HomeRail> {
       );
     },
   );
+}
+
+class _HomeRailLoadingTile extends StatelessWidget {
+  const _HomeRailLoadingTile({required this.imageHeight});
+
+  final double imageHeight;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SizedBox(
+          height: imageHeight,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: p.s2.withValues(alpha: .6),
+              borderRadius: BorderRadius.circular(AppRadii.sm),
+            ),
+            child: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                spacing: 8,
+                children: [
+                  SizedBox.square(
+                    dimension: 20,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: p.t2,
+                    ),
+                  ),
+                  Text(
+                    '加载更多…',
+                    style: TextStyle(fontSize: AppType.caption, color: p.t2),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 class _HomeCard extends StatefulWidget {
@@ -206,6 +335,8 @@ class _HomeCard extends StatefulWidget {
     this.score,
     this.progress,
     this.titleLeading,
+    this.glassData,
+    this.tags,
   });
   final String title, subtitle, action;
   final IconData icon;
@@ -214,6 +345,8 @@ class _HomeCard extends StatefulWidget {
   final String? score;
   final double? progress;
   final VoidCallback onTap;
+  final _GlassCardData? glassData;
+  final EmbyPosterTags? tags;
 
   @override
   State<_HomeCard> createState() => _HomeCardState();
@@ -237,12 +370,14 @@ class _HomeMore extends StatelessWidget {
       onPressed: onTap,
       style: TextButton.styleFrom(
         foregroundColor: context.palette.t2,
-        textStyle: const TextStyle(
-          fontSize: AppType.label,
-          fontWeight: FontWeight.w500,
-        ),
+        textStyle: context.isGlass
+            ? Theme.of(context).textTheme.labelLarge?.copyWith(fontSize: 14)
+            : const TextStyle(
+                fontSize: AppType.label,
+                fontWeight: FontWeight.w500,
+              ),
         padding: const EdgeInsets.only(left: 10, right: 6),
-        minimumSize: const Size(32, 32),
+        minimumSize: Size(32, context.isGlass ? 36 : 32),
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       ),
       child: const Row(
@@ -280,7 +415,7 @@ class _HomeCardState extends State<_HomeCard> {
       button: true,
       excludeSemantics: true,
       label: '${widget.action} ${widget.title}',
-      value: widget.subtitle,
+      value: _taggedSubtitle(widget.tags, widget.subtitle),
       onTap: widget.onTap,
       child: InkWell(
         onTap: widget.onTap,
@@ -289,162 +424,180 @@ class _HomeCardState extends State<_HomeCard> {
         onFocusChange: (v) => setState(() => _focus = v),
         overlayColor: const WidgetStatePropertyAll(Colors.transparent),
         mouseCursor: SystemMouseCursors.click,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Expanded(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  borderRadius: radius,
-                  boxShadow: AppShadows.level1(Theme.of(context).brightness),
-                ),
-                child: CustomPaint(
-                  foregroundPainter: active ? _InnerRing(p.focus) : null,
-                  child: ClipRRect(
-                    borderRadius: radius,
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        AnimatedScale(
-                          scale: _hover && !AppMotion.reduced(context)
-                              ? 1.03
-                              : 1,
-                          duration: AppMotion.durationOf(
-                            context,
-                            _hover ? AppMotion.enter : AppMotion.exit,
-                          ),
-                          curve: AppMotion.ease,
-                          child: widget.artwork,
-                        ),
-                        if (active)
-                          Center(
-                            child: DecoratedBox(
-                              decoration: const BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: AppOverlay.foreground,
-                              ),
-                              child: SizedBox.square(
-                                dimension: 44,
-                                child: Icon(
-                                  widget.icon,
-                                  color: AppOverlay.ink,
-                                  size: 20,
-                                ),
-                              ),
-                            ),
-                          ),
-                        if (active && widget.score?.isNotEmpty == true)
-                          Positioned(
-                            top: AppSpacing.sm,
-                            right: AppSpacing.sm,
-                            child: Align(
-                              alignment: Alignment.centerRight,
-                              child: DecoratedBox(
-                                decoration: BoxDecoration(
-                                  color: AppOverlay.chip,
-                                  borderRadius: BorderRadius.circular(
-                                    AppRadii.xs,
-                                  ),
-                                ),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 2,
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      const Icon(
-                                        Icons.star_rounded,
-                                        color: AppOverlay.star,
-                                        size: 14,
-                                      ),
-                                      const SizedBox(width: 3),
-                                      Flexible(
-                                        child: Text(
-                                          widget.score!,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            color: AppOverlay.foreground,
-                                            fontSize: AppType.caption,
-                                            fontFeatures: AppType.numbers,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        if (progress != null)
-                          Positioned(
-                            left: 0,
-                            right: 0,
-                            bottom: 0,
-                            child: LinearProgressIndicator(
-                              value: progress,
-                              minHeight: 3,
-                              color: p.ink,
-                              backgroundColor: AppOverlay.track,
-                              stopIndicatorRadius: 0,
-                              borderRadius: BorderRadius.zero,
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            SizedBox(
-              height: captionHeight,
-              child: Padding(
-                padding: const EdgeInsets.only(top: AppSpacing.sm),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        if (widget.titleLeading case final leading?) leading,
-                        Expanded(
-                          child: Text(
-                            widget.title,
-                            strutStyle: _homeCardStrut(AppType.label, 1.4),
-                            textHeightBehavior: _homeImagePad,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: p.t1,
-                              fontWeight: FontWeight.w500,
-                              fontSize: AppType.label,
-                              height: 1.4,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    if (widget.subtitle.isNotEmpty)
-                      Text(
-                        widget.subtitle,
-                        strutStyle: _homeCardStrut(AppType.caption, 1.5),
-                        textHeightBehavior: _homeImagePad,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: p.t3,
-                          fontSize: AppType.caption,
-                          height: 1.5,
-                          fontFeatures: AppType.numbers,
+        child: widget.glassData != null
+            ? _GlassCardBody(widget, widget.glassData!, _hover, active)
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        borderRadius: radius,
+                        boxShadow: AppShadows.level1(
+                          Theme.of(context).brightness,
                         ),
                       ),
-                  ],
-                ),
+                      child: CustomPaint(
+                        foregroundPainter: active ? _InnerRing(p.focus) : null,
+                        child: ClipRRect(
+                          borderRadius: radius,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              AnimatedScale(
+                                scale: _hover && !AppMotion.reduced(context)
+                                    ? 1.03
+                                    : 1,
+                                duration: AppMotion.durationOf(
+                                  context,
+                                  _hover ? AppMotion.enter : AppMotion.exit,
+                                ),
+                                curve: AppMotion.ease,
+                                child: widget.artwork,
+                              ),
+                              if (active)
+                                Center(
+                                  child: DecoratedBox(
+                                    decoration: const BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: AppOverlay.foreground,
+                                    ),
+                                    child: SizedBox.square(
+                                      dimension: 44,
+                                      child: Icon(
+                                        widget.icon,
+                                        color: AppOverlay.ink,
+                                        size: 20,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              if (widget.tags case final tags?)
+                                Positioned(
+                                  top: AppSpacing.sm,
+                                  left: AppSpacing.sm,
+                                  child: tags,
+                                ),
+                              if (widget.score != null &&
+                                  widget.score!.trim().isNotEmpty &&
+                                  widget.score!.trim() != '0' &&
+                                  widget.score!.trim() != '0.0')
+                                Positioned(
+                                  top: AppSpacing.sm,
+                                  left: AppSpacing.sm,
+                                  right: AppSpacing.sm,
+                                  child: Align(
+                                    alignment: Alignment.centerRight,
+                                    child: DecoratedBox(
+                                      decoration: BoxDecoration(
+                                        color: AppOverlay.chip,
+                                        borderRadius: BorderRadius.circular(
+                                          AppRadii.xs,
+                                        ),
+                                      ),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                          vertical: 2,
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            const Icon(
+                                              Icons.star_rounded,
+                                              color: AppOverlay.star,
+                                              size: 14,
+                                            ),
+                                            const SizedBox(width: 3),
+                                            Flexible(
+                                              child: Text(
+                                                widget.score!,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  color: AppOverlay.foreground,
+                                                  fontSize: AppType.caption,
+                                                  fontFeatures: AppType.numbers,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              if (progress != null)
+                                Positioned(
+                                  left: 0,
+                                  right: 0,
+                                  bottom: 0,
+                                  child: LinearProgressIndicator(
+                                    value: progress,
+                                    minHeight: 3,
+                                    color: p.ink,
+                                    backgroundColor: AppOverlay.track,
+                                    stopIndicatorRadius: 0,
+                                    borderRadius: BorderRadius.zero,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  SizedBox(
+                    height: captionHeight,
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: AppSpacing.sm),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              if (widget.titleLeading case final leading?)
+                                leading,
+                              Expanded(
+                                child: Text(
+                                  widget.title,
+                                  strutStyle: _homeCardStrut(
+                                    AppType.label,
+                                    1.4,
+                                  ),
+                                  textHeightBehavior: _homeImagePad,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: p.t1,
+                                    fontWeight: FontWeight.w500,
+                                    fontSize: AppType.label,
+                                    height: 1.4,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (widget.subtitle.isNotEmpty)
+                            Text(
+                              widget.subtitle,
+                              strutStyle: _homeCardStrut(AppType.caption, 1.5),
+                              textHeightBehavior: _homeImagePad,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: p.t3,
+                                fontSize: AppType.caption,
+                                height: 1.5,
+                                fontFeatures: AppType.numbers,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
               ),
-            ),
-          ],
-        ),
       ),
     );
   }

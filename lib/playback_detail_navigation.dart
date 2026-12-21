@@ -4,10 +4,19 @@ final playbackDetailSiteRequestProvider = StateProvider<int>((ref) => 0);
 final playbackDetailSiteChangeProvider = StateProvider<SearchCancelToken?>((ref) => null);
 
 class _DetailSiteCandidates {
-  const _DetailSiteCandidates(this.configuration, this.target, this.candidates);
+  const _DetailSiteCandidates(
+    this.configuration,
+    this.target,
+    this.result,
+    this.allowedSiteKeys,
+    this.cachedAt,
+  );
   final VodConfig configuration;
   final VodItem target;
-  final List<CrossSiteDetailCandidate> candidates;
+  final CrossSiteDetailSearchResult result;
+  final Set<String> allowedSiteKeys;
+  final DateTime cachedAt;
+  List<CrossSiteDetailCandidate> get candidates => result.candidates;
 }
 
 void _stopPlayerForNavigation(WidgetRef ref) {
@@ -18,7 +27,6 @@ void _stopPlayerForNavigation(WidgetRef ref) {
   unawaited(ref.read(playerEngineProvider).stop());
   ref.read(activePlaySpecProvider.notifier).state = null;
   ref.read(liveEntryLoadingProvider.notifier).state = false;
-  ref.read(segmentsControllerProvider).clear();
   ref.read(danmakuSessionOverrideProvider.notifier).state = null;
   ref.read(episodeBrowseSourceIndexProvider.notifier).state = null;
   _playbackSessionEpoch++;
@@ -72,6 +80,7 @@ extension _PlaybackDetailNavigation on _DesktopMainViewState {
         if (!current()) return;
         _playbackOriginDetail = null;
         _playbackOriginSite = null;
+        _playbackOriginTmdbScope = null;
         _stopPlayerForNavigation(ref);
         returned = true;
       });

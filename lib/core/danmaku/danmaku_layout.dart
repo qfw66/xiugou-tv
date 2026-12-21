@@ -22,13 +22,13 @@ class DanmakuLayoutConfig {
     required this.height,
     this.lineHeight = 30,
     this.areaFraction = 0.75,
+    this.maxLines = 0,
     this.scrollDuration = 8.0,
     this.fixedDuration = 4.0,
     this.maxPerSecond = 12,
     this.gap = 24,
     this.accept,
   });
-
   /// 画布尺寸（逻辑像素）
   final double width;
   final double height;
@@ -39,6 +39,8 @@ class DanmakuLayoutConfig {
   /// 弹幕可占用的画面比例（自上而下），默认上 3/4
   final double areaFraction;
 
+  /// 固定显示行数：0 = 不限（按 [areaFraction] 计算）；> 0 时最多显示指定行数。
+  final int maxLines;
   /// 滚动弹幕从右边进到完全离开左边所用时间（秒，按 1x 播放计）
   final double scrollDuration;
 
@@ -54,8 +56,13 @@ class DanmakuLayoutConfig {
   /// 过滤（屏蔽规则）：返回 false 的弹幕不上屏、不占轨道与配额
   final bool Function(DanmakuItem item)? accept;
 
-  int get lanes => math.max(1, (height * areaFraction / lineHeight).floor());
-
+  int get lanes {
+    if (maxLines > 0) {
+      final fit = math.max(1, (height / lineHeight).floor());
+      return math.min(maxLines, fit);
+    }
+    return math.max(1, (height * areaFraction / lineHeight).floor());
+  }
   /// 滚动速度（像素 / 秒）：屏宽 + 一个典型文本宽度在 [scrollDuration] 内走完
   double speedFor(double textWidth) => (width + textWidth) / scrollDuration;
 }

@@ -78,6 +78,25 @@ class ConfigSnapshot {
       },
     );
   }
+  bool sameContentAs(ConfigSnapshot other) {
+    if (rawContent != other.rawContent ||
+        sourceKind != other.sourceKind ||
+        sourceLocation != other.sourceLocation ||
+        sourceIcon != other.sourceIcon ||
+        contentBaseUrl != other.contentBaseUrl ||
+        aggregate != other.aggregate ||
+        depotPath.length != other.depotPath.length ||
+        leaves.length != other.leaves.length) {
+      return false;
+    }
+    for (var i = 0; i < depotPath.length; i++) {
+      if (depotPath[i] != other.depotPath[i]) return false;
+    }
+    for (var i = 0; i < leaves.length; i++) {
+      if (!leaves[i].sameContentAs(other.leaves[i])) return false;
+    }
+    return true;
+  }
 
   Map<String, dynamic> toJson() => {
     'version': aggregate ? 2 : 1,

@@ -90,6 +90,11 @@ class AppPalette extends ThemeExtension<AppPalette> {
   Color get playerText => semanticOverrides['playerText'] ?? (classic
       ? (_light ? const Color(0xFF1B1B22) : Colors.white)
       : AppOverlay.foreground);
+  Color get playerMenu => classic
+      ? raised
+      : ThemeData.estimateBrightnessForColor(playerChrome) == Brightness.light
+      ? pop
+      : AppPalette.dark.pop;
   Color get glassBorder => semanticOverrides['glassBorder'] ?? (classic
       ? (_light ? const Color(0x12000000) : const Color(0x1FFFFFFF)) : lineStrong);
   Color get sidebarBackground => semanticOverrides['sidebarBackground'] ??
@@ -178,7 +183,7 @@ class AppPalette extends ThemeExtension<AppPalette> {
     ink: Color(0xFF94A3B8),
     wash: Color(0xFF232632),
     danger: Color(0xFFF05252),
-    dangerFill: Color(0xFFF05252),
+    dangerFill: Color(0xFFD32F2F),
     onDanger: Colors.white,
     success: Color(0xFF4CAF50),
     warning: Color(0xFFFFB300),
@@ -217,6 +222,64 @@ class AppPalette extends ThemeExtension<AppPalette> {
     sourceInputSelection: Color(0xFF6688CC),
   );
 
+  static const liquidGlassDark = AppPalette(
+    brightness: Brightness.dark,
+    bg: Color(0xFF0A0C10),
+    s1: Color(0x7A1C2029),
+    s2: Color(0xB8212631),
+    s3: Color(0xD42A303E),
+    pop: Color(0xF5151820),
+    raise: Color(0xE8242934),
+    line: Color(0x22FFFFFF),
+    lineStrong: Color(0x47FFFFFF),
+    ctl: Color(0xFF8B95A5),
+    t1: Color(0xFFF6F7F9),
+    t2: Color(0xFFC0C6D0),
+    t3: Color(0xFF9AA3B2),
+    accent: Color(0xFF60A5FA),
+    accentHover: Color(0xFF93C5FD),
+    onAccent: Color(0xFF081426),
+    ink: Color(0xFF82B8FF),
+    wash: Color(0x2660A5FA),
+    danger: Color(0xFFFF8F96),
+    dangerFill: Color(0xFFC93542),
+    onDanger: Colors.white,
+    success: Color(0xFF5DD8A0),
+    warning: Color(0xFFFFCA6B),
+    live: Color(0xFFFF5A67),
+    scrim: Color(0x9405070B),
+    sourceInputSelection: Color(0xFF2D5B8E),
+  );
+
+  static const liquidGlassLight = AppPalette(
+    brightness: Brightness.light,
+    bg: Color(0xFFF4F5F8),
+    s1: Color(0xC2FFFFFF),
+    s2: Color(0xE6F8F9FB),
+    s3: Color(0xF5FFFFFF),
+    pop: Color(0xFAFFFFFF),
+    raise: Color(0xF2FFFFFF),
+    line: Color(0x24161B26),
+    lineStrong: Color(0x47161B26),
+    ctl: Color(0xFF646E7E),
+    t1: Color(0xFF11141A),
+    t2: Color(0xFF474F5E),
+    t3: Color(0xFF565F70),
+    accent: Color(0xFF0A66D6),
+    accentHover: Color(0xFF0854B2),
+    onAccent: Colors.white,
+    ink: Color(0xFF0A66D6),
+    wash: Color(0x1E0A66D6),
+    danger: Color(0xFFB3262E),
+    dangerFill: Color(0xFFC8323D),
+    onDanger: Colors.white,
+    success: Color(0xFF156E49),
+    warning: Color(0xFF8A5600),
+    live: Color(0xFFC82D39),
+    scrim: Color(0x700A0C10),
+    sourceInputSelection: Color(0xFF7CA7DF),
+  );
+
   static AppPalette forProfile(
     AppearanceProfile profile,
     Brightness brightness,
@@ -225,6 +288,8 @@ class AppPalette extends ThemeExtension<AppPalette> {
     (AppearanceProfile.classic, Brightness.light) => classicLight,
     (AppearanceProfile.popular, Brightness.dark) => dark,
     (AppearanceProfile.popular, Brightness.light) => light,
+    (AppearanceProfile.liquidGlass, Brightness.dark) => liquidGlassDark,
+    (AppearanceProfile.liquidGlass, Brightness.light) => liquidGlassLight,
   };
 
   /// Full effective roles, including the classic aliases consumed by widgets.

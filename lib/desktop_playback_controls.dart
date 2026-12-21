@@ -39,8 +39,9 @@ Future<PlaybackToggleResult?> togglePlaybackFromUi(WidgetRef ref) async {
 
 Future<void> _handleDesktopPlaybackAction(
   WidgetRef ref,
-  DesktopControlAction action,
-) async {
+  DesktopControlAction action, {
+  String? mediaCommand,
+}) async {
   if (ref.context.mounted && action != DesktopControlAction.toggleWindow &&
       ref.read(detachedPlaybackClientProvider) == null &&
       ref.read(detachedPlaybackCoordinatorProvider).active) {
@@ -66,6 +67,18 @@ Future<void> _handleDesktopPlaybackAction(
     beginPlaybackInteraction(ref, PlaybackInteractionOrigin.background);
     if (action == DesktopControlAction.playPause) {
       await ref.read(playbackActionGateProvider).run(() async {
+        if (mediaCommand == 'play') {
+          if (engine.status == PlaybackStatus.paused) {
+            await engine.resume();
+          }
+          return null;
+        }
+        if (mediaCommand == 'pause') {
+          if (engine.status == PlaybackStatus.playing) {
+            await engine.pause();
+          }
+          return null;
+        }
         return togglePlayback(engine);
       });
       return;
@@ -127,13 +140,26 @@ class _DesktopPlaybackControlsHostState
     _unbind();
     _controller = controller;
     _desktopPlaybackHandlerOwners[controller] = this;
-    controller.setActionHandler((action) async {
-      if (!mounted ||
-          !identical(_desktopPlaybackHandlerOwners[controller], this)) {
-        return;
-      }
-      await _handleDesktopPlaybackAction(ref, action);
-    });
+    controller.setActionHandler(
+      (action) async {
+        if (!mounted ||
+            !identical(_desktopPlaybackHandlerOwners[controller], this)) {
+          return;
+        }
+        await _handleDesktopPlaybackAction(ref, action);
+      },
+      onMediaCommand: (action, mediaCommand) async {
+        if (!mounted ||
+            !identical(_desktopPlaybackHandlerOwners[controller], this)) {
+          return;
+        }
+        await _handleDesktopPlaybackAction(
+          ref,
+          action,
+          mediaCommand: mediaCommand,
+        );
+      },
+    );
   }
 
   KeyEventResult _onEarlyKeyEvent(KeyEvent event) {

@@ -3,6 +3,8 @@ import '../../../core/api/models/vod_models.dart';
 import '../../theme/app_palette.dart';
 import '../widgets/focus_ring.dart';
 import '../../theme/app_tokens.dart';
+import '../../theme/liquid_glass.dart';
+import 'catalog_poster_tags.dart';
 
 /// 桌面端搜索结果文字列表视图（搜索显示 = 文字列表时使用）。
 ///
@@ -28,6 +30,7 @@ class VodListView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final tagsFor = posterTagsFor(items);
     final itemIndexes = {
       for (final (index, item) in items.indexed) ObjectKey(item): index,
     };
@@ -37,8 +40,10 @@ class VodListView extends StatelessWidget {
       return _VodListRow(
         key: ObjectKey(item),
         item: item,
+        tags: tagsFor(item),
         onTap: () => onItemTap(item),
-        onSearch: onItemSearch != null &&
+        onSearch:
+            onItemSearch != null &&
                 !item.isFolder &&
                 (item.action?.trim().isEmpty ?? true) &&
                 item.name.trim().isNotEmpty
@@ -47,8 +52,9 @@ class VodListView extends StatelessWidget {
       );
     }
 
-    Widget separator(BuildContext context, int index) =>
-        Divider(height: 1, thickness: .6, color: palette.divider);
+    Widget separator(BuildContext context, int index) => context.isGlass
+        ? const SizedBox(height: 14)
+        : Divider(height: 1, thickness: .6, color: palette.divider);
     if (asSliver) {
       return SliverPadding(
         padding: EdgeInsets.symmetric(horizontal: gutter),
@@ -76,12 +82,14 @@ class VodListView extends StatelessWidget {
 
 class _VodListRow extends StatefulWidget {
   final VodItem item;
+  final Widget? tags;
   final VoidCallback onTap;
   final VoidCallback? onSearch;
 
   const _VodListRow({
     super.key,
     required this.item,
+    required this.tags,
     required this.onTap,
     this.onSearch,
   });
@@ -117,6 +125,8 @@ class _VodListRowState extends State<_VodListRow> {
     final palette = AppPalette.of(context);
     final item = widget.item;
     final selected = _focusNode.hasFocus || _isPressed;
+    final glass = context.isGlass;
+    final radius = BorderRadius.circular(glass ? 21 : AppRadii.md);
     final siteName = item.siteName?.trim() ?? '';
     final source = siteName.isNotEmpty
         ? siteName
@@ -128,27 +138,29 @@ class _VodListRowState extends State<_VodListRow> {
     final hasMetas = hasScore || remarks.isNotEmpty || year.isNotEmpty;
 
     final metadata = <Widget>[
-      Tooltip(
-        message: source,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-          decoration: BoxDecoration(
-            color: palette.card,
-            borderRadius: BorderRadius.circular(AppRadii.sm),
-            border: Border.all(color: palette.divider, width: 1),
-          ),
-          child: Text(
-            source,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: AppType.caption,
-              fontWeight: FontWeight.w500,
-              color: palette.textSub,
+      ?widget.tags,
+      if (item.sourceType == VodSourceType.site)
+        Tooltip(
+          message: source,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              color: glass ? GlassTokens.wash(context) : palette.card,
+              borderRadius: BorderRadius.circular(AppRadii.sm),
+              border: Border.all(color: palette.divider, width: 1),
+            ),
+            child: Text(
+              source,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: AppType.caption,
+                fontWeight: FontWeight.w500,
+                color: palette.textSub,
+              ),
             ),
           ),
         ),
-      ),
       if (hasMetas)
         Wrap(
           spacing: 8,
@@ -208,12 +220,12 @@ class _VodListRowState extends State<_VodListRow> {
       focusNode: _focusNode,
       onTap: widget.onTap,
       semanticLabel: item.name,
-      borderRadius: const BorderRadius.all(Radius.circular(AppRadii.md)),
+      borderRadius: radius,
       child: InkWell(
         onTap: widget.onTap,
         onLongPress: widget.onSearch,
         canRequestFocus: false,
-        borderRadius: BorderRadius.circular(AppRadii.md),
+        borderRadius: radius,
         hoverColor: Colors.transparent,
         highlightColor: Colors.transparent,
         splashFactory: AppMotion.reduced(context)
@@ -224,14 +236,19 @@ class _VodListRowState extends State<_VodListRow> {
         child: AnimatedContainer(
           duration: _hoverMotion,
           curve: AppMotion.ease,
-          decoration: BoxDecoration(
-            color: selected
-                ? palette.selectionFill
-                : _isHovered
-                ? palette.hover
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(AppRadii.md),
-          ),
+          decoration: glass
+              ? GlassTokens.decoration(
+                  context,
+                  selected: selected || _isHovered,
+                )
+              : BoxDecoration(
+                  color: selected
+                      ? palette.selectionFill
+                      : _isHovered
+                      ? palette.hover
+                      : Colors.transparent,
+                  borderRadius: radius,
+                ),
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
           child: LayoutBuilder(
             builder: (context, constraints) => Row(

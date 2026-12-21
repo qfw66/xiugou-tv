@@ -2,8 +2,7 @@ import 'dart:async';
 
 import 'package:media_kit/media_kit.dart';
 
-/// One per native player, including private preload and preview players.
-/// Used only for the fragmented MP4 manifests we converted from SegmentBase.
+/// Serializes operations on one native decoder playing converted SegmentBase.
 class DashMpv {
   DashMpv({
     required this.read,
@@ -21,6 +20,7 @@ class DashMpv {
   static const _flags = 'fflags=+noparse+nofillin';
   bool _ownsFlags = false;
   Future<void> _tail = Future.value();
+  Future<void>? _pending;
   String? _openingPath;
   Stopwatch? _lastSeek;
 
@@ -30,49 +30,49 @@ class DashMpv {
     return result;
   }
 
-  /// The MOV demuxer already returns complete packets. Parsing them again in
-  /// DASH can trap an interrupted fragment read inside libavformat. Edit one
-  /// key only: mpv's text readback loses the quoting of protocol_whitelist.
+  // A timeout only ends the caller's wait. Keep the actual command as a
+  // barrier until its reply, even if mpv still reports the previous idle state.
+  Future<void> _dispatch(Future<void> Function() send, {bool seek = false}) {
+    final operation = Future<void>.sync(send);
+    final barrier = operation.then<void>((_) {}, onError: (Object _) {});
+    _pending = barrier;
+    barrier.then((_) {
+      if (!identical(_pending, barrier)) return;
+      _pending = null;
+      if (seek) _lastSeek = Stopwatch()..start();
+    });
+    return operation.timeout(timeout);
+  }
+
+  /// Keep the user's other demuxer options, including quoted protocol lists.
   Future<void> configure(bool enabled) => _serialize(() async {
+    await _pending?.timeout(timeout);
     if (enabled == _ownsFlags) return;
-    final options = (await read(_options)).split(',');
+    final options = (await read(_options).timeout(timeout)).split(',');
     if (enabled) {
       if (options.any((s) => s.startsWith('fflags='))) return;
-      await command([
-        'change-list',
-        _options,
-        'append',
-        _flags,
-      ]).timeout(timeout);
-      _ownsFlags = (await read(_options)).split(',').contains(_flags);
+      await _dispatch(() => command(['change-list', _options, 'append', _flags]));
+      _ownsFlags = true;
     } else {
       if (options.contains(_flags)) {
-        await command([
-          'change-list',
-          _options,
-          'remove',
-          'fflags',
-        ]).timeout(timeout);
+        await _dispatch(() => command(['change-list', _options, 'remove', 'fflags']));
       }
       _ownsFlags = false;
     }
   });
 
-  /// The load reply precedes the first seek. Each converted MPD has a unique
-  /// loopback URI; the previous file's `seeking=no` cannot certify this open.
   Future<void> open(String path, Future<void> Function() load) =>
       _serialize(() async {
+        await _pending?.timeout(timeout);
         _openingPath = path;
         try {
-          await load().timeout(timeout);
+          await _dispatch(load);
         } catch (_) {
           _openingPath = null;
           rethrow;
         }
       });
 
-  /// A command reply is not seek completion. A second interrupt during the
-  /// fragment reopen can stall both playback and subsequent native teardown.
   Future<bool> seek(
     Future<void> Function() send, {
     required bool Function() current,
@@ -80,71 +80,63 @@ class DashMpv {
     if (!current()) return false;
     await _waitForIdle(current);
     if (!current()) return false;
-    // Bound the command itself, not just a waiter on the serialization tail.
-    // A lost reply still requires fresh idle evidence before the next command.
-    _lastSeek = Stopwatch()..start();
-    await send().timeout(timeout);
-    _lastSeek = Stopwatch()..start();
+    await _dispatch(send, seek: true);
     return true;
   });
 
-  Future<void> _waitForIdle(
-    bool Function() current, {
-    bool retiring = false,
-  }) async {
+  Future<void> _waitForIdle(bool Function() current, {bool retiring = false}) async {
     final watch = Stopwatch()..start();
+    Duration remaining() {
+      final left = timeout - watch.elapsed;
+      if (left <= Duration.zero) {
+        throw TimeoutException('DASH seek did not settle', timeout);
+      }
+      return left;
+    }
+    Future<String> property(String name) {
+      final budget = remaining();
+      return read(name).timeout(budget);
+    }
+
+    await _pending?.timeout(remaining());
     while (current()) {
       final path = _openingPath;
-      // A failed load has no time-pos. Only release/replace may accept a
-      // fully idle player with no file. A user seek still needs a real frame.
-      if (retiring &&
-          watch.elapsedMilliseconds >= 100 &&
-          (await read('path')).isEmpty &&
-          await read('idle-active') == 'yes') {
+      if (retiring && watch.elapsedMilliseconds >= 100 &&
+          (await property('path')).isEmpty && await property('idle-active') == 'yes') {
         _openingPath = null;
         return;
       }
-      // mpv may acknowledge a queued seek before `seeking` becomes visible.
+      // A queued seek can be acknowledged before seeking becomes observable.
       if ((_lastSeek?.elapsedMilliseconds ?? 100) >= 100 &&
-          (path == null ||
-              (await read('path') == path &&
-                  double.tryParse(await read('time-pos'))?.isFinite == true)) &&
-          await read('seeking') == 'no' &&
-          current() &&
-          !(await read('demuxer-cache-state')).contains('"debug-seeking"')) {
+          (path == null || (await property('path') == path &&
+              double.tryParse(await property('time-pos'))?.isFinite == true)) &&
+          await property('seeking') == 'no' && current() &&
+          !(await property('demuxer-cache-state')).contains('"debug-seeking"')) {
         if (current()) _openingPath = null;
         return;
       }
-      if (watch.elapsed >= timeout) {
-        throw TimeoutException('DASH seek did not settle', timeout);
-      }
-      await Future<void>.delayed(const Duration(milliseconds: 25));
+      final left = remaining();
+      const step = Duration(milliseconds: 25);
+      await Future<void>.delayed(left < step ? left : step);
     }
   }
 
-  /// Invalidate pending targets first. A timeout is *not* permission to
-  /// interrupt a busy demuxer. Replacement can fail; release can be deferred.
-  Future<void> drain() =>
-      _serialize(() => _waitForIdle(() => true, retiring: true));
+  Future<void> drain() => _serialize(() => _waitForIdle(() => true, retiring: true));
 
-  /// Return control to the UI even if a network start is slow. The queued
-  /// stop stays cancellable until dispatch; disposal owns the player outright.
-  Future<void> release(
-    Future<void> Function() close, {
-    bool Function()? current,
-  }) {
-    bool active() => current?.call() ?? true;
-    final work = _serialize(() async {
-      while (active()) {
+  /// After a bounded grace period the owner must still close this decoder.
+  /// A stop superseded by another session can be cancelled until dispatch.
+  Future<void> release(Future<void> Function() close, {bool Function()? current}) =>
+      _serialize(() async {
+        bool active() => current?.call() ?? true;
+        if (!active()) return;
         try {
           await _waitForIdle(active, retiring: true);
-        } on TimeoutException {
-          continue;
+        } catch (_) {
+          // A busy or unreadable decoder still owns resources.
         }
-        if (active()) await close();
-        return;
-      }
-    });
-    return work.timeout(timeout, onTimeout: () {});
-  }
+        if (!active()) return;
+        _openingPath = null;
+        _lastSeek = null;
+        await _dispatch(close);
+      });
 }

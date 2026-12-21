@@ -23,7 +23,7 @@ class PlayerSettingsPanel extends StatefulWidget {
     this.pickExternalPlayerExecutable,
   });
 
-  static const List<double> rateOptions = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
+  static const List<double> rateOptions = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
 
   @override
   State<PlayerSettingsPanel> createState() => _PlayerSettingsPanelState();
@@ -81,12 +81,101 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
         blocklist: current.blocklist,
       );
 
-  /// 切换「片头片尾跳过」总开关（先落盘，失败走统一状态提示）。
-  Future<void> _setPlaySkipEnabled(bool enabled) {
-    final repository = settingsRepository;
-    return _saveWithStatus(
-      repository.updatePlaySkipPreferences(
-        repository.playSkipPreferences.copyWith(enabled: enabled),
+  void _updatePlaySkip(PlaySkipPreferences next) {
+    unawaited(_saveWithStatus(settingsRepository.updatePlaySkipPreferences(next)));
+  }
+
+  Future<void> _openIntroDb() async {
+    const url = 'https://theintrodb.org/';
+    if (!await _AboutPanelState._defaultOpen(url) && mounted) {
+      showAppMessage('无法打开：$url', type: AppMessageType.error);
+    }
+  }
+
+  Widget _introDbRow(BuildContext context) {
+    final p = context.palette;
+    const categories = PlaySkipPreferences.introDbCategories;
+    final auto = _playSkip.introDbAuto;
+    return SettingsRow(
+      title: 'TheIntroDB 在线片段',
+      description: '点播时匿名查询影片公开编号、季集号与时长（无痕模式不查询）。\n'
+          '默认仅提示，选中类型将自动跳过；跳过片尾可能错过彩蛋。',
+      searchLabels: [for (final category in categories) category.label],
+      trailing: Switch.adaptive(
+        key: const ValueKey('setting-introdb'),
+        value: _playSkip.introDbEnabled,
+        onChanged: _playSkipReadFailed
+            ? null
+            : (value) => unawaited(_saveWithStatus(settingsRepository.updateIntroDb(value))),
+      ),
+      footer: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          AnimatedSize(
+            duration: AppMotion.durationOf(context, AppMotion.fast),
+            curve: AppMotion.ease,
+            alignment: Alignment.topLeft,
+            child: !_playSkip.introDbEnabled
+                ? const SizedBox.shrink()
+                : Padding(
+                    padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+                    child: Wrap(
+                      spacing: AppSpacing.sm,
+                      runSpacing: AppSpacing.xs,
+                      children: [
+                        for (final category in categories)
+                          Builder(builder: (context) {
+                            final selected = auto.contains(category);
+                            return FilterChip(
+                              key: ValueKey('setting-introdb-auto-${category.key}'),
+                              label: Text(
+                                category.label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              selected: selected,
+                              visualDensity: VisualDensity.compact,
+                              shape: const StadiumBorder(),
+                              side: BorderSide(
+                                color: selected ? p.selectionOutline : p.line,
+                              ),
+                              backgroundColor: p.s1,
+                              selectedColor: p.wash,
+                              checkmarkColor: p.ink,
+                              labelStyle: TextStyle(
+                                fontSize: AppType.caption,
+                                color: selected ? p.ink : p.t2,
+                              ),
+                              onSelected: _playSkipReadFailed
+                                  ? null
+                                  : (value) => unawaited(_saveWithStatus(
+                                      settingsRepository.updateIntroDb(
+                                        value,
+                                        category: category.key,
+                                      ),
+                                    )),
+                            );
+                          }),
+                      ],
+                    ),
+                  ),
+          ),
+          TextButton.icon(
+            onPressed: _openIntroDb,
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.xs,
+                vertical: AppSpacing.xs,
+              ),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              foregroundColor: p.t2,
+              textStyle: const TextStyle(fontSize: AppType.caption),
+            ),
+            icon: const Icon(Icons.open_in_new_rounded, size: 15),
+            label: const Text('来源：TheIntroDB 官网'),
+          ),
+        ],
       ),
     );
   }
@@ -197,6 +286,36 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                   ),
                 ),
                 SettingsRow(
+                  title: '最大音量上限',
+                  description: '开启软件音量增益（150% / 200%）以放大偏小片源；过高可能引入削波失真',
+                  trailing: _OptionDropdown(
+                    key: const ValueKey('setting-max-volume'),
+                    options: const [
+                      PlayerOption('100', '100%（默认）'),
+                      PlayerOption('150', '150%（软件增益）'),
+                      PlayerOption('200', '200%（强力增益）'),
+                    ],
+                    value: '${s.maxVolume}',
+                    onChanged: (v) =>
+                        _update(s.copyWith(maxVolume: int.tryParse(v) ?? 100)),
+                  ),
+                ),
+                SettingsRow(
+                  title: '音频增强',
+                  description: '夜间模式经 dynaudnorm 压缩大动态避免爆音；人声增强突出电影对白',
+                  trailing: _OptionDropdown(
+                    key: const ValueKey('setting-audio-enhance'),
+                    options: [
+                      for (final mode in AudioEnhanceMode.values)
+                        PlayerOption(mode.name, mode.label),
+                    ],
+                    value: s.audioEnhanceMode.name,
+                    onChanged: (v) => _update(
+                      s.copyWith(audioEnhanceMode: AudioEnhanceMode.parse(v)),
+                    ),
+                  ),
+                ),
+                SettingsRow(
                   title: '默认倍速',
                   description: '每次起播时的播放倍速（直播固定 1x）',
                   trailing: _OptionDropdown(
@@ -208,6 +327,16 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                         '${rateOptions.contains(s.defaultRate) ? s.defaultRate : 1.0}',
                     onChanged: (v) =>
                         _update(s.copyWith(defaultRate: double.parse(v))),
+                  ),
+                ),
+                SettingsRow(
+                  title: '记住播放倍速',
+                  description: '开启后，在播放器中手动调整倍速会自动保存为默认倍速（长按临时加速与直播不写入）',
+                  trailing: Switch.adaptive(
+                    key: const ValueKey('setting-remember-playback-rate'),
+                    value: s.rememberPlaybackRate,
+                    onChanged: (value) =>
+                        _update(s.copyWith(rememberPlaybackRate: value)),
                   ),
                 ),
                 SettingsRow(
@@ -227,6 +356,78 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                     value: '${s.holdRate}',
                     onChanged: (v) =>
                         _update(s.copyWith(holdRate: double.parse(v))),
+                  ),
+                ),
+              ],
+            ),
+            SettingsGroup(
+              title: '字幕样式',
+              children: [
+                SettingsRow(
+                  title: '字幕垂直位置',
+                  description: '100% 贴近画面底边，调小数值将字幕整体上移（mpv sub-pos）',
+                  trailing: _SliderControl(
+                    key: const ValueKey('setting-sub-pos'),
+                    value: s.subtitleStyle.subPos.toDouble(),
+                    min: SubtitleStyleSettings.minSubPos.toDouble(),
+                    max: SubtitleStyleSettings.maxSubPos.toDouble(),
+                    divisions:
+                        SubtitleStyleSettings.maxSubPos -
+                        SubtitleStyleSettings.minSubPos,
+                    format: (v) => '${v.round()}%',
+                    onCommit: (v) => _update(
+                      s.copyWith(
+                        subtitleStyle: s.subtitleStyle.copyWith(
+                          subPos: v.round(),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                SettingsRow(
+                  title: '字幕颜色',
+                  description: '应用于软字幕（SRT / VTT / 未指定样式的 ASS）的默认文字颜色',
+                  trailing: _OptionDropdown(
+                    key: const ValueKey('setting-sub-color'),
+                    options: SubtitleStyleSettings.colorOptions,
+                    value: s.subtitleStyle.subColor,
+                    onChanged: (v) => _update(
+                      s.copyWith(
+                        subtitleStyle: s.subtitleStyle.copyWith(subColor: v),
+                      ),
+                    ),
+                  ),
+                ),
+                SettingsRow(
+                  title: '字幕描边粗细',
+                  description: '调整文字外描边宽度（0 ~ 6），改善浅色画面下的字幕可读性',
+                  trailing: _SliderControl(
+                    key: const ValueKey('setting-sub-border-size'),
+                    value: s.subtitleStyle.subBorderSize,
+                    min: SubtitleStyleSettings.minBorderSize,
+                    max: SubtitleStyleSettings.maxBorderSize,
+                    divisions: 12,
+                    format: (v) => v.toStringAsFixed(1),
+                    onCommit: (v) => _update(
+                      s.copyWith(
+                        subtitleStyle: s.subtitleStyle.copyWith(
+                          subBorderSize: double.parse(v.toStringAsFixed(1)),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                SettingsRow(
+                  title: '字幕粗体',
+                  description: '加粗软字幕文字，提升大屏或高分屏观感',
+                  trailing: Switch.adaptive(
+                    key: const ValueKey('setting-sub-bold'),
+                    value: s.subtitleStyle.subBold,
+                    onChanged: (v) => _update(
+                      s.copyWith(
+                        subtitleStyle: s.subtitleStyle.copyWith(subBold: v),
+                      ),
+                    ),
                   ),
                 ),
               ],
@@ -302,6 +503,40 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                     onChanged: s.independentPlaybackWindow
                         ? (value) => _update(s.copyWith(multiplePlaybackWindows: value))
                         : null,
+                  ),
+                ),
+                SettingsRow(
+                  title: '开始播放时自动全屏',
+                  description: '首次进入播放状态时自动全屏；手动退出全屏后本次播放不再重复触发',
+                  trailing: Switch.adaptive(
+                    key: const ValueKey('setting-auto-fullscreen-on-play'),
+                    value: s.autoFullScreenOnPlay,
+                    onChanged: (value) =>
+                        _update(s.copyWith(autoFullScreenOnPlay: value)),
+                  ),
+                ),
+                SettingsRow(
+                  title: '后台播放',
+                  description: '默认关闭：窗口最小化或隐藏到托盘时自动暂停，恢复窗口后自动续播；返回退出播放页始终停止播放',
+                  trailing: Switch.adaptive(
+                    key: const ValueKey('setting-background-playback'),
+                    value: s.backgroundPlayback,
+                    onChanged: (value) =>
+                        _update(s.copyWith(backgroundPlayback: value)),
+                  ),
+                ),
+                SettingsRow(
+                  title: '自动画中画',
+                  description: '播放中且无弹窗遮挡时自动切入置顶小窗；开启「最小化时」将优先于最小化暂停/隐藏托盘',
+                  trailing: _OptionDropdown(
+                    key: const ValueKey('setting-auto-pip-mode'),
+                    options: [
+                      for (final mode in AutoPipMode.values)
+                        PlayerOption(mode.name, mode.label),
+                    ],
+                    value: s.autoPipMode.name,
+                    onChanged: (v) =>
+                        _update(s.copyWith(autoPipMode: AutoPipMode.parse(v))),
                   ),
                 ),
                 SettingsRow(
@@ -662,7 +897,11 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                     value: _playSkip.enabled,
                     onChanged: _playSkipReadFailed
                         ? null
-                        : (value) => unawaited(_setPlaySkipEnabled(value)),
+                        : (value) => _updatePlaySkip(
+                            settingsRepository.playSkipPreferences.copyWith(
+                              enabled: value,
+                            ),
+                          ),
                   ),
                   footer: _playSkipReadFailed
                       ? Align(
@@ -678,6 +917,234 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                         )
                       : null,
                 ),
+                _introDbRow(context),
+              ],
+            ),
+            SettingsGroup(
+              title: '超分与画质增强',
+              children: [
+                SettingsRow(
+                  title: '实拍超分 / 锐化预设',
+                  description:
+                      '基于兼容 ANGLE GLES 2.0 与 macOS OpenGL 的 Fragment GLSL 着色器，'
+                      '适合电影与剧集实拍画面（与 Anime4K 独立，2× 预设会自动拉升输出渲染分辨率）',
+                  trailing: _OptionDropdown(
+                    key: const ValueKey('setting-super-resolution'),
+                    options: [
+                      for (final preset in SuperResolutionPreset.values)
+                        PlayerOption(preset.name, preset.label),
+                    ],
+                    value: s.videoEnhancement.superResolution.name,
+                    onChanged: (v) => _update(
+                      s.copyWith(
+                        videoEnhancement: s.videoEnhancement.copyWith(
+                          superResolution: SuperResolutionPreset.parse(v),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                if (s.videoEnhancement.superResolution ==
+                    SuperResolutionPreset.custom)
+                  SettingsRow(
+                    title: '自定义 GLSL 着色器',
+                    description: s.videoEnhancement.customShaderPaths.isEmpty
+                        ? '支持导入本地兼容 mpv Fragment GLSL 的 .glsl / .hook 文件（不支持 //!COMPUTE 计算着色器）'
+                        : '已加载 ${s.videoEnhancement.customShaderPaths.length} 个：'
+                            '${s.videoEnhancement.customShaderPaths.map((p) => p.split(RegExp(r'[\\\\/]')).last).join('、')}',
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (s.videoEnhancement.customShaderPaths.isNotEmpty) ...[
+                          CurtainButton(
+                            key: const ValueKey('setting-custom-shader-clear'),
+                            icon: Icons.close_rounded,
+                            label: '清空',
+                            variant: CurtainButtonVariant.text,
+                            size: CurtainButtonSize.small,
+                            onPressed: () => _update(
+                              s.copyWith(
+                                videoEnhancement: s.videoEnhancement.copyWith(
+                                  customShaderPaths: const [],
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: AppSpacing.sm),
+                        ],
+                        CurtainButton(
+                          key: const ValueKey('setting-custom-shader-pick'),
+                          icon: Icons.auto_awesome_outlined,
+                          label: '添加 GLSL',
+                          variant: CurtainButtonVariant.secondary,
+                          size: CurtainButtonSize.small,
+                          onPressed: () async {
+                            final files = await openFiles(
+                              acceptedTypeGroups: const [
+                                XTypeGroup(
+                                  label: 'mpv GLSL 着色器',
+                                  extensions: VideoEnhancementSettings
+                                      .customShaderExtensions,
+                                ),
+                              ],
+                            );
+                            if (files.isEmpty) return;
+                            final current = settingsRepository.playerSettings;
+                            final merged = [
+                              ...current.videoEnhancement.customShaderPaths,
+                              for (final f in files)
+                                if (f.path.isNotEmpty &&
+                                    !current.videoEnhancement.customShaderPaths
+                                        .contains(f.path))
+                                  f.path,
+                            ];
+                            _update(
+                              current.copyWith(
+                                videoEnhancement: current.videoEnhancement
+                                    .copyWith(customShaderPaths: merged),
+                              ),
+                            );
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                SettingsRow(
+                  title: '动漫超分（Anime4K）',
+                  description: '专为二次元动画线条优化的 GLSL 超分链，现同时支持 Windows 与 macOS',
+                  trailing: _OptionDropdown(
+                    key: const ValueKey('setting-anime4k'),
+                    options: [
+                      for (final mode in Anime4K.values)
+                        PlayerOption(mode.name, mode.label),
+                    ],
+                    value: s.anime4k.name,
+                    onChanged: (v) =>
+                        _update(s.copyWith(anime4k: Anime4K.parse(v))),
+                  ),
+                ),
+                SettingsRow(
+                  title: '亮度缩放器（scale）',
+                  description: 'mpv 亮度平面上采样算法；高画质算法会增加 GPU 负载',
+                  trailing: _OptionDropdown(
+                    key: const ValueKey('setting-luma-scaler'),
+                    options: VideoEnhancementSettings.lumaScalerOptions,
+                    value: s.videoEnhancement.lumaScaler,
+                    onChanged: (v) => _update(
+                      s.copyWith(
+                        videoEnhancement:
+                            s.videoEnhancement.copyWith(lumaScaler: v),
+                      ),
+                    ),
+                  ),
+                ),
+                SettingsRow(
+                  title: '色度缩放器（cscale）',
+                  description: '4:2:0 色度平面上采样算法',
+                  trailing: _OptionDropdown(
+                    key: const ValueKey('setting-chroma-scaler'),
+                    options: VideoEnhancementSettings.chromaScalerOptions,
+                    value: s.videoEnhancement.chromaScaler,
+                    onChanged: (v) => _update(
+                      s.copyWith(
+                        videoEnhancement:
+                            s.videoEnhancement.copyWith(chromaScaler: v),
+                      ),
+                    ),
+                  ),
+                ),
+                SettingsRow(
+                  title: '下采样缩放器（dscale）',
+                  description: '高分辨率片源缩小到窗口尺寸时使用的滤波算法',
+                  trailing: _OptionDropdown(
+                    key: const ValueKey('setting-downscaler'),
+                    options: VideoEnhancementSettings.downscalerOptions,
+                    value: s.videoEnhancement.downscaler,
+                    onChanged: (v) => _update(
+                      s.copyWith(
+                        videoEnhancement:
+                            s.videoEnhancement.copyWith(downscaler: v),
+                      ),
+                    ),
+                  ),
+                ),
+                SettingsRow(
+                  title: 'Sigmoid 防振铃缩放',
+                  description: '在 Sigmoid 光线空间内缩放，降低高对比度边缘的过冲白边（sigmoid-upscaling）',
+                  trailing: Switch.adaptive(
+                    key: const ValueKey('setting-sigmoid-upscaling'),
+                    value: s.videoEnhancement.sigmoidUpscaling,
+                    onChanged: (v) => _update(
+                      s.copyWith(
+                        videoEnhancement:
+                            s.videoEnhancement.copyWith(sigmoidUpscaling: v),
+                      ),
+                    ),
+                  ),
+                ),
+                SettingsRow(
+                  title: '精确下采样',
+                  description: '缩小高分视频时自适应调整滤波核宽度以减少摩尔纹（correct-downscaling）',
+                  trailing: Switch.adaptive(
+                    key: const ValueKey('setting-correct-downscaling'),
+                    value: s.videoEnhancement.correctDownscaling,
+                    onChanged: (v) => _update(
+                      s.copyWith(
+                        videoEnhancement:
+                            s.videoEnhancement.copyWith(correctDownscaling: v),
+                      ),
+                    ),
+                  ),
+                ),
+                SettingsRow(
+                  title: '实验性轻量帧插值（mpv tscale）',
+                  description:
+                      '启用 video-sync=display-resample 与时间轴帧插值，缓解 24fps 影片在 60/120Hz 屏幕上的 3:2 抖动；'
+                      '此项为 mpv 原生轻量帧混合，非光流 / AI 运动补帧，若出现音画微抖请关闭',
+                  trailing: Switch.adaptive(
+                    key: const ValueKey('setting-interpolation'),
+                    value: s.videoEnhancement.interpolation,
+                    onChanged: (v) => _update(
+                      s.copyWith(
+                        videoEnhancement:
+                            s.videoEnhancement.copyWith(interpolation: v),
+                      ),
+                    ),
+                  ),
+                ),
+                if (s.videoEnhancement.interpolation) ...[
+                  SettingsRow(
+                    title: '插值滤波器（tscale）',
+                    description: 'Oversample 最轻量且无重影，Linear / Catmull-Rom 过渡更柔和',
+                    trailing: _OptionDropdown(
+                      key: const ValueKey('setting-tscale'),
+                      options: VideoEnhancementSettings.tscaleOptions,
+                      value: s.videoEnhancement.tscale,
+                      onChanged: (v) => _update(
+                        s.copyWith(
+                          videoEnhancement:
+                              s.videoEnhancement.copyWith(tscale: v),
+                        ),
+                      ),
+                    ),
+                  ),
+                  SettingsRow(
+                    title: '目标显示器刷新率',
+                    description: '向 vo=libmpv 声明显示器刷新率（display-fps-override），自动探测无法识别时可手动指定',
+                    trailing: _OptionDropdown(
+                      key: const ValueKey('setting-display-fps-override'),
+                      options: VideoEnhancementSettings.displayFpsOptions,
+                      value: '${s.videoEnhancement.displayFpsOverride}',
+                      onChanged: (v) => _update(
+                        s.copyWith(
+                          videoEnhancement: s.videoEnhancement.copyWith(
+                            displayFpsOverride: int.tryParse(v) ?? 0,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
             SettingsGroup(
@@ -695,12 +1162,224 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                 ),
                 SettingsRow(
                   title: 'HDR 色调映射',
-                  description: 'HDR 片源在 SDR 显示器上的映射算法',
+                  description:
+                      '内置播放器通过 8-bit 纹理输出（vo=libmpv），HDR 片源会按所选算法实时映射到 SDR 显示器；'
+                      '如需真 10-bit HDR 直通或杜比视界 Profile 5，请启用下方「外部 mpv HDR 直通」',
                   trailing: _OptionDropdown(
                     key: const ValueKey('setting-tone-mapping'),
                     options: PlayerSettings.toneMappingOptions,
                     value: s.toneMapping,
                     onChanged: (v) => _update(s.copyWith(toneMapping: v)),
+                  ),
+                ),
+                SettingsRow(
+                  title: 'HDR 动态峰值亮度检测',
+                  description: '逐帧分析 HDR 画面亮度（hdr-compute-peak），减少场景明暗突变与高光过曝',
+                  trailing: Switch.adaptive(
+                    key: const ValueKey('setting-hdr-compute-peak'),
+                    value: s.colorHdr.hdrComputePeak,
+                    onChanged: (v) => _update(
+                      s.copyWith(colorHdr: s.colorHdr.copyWith(hdrComputePeak: v)),
+                    ),
+                  ),
+                ),
+                SettingsRow(
+                  title: '目标显示峰值亮度',
+                  description: '手动指定显示器峰值亮度（target-peak）；0 为自动推断',
+                  trailing: _SliderControl(
+                    key: const ValueKey('setting-hdr-target-peak'),
+                    value: s.colorHdr.targetPeak.toDouble(),
+                    min: 0,
+                    max: ColorHdrSettings.maxTargetPeak.toDouble(),
+                    divisions: 20,
+                    format: (v) => v <= 0 ? '自动' : '${v.round()} nits',
+                    onCommit: (v) {
+                      final rounded = v.round();
+                      _update(
+                        s.copyWith(
+                          colorHdr: s.colorHdr.copyWith(
+                            targetPeak: rounded <= 50 ? 0 : rounded.clamp(100, 1000),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+                SettingsRow(
+                  title: '色调映射最大提亮',
+                  description: '控制暗场 HDR 画面映射后的最大亮度提升倍数（tone-mapping-max-boost）',
+                  trailing: _SliderControl(
+                    key: const ValueKey('setting-tone-mapping-max-boost'),
+                    value: s.colorHdr.toneMappingMaxBoost,
+                    min: ColorHdrSettings.minToneMappingMaxBoost,
+                    max: ColorHdrSettings.maxToneMappingMaxBoost,
+                    divisions: 30,
+                    format: (v) => '${v.toStringAsFixed(1)}×',
+                    onCommit: (v) => _update(
+                      s.copyWith(
+                        colorHdr: s.colorHdr.copyWith(
+                          toneMappingMaxBoost: double.parse(v.toStringAsFixed(1)),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                SettingsRow(
+                  title: '色域映射模式',
+                  description: '广色域（BT.2020 / P3）压缩至目标色域时的色彩处理策略',
+                  trailing: _OptionDropdown(
+                    key: const ValueKey('setting-gamut-mapping-mode'),
+                    options: ColorHdrSettings.gamutMappingOptions,
+                    value: s.colorHdr.gamutMappingMode,
+                    onChanged: (v) => _update(
+                      s.copyWith(
+                        colorHdr: s.colorHdr.copyWith(gamutMappingMode: v),
+                      ),
+                    ),
+                  ),
+                ),
+                SettingsRow(
+                  title: '自动加载系统 ICC 校色',
+                  description: '自动读取操作系统当前显示器的 ICC 校色文件（icc-profile-auto）',
+                  trailing: Switch.adaptive(
+                    key: const ValueKey('setting-icc-profile-auto'),
+                    value: s.colorHdr.iccProfileAuto,
+                    onChanged: (v) => _update(
+                      s.copyWith(
+                        colorHdr: s.colorHdr.copyWith(iccProfileAuto: v),
+                      ),
+                    ),
+                  ),
+                ),
+                if (!s.colorHdr.iccProfileAuto)
+                  SettingsRow(
+                    title: '自定义 ICC 配置文件',
+                    description: s.colorHdr.iccProfilePath.isEmpty
+                        ? '可选本地 .icc / .icm 校色文件，仅在关闭自动系统 ICC 时生效'
+                        : '当前：${s.colorHdr.iccProfilePath.split(RegExp(r'[\\\\/]')).last}',
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (s.colorHdr.iccProfilePath.isNotEmpty) ...[
+                          CurtainButton(
+                            key: const ValueKey('setting-icc-profile-clear'),
+                            icon: Icons.close_rounded,
+                            label: '清除',
+                            variant: CurtainButtonVariant.text,
+                            size: CurtainButtonSize.small,
+                            onPressed: () => _update(
+                              s.copyWith(
+                                colorHdr: s.colorHdr.copyWith(iccProfilePath: ''),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: AppSpacing.sm),
+                        ],
+                        CurtainButton(
+                          key: const ValueKey('setting-icc-profile-pick'),
+                          icon: Icons.color_lens_outlined,
+                          label: s.colorHdr.iccProfilePath.isEmpty ? '选择 ICC' : '更换',
+                          variant: CurtainButtonVariant.secondary,
+                          size: CurtainButtonSize.small,
+                          onPressed: () async {
+                            final file = await openFile(
+                              acceptedTypeGroups: const [
+                                XTypeGroup(
+                                  label: 'ICC 色彩配置文件',
+                                  extensions: ['icc', 'icm'],
+                                ),
+                              ],
+                            );
+                            if (file == null || file.path.isEmpty) return;
+                            _update(
+                              settingsRepository.playerSettings.copyWith(
+                                colorHdr: settingsRepository
+                                    .playerSettings
+                                    .colorHdr
+                                    .copyWith(iccProfilePath: file.path),
+                              ),
+                            );
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                SettingsRow(
+                  title: '目标色域',
+                  description: '手动指定显示器色域（target-prim），通常保持「自动」即可',
+                  trailing: _OptionDropdown(
+                    key: const ValueKey('setting-target-prim'),
+                    options: ColorHdrSettings.targetPrimOptions,
+                    value: s.colorHdr.targetPrim,
+                    onChanged: (v) => _update(
+                      s.copyWith(colorHdr: s.colorHdr.copyWith(targetPrim: v)),
+                    ),
+                  ),
+                ),
+                SettingsRow(
+                  title: '目标传递曲线',
+                  description: '手动指定显示器 Gamma / TRC 曲线（target-trc）',
+                  trailing: _OptionDropdown(
+                    key: const ValueKey('setting-target-trc'),
+                    options: ColorHdrSettings.targetTrcOptions,
+                    value: s.colorHdr.targetTrc,
+                    onChanged: (v) => _update(
+                      s.copyWith(colorHdr: s.colorHdr.copyWith(targetTrc: v)),
+                    ),
+                  ),
+                ),
+                SettingsRow(
+                  title: '输出灰阶范围',
+                  description: '电脑显示器通常为 Full (0–255)，部分电视为 Limited (16–235)',
+                  trailing: _OptionDropdown(
+                    key: const ValueKey('setting-video-output-levels'),
+                    options: ColorHdrSettings.videoOutputLevelsOptions,
+                    value: s.colorHdr.videoOutputLevels,
+                    onChanged: (v) => _update(
+                      s.copyWith(
+                        colorHdr: s.colorHdr.copyWith(videoOutputLevels: v),
+                      ),
+                    ),
+                  ),
+                ),
+                SettingsRow(
+                  title: '去色带（Deband）',
+                  description: '平滑低码率或 8-bit 暗部画面的色彩断层，会轻微增加 GPU 开销',
+                  trailing: Switch.adaptive(
+                    key: const ValueKey('setting-color-deband'),
+                    value: s.colorHdr.deband,
+                    onChanged: (v) => _update(
+                      s.copyWith(colorHdr: s.colorHdr.copyWith(deband: v)),
+                    ),
+                  ),
+                ),
+                SettingsRow(
+                  title: '抖动位深',
+                  description: '色彩精度转换时的抖动位深（dither-depth）',
+                  trailing: _OptionDropdown(
+                    key: const ValueKey('setting-dither-depth'),
+                    options: ColorHdrSettings.ditherDepthOptions,
+                    value: s.colorHdr.ditherDepth,
+                    onChanged: (v) => _update(
+                      s.copyWith(colorHdr: s.colorHdr.copyWith(ditherDepth: v)),
+                    ),
+                  ),
+                ),
+                SettingsRow(
+                  title: '外部 mpv 启用 HDR / 杜比视界直通',
+                  description:
+                      '当检测到 HDR10 / HLG / 杜比视界并移交外部 mpv 播放时，'
+                      '自动附加 --vo=gpu-next --target-colorspace-hint=yes 以开启原生 10-bit HDR 与 DV 渲染',
+                  trailing: Switch.adaptive(
+                    key: const ValueKey('setting-external-mpv-hdr'),
+                    value: s.colorHdr.externalMpvHdrPassthrough,
+                    onChanged: (v) => _update(
+                      s.copyWith(
+                        colorHdr: s.colorHdr.copyWith(
+                          externalMpvHdrPassthrough: v,
+                        ),
+                      ),
+                    ),
                   ),
                 ),
                 for (final item in [

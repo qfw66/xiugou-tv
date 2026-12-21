@@ -65,7 +65,13 @@ class _PlayerVideoBrightnessControlState
                     ),
                   ),
                 ),
-                Text(label, style: TextStyle(color: palette.playerText)),
+                Text(
+                  label,
+                  style: TextStyle(
+                    color: palette.playerText,
+                    fontFeatures: AppType.numbers,
+                  ),
+                ),
                 IconButton(
                   tooltip: '重置视频亮度',
                   color: palette.playerText,

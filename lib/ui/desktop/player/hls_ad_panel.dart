@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/player/mpv_player_engine.dart';
+import '../../theme/app_tokens.dart';
 import 'segment_panel.dart';
 import 'hls_insert_replay.dart';
 
@@ -47,13 +48,20 @@ class HlsAdPanel extends StatelessWidget {
                 Text(
                   report.failure ??
                       '可信广告 ${report.intervals.length} 段 · 共 ${time(report.adDuration)}',
+                  style: const TextStyle(fontFeatures: AppType.numbers),
                 ),
                 if (splice != null)
                   for (final cut in splice.cuts)
-                    Text('${time(cut.at)} · 插播 ${(cut.length.inMilliseconds / 1000).toStringAsFixed(2)} 秒')
+                    Text(
+                      '${time(cut.at)} · 插播 ${(cut.length.inMilliseconds / 1000).toStringAsFixed(2)} 秒',
+                      style: const TextStyle(fontFeatures: AppType.numbers),
+                    )
                 else
                   for (final interval in report.intervals)
-                    Text('${time(interval.start)}–${time(interval.end)} · ${interval.reason}'),
+                    Text(
+                      '${time(interval.start)}–${time(interval.end)} · ${interval.reason}',
+                      style: const TextStyle(fontFeatures: AppType.numbers),
+                    ),
                 if (report.notes.isNotEmpty)
                   Text('疑似线索：${report.notes.join('、')}'),
                 if (splice == null && report.intervals.isNotEmpty)

@@ -222,7 +222,8 @@ class RuntimeNetHttpTest(unittest.TestCase):
                         {"method": "HEAD", "data": {}}, {"body": [], "data": {}},
                         {"body": [-1]}, {"headers": {"X-Test": "a\r\nb"}},
                         {"postType": "form-data", "data": {}},
-                        {"cookie": True}, {"callTimeout": -1}, {"callTimeout": True},
+                        {"cookie": 1}, {"cookie": "true"}, {"cookie": None},
+                        {"callTimeout": -1}, {"callTimeout": True},
                         {"redirect": 2}, {"redirect": "0"}):
             with self.subTest(options=options):
                 before = len(self.server.requests)

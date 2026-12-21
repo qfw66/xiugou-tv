@@ -15,9 +15,8 @@ class _HeroBillboard extends StatefulWidget {
     required this.onItemTap,
     required this.imageProviderFor,
     required this.stillUrlFor,
+    required this.stillUrlsFor,
     required this.synopsisFor,
-    this.onArtworkFrame,
-    this.onTitleBarArtwork,
   });
 
   final List<VodItem> items;
@@ -31,11 +30,8 @@ class _HeroBillboard extends StatefulWidget {
   final ValueChanged<HistoryRecord>? onResume;
   final ValueChanged<VodItem> onItemTap;
   final ImageProvider? Function(VodItem, PosterSpec)? imageProviderFor;
-  final void Function(ImageInfo? frame, Size viewport)? onArtworkFrame;
-  final void Function(ImageInfo?, Size, Alignment, List<Gradient>)?
-  onTitleBarArtwork;
   final Future<String?> Function(VodItem)? stillUrlFor, synopsisFor;
-
+  final Future<List<String>> Function(VodItem)? stillUrlsFor;
   @override
   State<_HeroBillboard> createState() => _HeroBillboardState();
 }
@@ -48,7 +44,10 @@ class _HeroBillboardState extends State<_HeroBillboard>
   static const _tick = Duration(milliseconds: 125);
   static const _period = 64;
   Timer? _timer;
+  Timer? _retryTimer;
+  final List<(ImageStream, ImageStreamListener)> _prewarmStreams = [];
   bool _paused = false, _hovered = false, _focused = false, _reduced = false;
+  double _barHeight = NetflixHomeView.topBarExtent;
   AppLifecycleState? _lifecycle;
   ValueListenable<TickerModeData>? _tickerMode;
   ScrollPosition? _position;
@@ -106,6 +105,9 @@ class _HeroBillboardState extends State<_HeroBillboard>
       _position = position?..addListener(_syncTimer);
     }
     _reduced = AppMotion.reduced(context);
+    _barHeight = context.isGlass
+        ? desktopTitleBarHeightOf(context)
+        : NetflixHomeView.topBarExtent;
     _syncTimer();
   }
 
@@ -116,6 +118,8 @@ class _HeroBillboardState extends State<_HeroBillboard>
     final next = widget.items.indexWhere((v) => _identity(v) == old);
     _index = next < 0 ? 0 : next;
     if (next < 0) _ticks.value = 0;
+    _cancelRetryTimer();
+    _clearPrewarmStreams();
     _resolveCurrent();
     _syncTimer();
   }
@@ -137,7 +141,7 @@ class _HeroBillboardState extends State<_HeroBillboard>
         (_lifecycle != null && _lifecycle != AppLifecycleState.resumed) ||
         (pos != null &&
             pos.hasPixels &&
-            pos.pixels >= widget.extent - NetflixHomeView.topBarExtent)) {
+            pos.pixels >= widget.extent - _barHeight)) {
       _timer?.cancel();
       _timer = null;
       return;
@@ -152,8 +156,8 @@ class _HeroBillboardState extends State<_HeroBillboard>
   }
 
   void _go(int index) {
-    widget.onArtworkFrame?.call(null, Size.zero);
-    widget.onTitleBarArtwork?.call(null, Size.zero, Alignment.center, const []);
+    _cancelRetryTimer();
+    _clearPrewarmStreams();
     setState(() => _index = index % widget.items.length);
     _ticks.value = 0;
     _timer?.cancel();
@@ -162,12 +166,98 @@ class _HeroBillboardState extends State<_HeroBillboard>
     _syncTimer();
   }
 
+  void _cancelRetryTimer() {
+    _retryTimer?.cancel();
+    _retryTimer = null;
+  }
+
+  void _scheduleRetry(
+    _HeroArtEntry entry,
+    DateTime retryAfter,
+    (String?, String) itemIdentity,
+  ) {
+    if (!mounted || itemIdentity != _identity(_item)) return;
+    if (_retryTimer?.isActive == true) return;
+    final remaining = retryAfter.difference(DateTime.now());
+    final delay = remaining.isNegative
+        ? const Duration(milliseconds: 50)
+        : remaining + const Duration(milliseconds: 50);
+    _retryTimer = Timer(delay, () {
+      _retryTimer = null;
+      entry.clearRetryCooldown();
+      if (!mounted || itemIdentity != _identity(_item)) return;
+      setState(() {});
+    });
+  }
+
+  void _clearPrewarmStreams() {
+    for (final (stream, listener) in _prewarmStreams) {
+      stream.completer?.addEphemeralErrorListener((_, _) {});
+      stream.removeListener(listener);
+    }
+    _prewarmStreams.clear();
+  }
+
+  void _prewarmNextSlide(_HeroArtCache cache, _HomeDecode decode) {
+    if (widget.items.length < 2) return;
+    final single = widget.stillUrlFor;
+    final multi = widget.stillUrlsFor;
+    if (single == null && multi == null) return;
+    final nextItem = widget.items[(_index + 1) % widget.items.length];
+    final nextKey = (
+      widget.homeScope,
+      widget.stillScope,
+      nextItem.siteKey,
+      widget.siteName ?? nextItem.siteName,
+      nextItem.id,
+      nextItem.name,
+      nextItem.pic,
+      nextItem.year,
+      nextItem.doubanId,
+      nextItem.typeName,
+    );
+    final nextEntry = cache.use(nextKey);
+    void warmUrls(List<String> urls) {
+      if (!mounted || urls.isEmpty) return;
+      final provider = nextEntry.provider(
+        nextItem,
+        decode,
+        urls.first,
+        widget.imageProviderFor,
+      );
+      if (provider == null) return;
+      final stream = provider.resolve(createLocalImageConfiguration(context));
+      late final ImageStreamListener listener;
+      void detach() {
+        stream.removeListener(listener);
+        _prewarmStreams.removeWhere((pair) => identical(pair.$2, listener));
+      }
+      listener = ImageStreamListener(
+        (_, _) => detach(),
+        onError: (_, _) => detach(),
+      );
+      _prewarmStreams.add((stream, listener));
+      stream.addListener(listener);
+    }
+
+    if (nextEntry.stills case final ready?) {
+      warmUrls(ready);
+      return;
+    }
+    final pending = nextEntry.resolve(nextItem, single: single, multi: multi);
+    if (pending != null) {
+      unawaited(pending.then(warmUrls));
+    }
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _position?.removeListener(_syncTimer);
     _tickerMode?.removeListener(_syncTimer);
     _timer?.cancel();
+    _cancelRetryTimer();
+    _clearPrewarmStreams();
     _ticks.dispose();
     super.dispose();
   }
@@ -177,7 +267,7 @@ class _HeroBillboardState extends State<_HeroBillboard>
     final item = _item;
     return SizedBox(
       key: const ValueKey('hero-billboard'),
-      height: widget.extent,
+      height: context.isGlass ? null : widget.extent,
       width: double.infinity,
       child: Focus(
         canRequestFocus: false,
@@ -212,6 +302,30 @@ class _HeroBillboardState extends State<_HeroBillboard>
           child: LayoutBuilder(
             builder: (context, constraints) {
               final w = constraints.maxWidth, stacked = w < 720;
+              if (context.isGlass) {
+                final resume = _resumeFor(item);
+                return _GlassHero(
+                  width: w,
+                  extent: widget.extent,
+                  gutter: widget.gutter,
+                  bottom: widget.footerInset,
+                  item: item,
+                  siteName: widget.siteName,
+                  synopsis: _synopsis(item),
+                  onTap: () => widget.onItemTap(item),
+                  resume: resume,
+                  onResume: resume == null ? null : () => widget.onResume!(resume),
+                  artwork: LayoutBuilder(
+                    builder: (_, bounds) => _art(item, bounds.biggest),
+                  ),
+                  controls: widget.items.length < 2 ? null : _GlassCarousel(
+                    width: w,
+                    index: _index,
+                    dots: [for (var i = 0; i < widget.items.length; i++) _pip(i, glassWidth: w)],
+                    buttons: _buttons(_GlassCarousel.buttonSize(w)),
+                  ),
+                );
+              }
               final h = constraints.maxHeight;
               final bottom = widget.footerInset;
               const top = NetflixHomeView.topBarExtent + AppSpacing.sm;
@@ -232,7 +346,9 @@ class _HeroBillboardState extends State<_HeroBillboard>
               return Stack(
                 fit: StackFit.expand,
                 children: [
-                  _art(item, Size(w, h), stacked: stacked),
+                  _art(item, Size(w, h)),
+                  if (posterTagsFor(widget.items)(item) case final tags?)
+                    Positioned(top: top, right: widget.gutter, child: tags),
                   Padding(
                     padding: EdgeInsets.fromLTRB(
                       widget.gutter,
@@ -282,7 +398,7 @@ class _HeroBillboardState extends State<_HeroBillboard>
     );
   }
 
-  Widget _art(VodItem item, Size size, {required bool stacked}) {
+  Widget _art(VodItem item, Size size) {
     final key = (
       widget.homeScope,
       widget.stillScope,
@@ -300,118 +416,39 @@ class _HeroBillboardState extends State<_HeroBillboard>
         ? _localArt
         : (_routeHeroArt[route] ??= _HeroArtCache());
     final entry = cache.use(key);
-    final lookup = widget.stillUrlFor;
+    final singleLookup = widget.stillUrlFor;
+    final multiLookup = widget.stillUrlsFor;
     final create = widget.imageProviderFor;
     final decode = _homeDecodeFor(context, size, cover: true, step: 256);
-    final bg = AppPalette.dark.bg;
-    final pageBg = context.palette.bg;
-    final clear = bg.withValues(alpha: 0);
-    final fadeStart = 1 - (widget.footerInset - AppSpacing.xs) / size.height;
-    final masks = <Gradient>[];
-    Widget shade(
-      String key,
-      Alignment from,
-      Alignment to,
-      List<double> stops,
-      List<Color> colors,
-    ) {
-      final gradient = LinearGradient(
-        begin: from,
-        end: to,
-        stops: stops,
-        colors: colors,
-      );
-      masks.add(gradient);
-      return DecoratedBox(
-        key: ValueKey(key),
-        decoration: BoxDecoration(gradient: gradient),
-      );
-    }
-
-    final artwork = AnimatedSwitcher(
-      duration: AppMotion.durationOf(context, AppMotion.slow),
-      child: FutureBuilder<String?>(
-        key: ValueKey(key),
-        future: entry.resolve(item, lookup),
-        builder: (context, snapshot) {
-          final url = lookup == null ? null : entry.still;
-          return SizedBox.expand(
-            child: _Artwork(
-              title: item.name,
-              image: entry.provider(item, decode, null, create),
-              preferredImage: url == null || url.isEmpty
-                  ? null
-                  : entry.provider(item, decode, url, create),
-              hero: true,
-              onHeroFrame: (frame, alignment) {
-                widget.onArtworkFrame?.call(frame, size);
-                widget.onTitleBarArtwork?.call(frame, size, alignment, masks);
-              },
-              waitingForPreferred:
-                  lookup != null &&
-                  entry.still == null &&
-                  snapshot.connectionState == ConnectionState.waiting,
-            ),
-          );
-        },
+    final itemIdentity = _identity(item);
+    _prewarmNextSlide(cache, decode);
+    final artwork = _HomeSlide(
+      key: ValueKey(key),
+      lookup: entry.resolve(
+        item,
+        single: singleLookup,
+        multi: multiLookup,
+        onRetryScheduled: (next) => _scheduleRetry(entry, next, itemIdentity),
       ),
+      poster: entry.provider(item, decode, null, create),
+      preferred: () => [
+        if (singleLookup != null || multiLookup != null)
+          for (final url in entry.stills ?? const <String>[])
+            if (entry.provider(item, decode, url, create) case final full?)
+              (
+                full: full,
+                preview: entry.previewProvider(item, url, create),
+              ),
+      ],
+      size: size,
+      masks: const [],
     );
-    return IgnorePointer(
-      child: Stack(
-        key: const ValueKey('hero-artwork'),
-        fit: StackFit.expand,
-        children: [
-          ClipRect(
-            clipper: const _HeroArtClip(),
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                const ColoredBox(color: AppOverlay.ink),
-                artwork,
-                shade(
-                  'hero-side-scrim',
-                  Alignment.centerLeft,
-                  Alignment.centerRight,
-                  const [0, .28, .60],
-                  [
-                    bg.withValues(alpha: stacked ? .36 : .68),
-                    bg.withValues(alpha: .26),
-                    clear,
-                  ],
-                ),
-                shade(
-                  'hero-top-scrim',
-                  Alignment.topCenter,
-                  Alignment.bottomCenter,
-                  [0, math.min(.30, 116 / size.height)],
-                  [bg.withValues(alpha: .76), clear],
-                ),
-                shade(
-                  'hero-bottom-scrim',
-                  Alignment.topCenter,
-                  Alignment.bottomCenter,
-                  [stacked ? .36 : .44, .78, fadeStart],
-                  [clear, bg.withValues(alpha: .83), bg],
-                ),
-              ],
-            ),
-          ),
-          shade(
-            'hero-page-fade',
-            Alignment.topCenter,
-            Alignment.bottomCenter,
-            [fadeStart, 1 - 2 / size.height],
-            [pageBg.withValues(alpha: 0), pageBg],
-          ),
-        ],
-      ),
+    return _heroFade(
+      KeyedSubtree(key: const ValueKey('hero-artwork'), child: artwork),
     );
   }
 
-  Widget _copy(VodItem item, {required bool compact}) {
-    const p = AppPalette.dark;
-    final (action, icon) = _itemAction(item, widget.siteName);
-    final resume =
+  HistoryRecord? _resumeFor(VodItem item) =>
         (item.siteKey ?? '').isEmpty ||
             item.id.isEmpty ||
             item.isFolder ||
@@ -422,15 +459,31 @@ class _HeroBillboardState extends State<_HeroBillboard>
         : widget.resumes
               .where((r) => r.siteKey == item.siteKey && r.vodId == item.id)
               .firstOrNull;
+
+  String _synopsis(VodItem item) {
+    final own = _plain(item.content), fetched = _synopses[_identity(item)];
+    final synopsis = own.isNotEmpty ? own : _plain(fetched);
+    if (synopsis.isNotEmpty) return synopsis;
+    return widget.synopsisFor != null && fetched == null ? '' : '暂无剧情简介';
+  }
+
+  static const _heroCopyShadows = [
+    Shadow(color: Color(0xCC0B0C0F), blurRadius: 6, offset: Offset(0, 1)),
+    Shadow(color: Color(0x990B0C0F), blurRadius: 16, offset: Offset(0, 2)),
+  ];
+
+  Widget _copy(VodItem item, {required bool compact}) {
+    const p = AppPalette.dark;
+    final (action, icon) = _itemAction(item, widget.siteName);
+    final resume = _resumeFor(item);
     final site = (widget.siteName ?? item.siteName ?? '').trim();
     final score = item.score?.trim() ?? '';
     final meta = _itemMeta(item);
-    final own = _plain(item.content), fetched = _synopses[_identity(item)];
-    final synopsis = own.isNotEmpty ? own : _plain(fetched);
     final copyStyle = TextStyle(
       fontSize: AppType.body,
       height: 1.6,
-      color: p.t2,
+      color: p.t1,
+      shadows: _heroCopyShadows,
     );
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -445,16 +498,21 @@ class _HeroBillboardState extends State<_HeroBillboard>
                 fontWeight: FontWeight.w600,
                 fontSize: AppType.caption,
                 letterSpacing: AppType.caption * .14,
+                shadows: _heroCopyShadows,
               ),
             ),
-            if (site.isNotEmpty) ...[
+            if (item.sourceType == VodSourceType.site && site.isNotEmpty) ...[
               const SizedBox(width: AppSpacing.sm),
               Flexible(
                 child: Text(
                   '来自 $site',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: p.t2, fontSize: AppType.caption),
+                  style: TextStyle(
+                    color: p.t1,
+                    fontSize: AppType.caption,
+                    shadows: _heroCopyShadows,
+                  ),
                 ),
               ),
             ],
@@ -474,6 +532,7 @@ class _HeroBillboardState extends State<_HeroBillboard>
               height: 1.15,
               letterSpacing: 0,
               color: AppOverlay.foreground,
+              shadows: _heroCopyShadows,
             ),
           ),
         ),
@@ -515,9 +574,10 @@ class _HeroBillboardState extends State<_HeroBillboard>
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: AppType.label,
-                      color: p.t2,
+                      color: p.t1,
                       fontWeight: FontWeight.w500,
                       fontFeatures: AppType.numbers,
+                      shadows: _heroCopyShadows,
                     ),
                   ),
                 ),
@@ -533,11 +593,7 @@ class _HeroBillboardState extends State<_HeroBillboard>
                   .ceilToDouble() *
               (compact ? 1 : 2),
           child: Text(
-            synopsis.isNotEmpty
-                ? synopsis
-                : (widget.synopsisFor != null && fetched == null
-                      ? ''
-                      : '暂无剧情简介'),
+            _synopsis(item),
             key: const ValueKey('hero-synopsis'),
             maxLines: compact ? 1 : 2,
             style: copyStyle,
@@ -603,7 +659,15 @@ class _HeroBillboardState extends State<_HeroBillboard>
               ),
             ),
           ),
+          ..._buttons(),
+        ],
+      ),
+    ],
+  );
+
+  List<Widget> _buttons([double size = 36]) => [
           _HomeIcon(
+            size: size,
             tooltip: _reduced ? '系统已减少动态效果' : (_paused ? '继续轮播' : '暂停轮播'),
             icon: _paused || _reduced
                 ? Icons.play_arrow_rounded
@@ -617,23 +681,22 @@ class _HeroBillboardState extends State<_HeroBillboard>
                   },
           ),
           _HomeIcon(
+            size: size,
             tooltip: '上一张',
             icon: Icons.chevron_left_rounded,
             over: true,
             onTap: () => _go(_index - 1),
           ),
           _HomeIcon(
+            size: size,
             tooltip: '下一张',
             icon: Icons.chevron_right_rounded,
             over: true,
             onTap: () => _go(_index + 1),
           ),
-        ],
-      ),
-    ],
-  );
+  ];
 
-  Widget _pip(int i) {
+  Widget _pip(int i, {double? glassWidth}) {
     final active = i == _index;
     final label = '切换到 ${widget.items[i].name}';
     return Semantics(
@@ -643,9 +706,11 @@ class _HeroBillboardState extends State<_HeroBillboard>
       label: label,
       onTap: () => _go(i),
       excludeSemantics: true,
-      child: SizedBox(
-        width: active ? 56 : 28,
-        height: 24,
+      child: glassWidth != null
+          ? _GlassPip(width: glassWidth, active: active, label: label, onTap: () => _go(i))
+          : SizedBox(
+        width: active ? 56 : 32,
+        height: 32,
         child: Overlay.wrap(
           clipBehavior: Clip.none,
           child: Tooltip(
@@ -658,8 +723,8 @@ class _HeroBillboardState extends State<_HeroBillboard>
                 onTap: () => _go(i),
                 borderRadius: BorderRadius.circular(AppRadii.xs),
                 child: SizedBox(
-                  width: active ? 56 : 28,
-                  height: 24,
+                  width: active ? 56 : 32,
+                  height: 32,
                   child: Center(
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(AppRadii.pill),

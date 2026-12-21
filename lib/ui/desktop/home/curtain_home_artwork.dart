@@ -30,40 +30,76 @@ class _HeroArtCache {
 class _HeroArtEntry {
   // 像素由 Flutter ImageCache 管理，路由只缓存提供器及其解析结果。
   final _providers = <(_HomeDecode, String?), ImageProvider?>{};
-  Future<String?>? _lookup;
-  String? still;
-  // 失败后按 20s、2min 退避；三次仍未拿到就停在这张海报，不在轮换或首页重建时反复请求。
+  Future<List<String>>? _lookup;
+  List<String>? stills;
+  // 瞬态失败后按 6s、25s 退避重试；三次仍失败才停在默认海报，不在轮换或重建时死循环请求。
   static const _attempts = 3;
-  static const _backoff = [Duration(seconds: 20), Duration(minutes: 2)];
+  static const _backoff = [Duration(seconds: 6), Duration(seconds: 25)];
   int _failures = 0;
   DateTime? _retryAfter;
 
-  Future<String?>? resolve(
-    VodItem item,
-    Future<String?> Function(VodItem)? lookup,
-  ) {
-    if (lookup == null || still != null || _failures >= _attempts) return null;
+  DateTime? get retryAfter => _retryAfter;
+  void clearRetryCooldown() => _retryAfter = null;
+  bool get needsRetry =>
+      stills == null &&
+      _lookup == null &&
+      _failures > 0 &&
+      _failures < _attempts &&
+      _retryAfter != null;
+
+  Future<List<String>>? resolve(
+    VodItem item, {
+    Future<String?> Function(VodItem)? single,
+    Future<List<String>> Function(VodItem)? multi,
+    void Function(DateTime retryAfter)? onRetryScheduled,
+  }) {
+    if ((single == null && multi == null) ||
+        stills != null ||
+        _failures >= _attempts) {
+      return null;
+    }
     final retryAfter = _retryAfter;
-    if (retryAfter != null && DateTime.now().isBefore(retryAfter)) return null;
-    return _lookup ??= Future<String?>.microtask(() => lookup(item)).then(
-      (url) => still = url?.trim() ?? '',
+    if (retryAfter != null && DateTime.now().isBefore(retryAfter)) {
+      onRetryScheduled?.call(retryAfter);
+      return null;
+    }
+    return _lookup ??= Future<List<String>>.microtask(() async {
+      if (multi != null) {
+        final raw = await multi(item);
+        final urls = <String>[];
+        for (final value in raw) {
+          final url = value.trim();
+          if (url.isNotEmpty && !urls.contains(url)) urls.add(url);
+        }
+        return urls;
+      }
+      final url = (await single!(item))?.trim() ?? '';
+      return url.isEmpty ? const <String>[] : <String>[url];
+    }).then(
+      (urls) {
+        _retryAfter = null;
+        return stills = urls;
+      },
       onError: (Object _) {
         _lookup = null;
         _failures += 1;
         _retryAfter = _failures >= _attempts
             ? null
             : DateTime.now().add(_backoff[_failures - 1]);
-        return null;
+        if (_retryAfter case final next?) {
+          onRetryScheduled?.call(next);
+        }
+        return const <String>[];
       },
     );
   }
-
   ImageProvider? provider(
     VodItem item,
     _HomeDecode decode,
     String? overrideUrl,
-    ImageProvider? Function(VodItem, PosterSpec)? create,
-  ) {
+    ImageProvider? Function(VodItem, PosterSpec)? create, {
+    bool highRes = true,
+  }) {
     final key = (decode, overrideUrl);
     if (_providers.containsKey(key)) return _providers[key];
     if (_providers.length >= 8) _providers.remove(_providers.keys.first);
@@ -71,10 +107,56 @@ class _HeroArtEntry {
       item,
       decode,
       create,
-      highRes: true,
+      highRes: highRes,
       overrideUrl: overrideUrl,
     );
   }
+
+  ImageProvider? previewProvider(
+    VodItem item,
+    String url,
+    ImageProvider? Function(VodItem, PosterSpec)? create,
+  ) {
+    final previewUrl = _heroPreviewUrl(url);
+    if (previewUrl == null) return null;
+    return provider(
+      item,
+      _heroPreviewDecode,
+      previewUrl,
+      create,
+      highRes: false,
+    );
+  }
+}
+
+const _heroPreviewDecode = (width: 384, height: 216, cover: true);
+
+/// Derives a lightweight TMDB `w300` preview URL for progressive hero loading
+/// while preserving the caller's exact TMDB endpoint/proxy prefix.
+String? _heroPreviewUrl(String url) {
+  final path = TmdbImageEndpoint.requestPath(url);
+  if (path == null) return null;
+  final slash = path.indexOf('/');
+  if (slash <= 0) return null;
+  final size = path.substring(0, slash);
+  if (size == 'w300' || size == 'w185') return null;
+  final file = path.substring(slash);
+  if (url.startsWith(TmdbImageEndpoint.automatic.baseUrl)) {
+    return TmdbImageEndpoint.automatic.urlFor(file, 'w300');
+  }
+  for (final endpoint in TmdbImageEndpoint.values) {
+    if (endpoint == TmdbImageEndpoint.automatic) continue;
+    if (url.startsWith(endpoint.baseUrl)) {
+      return endpoint.urlFor(file, 'w300');
+    }
+  }
+  final uri = Uri.tryParse(url);
+  if (uri != null &&
+      (uri.host == 'image.tmdb.org' || uri.host == 'images.tmdb.org') &&
+      uri.path.startsWith('/t/p/')) {
+    return uri.replace(path: '/t/p/w300$file').toString();
+  }
+  return TmdbImageEndpoint.automatic.urlFor(file, 'w300');
 }
 
 typedef _HomeDecode = ({int width, int height, bool cover});
@@ -174,32 +256,16 @@ class _SizedHomePoster extends ImageProvider<(Object, _HomeDecode)> {
   int get hashCode => Object.hash(source, size);
 }
 
-class _HeroArtClip extends CustomClipper<Rect> {
-  const _HeroArtClip();
-
-  @override
-  Rect getClip(Size size) =>
-      // 暗场不能和底色一起落在同一分数像素边界，否则会混出一条缝。
-      Rect.fromLTWH(0, 0, size.width, size.height - 2);
-
-  @override
-  bool shouldReclip(_HeroArtClip oldClipper) => false;
-}
-
 class _Artwork extends StatelessWidget {
   const _Artwork({
     super.key,
     required this.title,
     this.image,
-    this.preferredImage,
     this.resumeCovers,
-    this.hero = false,
-    this.onHeroFrame,
-    this.waitingForPreferred = false,
   });
 
   final String title;
-  final ImageProvider? image, preferredImage;
+  final ImageProvider? image;
   final ({
     ImageProvider? snapshot,
     String saved,
@@ -208,13 +274,10 @@ class _Artwork extends StatelessWidget {
     Future<String?> Function()? load,
   })?
   resumeCovers;
-  final bool hero;
-  final void Function(ImageInfo?, Alignment)? onHeroFrame;
-  final bool waitingForPreferred;
 
   @override
   Widget build(BuildContext context) {
-    final p = hero ? AppPalette.dark : context.palette;
+    final p = context.palette;
     final placeholder = ExcludeSemantics(
       child: DecoratedBox(
         decoration: BoxDecoration(
@@ -225,50 +288,24 @@ class _Artwork extends StatelessWidget {
           ),
         ),
         child: Padding(
-          padding: EdgeInsets.all(hero ? 32 : 12),
-          child: Align(
-            alignment: hero ? const Alignment(.84, -.25) : Alignment.center,
-            child: FractionallySizedBox(
-              widthFactor: hero ? .43 : 1,
-              child: Text(
-                title,
-                maxLines: 2,
-                textAlign: hero ? TextAlign.end : TextAlign.center,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: hero ? AppType.display : AppType.h2,
-                  fontWeight: FontWeight.w600,
-                  height: 1.2,
-                  color: p.t2,
-                ),
+          padding: const EdgeInsets.all(12),
+          child: Center(
+            child: Text(
+              title,
+              maxLines: 2,
+              textAlign: TextAlign.center,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: AppType.h2,
+                fontWeight: FontWeight.w600,
+                height: 1.2,
+                color: p.t2,
               ),
             ),
           ),
         ),
       ),
     );
-    if (hero) {
-      Widget fallback() => _HeroFirstFrame(
-        provider: image,
-        onFrame: (frame) => onHeroFrame?.call(frame, const Alignment(0, -.28)),
-        builder: (frame, _) => frame == null
-            ? placeholder
-            : _heroImage(frame, alignment: const Alignment(0, -.28)),
-      );
-      final still = preferredImage;
-      if (still == null) return waitingForPreferred ? placeholder : fallback();
-      return _HeroFirstFrame(
-        onFrame: (frame) => onHeroFrame?.call(frame, Alignment.center),
-        acceptFrame: (frame) => frame.image.width > frame.image.height,
-        provider: still,
-        builder: (frame, settled) {
-          if (frame != null && frame.image.width > frame.image.height) {
-            return _heroImage(frame);
-          }
-          return settled ? fallback() : placeholder;
-        },
-      );
-    }
     final covers = resumeCovers;
     if (covers == null) {
       return ColoredBox(
@@ -276,7 +313,9 @@ class _Artwork extends StatelessWidget {
         child: _imageWithFallback(
           image,
           placeholder,
-          alignment: const Alignment(0, -.28),
+          alignment: context.isGlass
+              ? Alignment.center
+              : const Alignment(0, -.28),
         ),
       );
     }
@@ -344,28 +383,20 @@ class _Artwork extends StatelessWidget {
   }
 }
 
-Widget _heroImage(ImageInfo frame, {Alignment alignment = Alignment.center}) =>
-    RawImage(
-      image: frame.image,
-      scale: frame.scale,
-      fit: BoxFit.cover,
-      alignment: alignment,
-      filterQuality: FilterQuality.medium,
-    );
-
 /// Uses the same cached decode for checking the dimensions and painting.
+/// When [preview] is supplied and [provider] is not synchronously cached,
+/// loads [preview] in parallel as a blurred placeholder until [provider] arrives.
 class _HeroFirstFrame extends StatefulWidget {
   const _HeroFirstFrame({
+    super.key,
     required this.provider,
+    this.preview,
     required this.builder,
-    this.onFrame,
-    this.acceptFrame,
   });
 
   final ImageProvider? provider;
-  final Widget Function(ImageInfo?, bool settled) builder;
-  final ValueChanged<ImageInfo?>? onFrame;
-  final bool Function(ImageInfo)? acceptFrame;
+  final ImageProvider? preview;
+  final Widget Function(ImageInfo? frame, bool settled, bool blurred) builder;
 
   @override
   State<_HeroFirstFrame> createState() => _HeroFirstFrameState();
@@ -373,24 +404,66 @@ class _HeroFirstFrame extends StatefulWidget {
 
 class _HeroFirstFrameState extends State<_HeroFirstFrame> {
   ImageStream? _stream;
+  ImageStream? _previewStream;
   ImageInfo? _frame;
   bool _listening = false;
+  bool _previewListening = false;
   bool _settled = false;
+  bool _blurred = false;
+  bool _resolving = false;
+
   late final _listener = ImageStreamListener(
     (frame, _) {
       _stopListening();
-      widget.onFrame?.call(
-        widget.acceptFrame == null || widget.acceptFrame!(frame) ? frame : null,
-      );
-      setState(() {
+      _stopPreview(ignorePendingError: true);
+      void apply() {
         _settled = true;
+        _blurred = false;
         _replaceFrame(frame);
-      });
+      }
+      if (_resolving || !mounted) {
+        apply();
+      } else {
+        setState(apply);
+      }
     },
     onError: (_, _) {
       _stopListening();
-      if (_frame == null) widget.onFrame?.call(null);
-      setState(() => _settled = true);
+      _stopPreview(ignorePendingError: true);
+      void apply() {
+        _settled = true;
+        if (_blurred) {
+          _blurred = false;
+          _replaceFrame(null);
+        }
+      }
+      if (_resolving || !mounted) {
+        apply();
+      } else {
+        setState(apply);
+      }
+    },
+  );
+
+  late final _previewListener = ImageStreamListener(
+    (frame, _) {
+      _stopPreview();
+      if (_settled || frame.image.width <= frame.image.height) {
+        frame.dispose();
+        return;
+      }
+      void apply() {
+        _blurred = true;
+        _replaceFrame(frame);
+      }
+      if (_resolving || !mounted) {
+        apply();
+      } else {
+        setState(apply);
+      }
+    },
+    onError: (_, _) {
+      _stopPreview();
     },
   );
 
@@ -403,34 +476,41 @@ class _HeroFirstFrameState extends State<_HeroFirstFrame> {
   @override
   void didUpdateWidget(_HeroFirstFrame oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.provider != oldWidget.provider) {
+    if (widget.provider != oldWidget.provider ||
+        widget.preview != oldWidget.preview) {
       _resolve();
-    } else if (widget.onFrame != oldWidget.onFrame) {
-      final frame = _frame;
-      widget.onFrame?.call(
-        frame != null &&
-                (widget.acceptFrame == null || widget.acceptFrame!(frame))
-            ? frame
-            : null,
-      );
     }
   }
 
   void _resolve() {
-    final next = widget.provider?.resolve(
-      createLocalImageConfiguration(context),
-    );
+    final config = createLocalImageConfiguration(context);
+    final next = widget.provider?.resolve(config);
     if (next?.key == _stream?.key) return;
     _stopListening(ignorePendingError: true);
+    _stopPreview(ignorePendingError: true);
     _stream = next;
     _settled = next == null;
     if (next == null) {
-      widget.onFrame?.call(null);
+      _blurred = false;
       _replaceFrame(null);
-    } else {
-      // Within the same slide, keep its frame while a new decode size loads.
+      return;
+    }
+    // Within the same slide, keep its sharp frame while a new decode size loads.
+    _resolving = true;
+    try {
       _listening = true;
       next.addListener(_listener);
+      if (!_settled &&
+          (_frame == null || _blurred) &&
+          widget.preview != null &&
+          widget.preview != widget.provider) {
+        final previewStream = widget.preview!.resolve(config);
+        _previewStream = previewStream;
+        _previewListening = true;
+        previewStream.addListener(_previewListener);
+      }
+    } finally {
+      _resolving = false;
     }
   }
 
@@ -452,13 +532,25 @@ class _HeroFirstFrameState extends State<_HeroFirstFrame> {
     stream.removeListener(_listener);
   }
 
+  void _stopPreview({bool ignorePendingError = false}) {
+    if (!_previewListening) return;
+    _previewListening = false;
+    final stream = _previewStream!;
+    if (ignorePendingError) {
+      stream.completer?.addEphemeralErrorListener((_, _) {});
+    }
+    stream.removeListener(_previewListener);
+  }
+
   @override
   void dispose() {
     _stopListening(ignorePendingError: true);
+    _stopPreview(ignorePendingError: true);
     _frame?.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => widget.builder(_frame, _settled);
+  Widget build(BuildContext context) =>
+      widget.builder(_frame, _settled, _blurred);
 }

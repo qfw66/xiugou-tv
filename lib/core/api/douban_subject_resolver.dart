@@ -55,7 +55,7 @@ class _DoubanFlight<V> {
 }
 
 class _DoubanMemo<K, V extends Object> {
-  final _values = <K, ({DateTime until, V value})>{};
+  final _values = <K, ({DateTime until, V? value})>{};
   final _pending = <K, _DoubanFlight<V>>{};
 
   Future<V?> get(
@@ -64,6 +64,7 @@ class _DoubanMemo<K, V extends Object> {
     CancelToken? cancel,
     Future<V?> Function(CancelToken) load, {
     bool Function(V)? cacheIf,
+    bool cacheNull = false,
   }) async {
     _checkDoubanCancel(cancel);
     final cached = _values[key];
@@ -75,8 +76,12 @@ class _DoubanMemo<K, V extends Object> {
       flight.result = load(flight.token)
           .then((value) {
             _checkDoubanCancel(flight.token);
-            if (value != null && (cacheIf == null || cacheIf(value))) {
-              _values.putBounded(key, (until: DateTime.now().add(ttl), value: value), 64);
+            if (value != null) {
+              if (cacheIf == null || cacheIf(value)) {
+                _values.putBounded(key, (until: DateTime.now().add(ttl), value: value), 64);
+              }
+            } else if (cacheNull) {
+              _values.putBounded(key, (until: DateTime.now().add(ttl), value: null), 64);
             }
             return value;
           })
@@ -193,7 +198,7 @@ class _DoubanSubjects {
     _checkDoubanCancel(cancel);
     final query = _query(item);
     if (query == null) return null;
-    return cache.get(query, ttl, cancel, (token) => _resolve(query, token));
+    return cache.get(query, ttl, cancel, (token) => _resolve(query, token), cacheNull: true);
   }
 
   static _SubjectIdentity _identity(Map row, String kind) {

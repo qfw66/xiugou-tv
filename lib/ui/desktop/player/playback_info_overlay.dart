@@ -13,6 +13,8 @@ import '../../../core/player/playback_diagnostics.dart';
 import '../../theme/app_palette.dart';
 import '../widgets/app_message.dart';
 import '../../theme/app_tokens.dart';
+import '../../theme/liquid_glass.dart';
+import 'player_glass.dart';
 
 typedef _PlaybackInfoSnapshot = ({
   MediaPlaySpec? spec,
@@ -225,7 +227,7 @@ class _PlaybackInfoOverlayState extends State<PlaybackInfoOverlay> {
         children: [
           for (final (label, value) in facts)
             Padding(
-              padding: const EdgeInsets.symmetric(vertical: 6),
+              padding: EdgeInsets.symmetric(vertical: context.isGlass ? 4 : 6),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -237,9 +239,12 @@ class _PlaybackInfoOverlayState extends State<PlaybackInfoOverlay> {
                     child: Text(
                       value,
                       textAlign: TextAlign.end,
-                      style: label == '解码' && decodeFallback
-                          ? TextStyle(color: palette.danger)
-                          : null,
+                      style: TextStyle(
+                        color: label == '解码' && decodeFallback
+                            ? palette.danger
+                            : null,
+                        fontFeatures: AppType.numbers,
+                      ),
                     ),
                   ),
                 ],
@@ -343,7 +348,9 @@ class _PlaybackInfoOverlayState extends State<PlaybackInfoOverlay> {
               ];
               return DecoratedBox(
                 key: const ValueKey('player-playback-info'),
-                decoration: BoxDecoration(
+                decoration: context.isGlass
+                    ? PlayerGlass.lens(radius: 18, shadow: false)
+                    : BoxDecoration(
                   color: Colors.black.withValues(alpha: 0.8),
                   borderRadius: BorderRadius.circular(AppRadii.xs),
                 ),

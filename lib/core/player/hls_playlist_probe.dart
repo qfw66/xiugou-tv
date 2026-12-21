@@ -16,6 +16,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
+
 import '../bounded_map.dart';
 import '../danmaku/danmaku_api.dart';
 import '../net/http_client_factory.dart';
@@ -262,7 +264,7 @@ HlsPlaylistSignals parseHlsSignals(String content, Uri base) {
   final variants = <HlsVariant>[];
   int? pendingBandwidth;
 
-  for (final rawLine in const LineSplitter().convert(content)) {
+  for (final rawLine in LineSplitter.split(content)) {
     final line = rawLine.trim();
     if (line.isEmpty) continue;
     if (line.startsWith('#')) {
@@ -284,7 +286,9 @@ HlsPlaylistSignals parseHlsSignals(String content, Uri base) {
         mediaSequence = int.tryParse(value.split(',').first.trim()) ?? 0;
       } else if (line.startsWith('#EXTINF:')) {
         segmentCount++;
-        final value = line.substring('#EXTINF:'.length).split(',').first.trim();
+        const start = '#EXTINF:'.length;
+        final comma = line.indexOf(',', start);
+        final value = line.substring(start, comma < 0 ? null : comma).trim();
         final seconds = double.tryParse(value);
         if (seconds != null && seconds.isFinite && seconds > 0) {
           totalMs += (seconds * 1000).round();
@@ -413,10 +417,11 @@ class HlsPlaylistProbe {
   /// 最多尝试的变体数（第一个失败才换下一个）。
   final int maxVariants;
 
-  /// 内存缓存条数（键为去掉 fragment 的完整 URL）。
+  /// 按清单地址、请求头和代理配置区分探测结果。
   final int cacheSize;
 
   final Map<String, HlsProbeResult> _cache = {};
+  final _pending = <String, Future<HlsProbeResult>>{};
 
   /// 探测直链的播放方式；永不抛异常。
   Future<HlsProbeResult> probe(
@@ -447,23 +452,46 @@ class HlsPlaylistProbe {
       return const HlsProbeResult(mode: PlaybackMode.live, reason: 'not-hls');
     }
 
-    final cacheKey = url.trim().split('#').first;
+    final requestHeaders = Map<String, String>.of(headers ?? const {});
+    final cacheKey = sha256.convert(utf8.encode(jsonEncode([
+      url.trim().split('#').first,
+      requestHeaders,
+      HttpClientFactory.outboundProxyRevision,
+      HttpClientFactory.dohRevision,
+    ]))).toString();
     final cached = _cache[cacheKey];
-    if (cached != null) {
+    final pending = _pending[cacheKey];
+    if (cached != null || pending != null) {
+      // Count the transport requests only once, on the initiating call.
+      final shared = cached ?? await pending!;
       return HlsProbeResult(
-        mode: cached.mode,
-        reason: cached.reason,
-        suspicious: cached.suspicious,
-        contentDuration: cached.contentDuration,
+        mode: shared.mode,
+        reason: shared.reason,
+        suspicious: shared.suspicious,
+        contentDuration: shared.contentDuration,
         requests: 0,
-        statusCode: cached.statusCode,
-        failed: cached.failed,
-        fromCache: true,
+        statusCode: shared.statusCode,
+        failed: shared.failed,
+        fromCache: cached != null,
       );
     }
+    final flight = _probeManifest(uri, requestHeaders);
+    _pending[cacheKey] = flight;
+    try {
+      final result = await flight;
+      if (!result.failed && identical(_pending[cacheKey], flight)) {
+        _cache.putBounded(cacheKey, result, cacheSize);
+      }
+      return result;
+    } finally {
+      if (identical(_pending[cacheKey], flight)) _pending.remove(cacheKey);
+    }
+  }
 
+  Future<HlsProbeResult> _probeManifest(
+    Uri uri, Map<String, String> requestHeaders,
+  ) async {
     final deadline = DateTime.now().add(budget);
-    final requestHeaders = headers ?? const <String, String>{};
     var requests = 0;
     int? lastStatus;
 
@@ -482,15 +510,13 @@ class HlsPlaylistProbe {
       final root = await fetchOne(uri);
       lastStatus = root.statusCode;
       if (!looksLikeHlsPlaylist(root.content)) {
-        return _remember(
-            cacheKey,
-            HlsProbeResult(
-              mode: PlaybackMode.live,
-              reason: 'probe-invalid-content',
-              requests: requests,
-              statusCode: lastStatus,
-              failed: true,
-            ));
+        return HlsProbeResult(
+          mode: PlaybackMode.live,
+          reason: 'probe-invalid-content',
+          requests: requests,
+          statusCode: lastStatus,
+          failed: true,
+        );
       }
       var signals = parseHlsSignals(root.content, root.uri);
       if (signals.isMaster) {
@@ -512,38 +538,32 @@ class HlsPlaylistProbe {
         }
         if (media == null) {
           // master 拉不到任何变体：按直播（现状），不算失败（不写记忆）。
-          return _remember(
-              cacheKey,
-              HlsProbeResult(
-                mode: PlaybackMode.live,
-                reason: 'unknown',
-                requests: requests,
-                statusCode: lastStatus,
-              ));
+          return HlsProbeResult(
+            mode: PlaybackMode.live,
+            reason: 'unknown',
+            requests: requests,
+            statusCode: lastStatus,
+          );
         }
         signals = media;
       }
       final decision = decidePlaybackMode(signals);
-      return _remember(
-          cacheKey,
-          HlsProbeResult(
-            mode: decision.mode,
-            reason: decision.reason,
-            suspicious: decision.suspicious,
-            contentDuration: decision.contentDuration,
-            requests: requests,
-            statusCode: lastStatus,
-          ));
+      return HlsProbeResult(
+        mode: decision.mode,
+        reason: decision.reason,
+        suspicious: decision.suspicious,
+        contentDuration: decision.contentDuration,
+        requests: requests,
+        statusCode: lastStatus,
+      );
     } on HlsProbeHttpException catch (error) {
-      return _remember(
-          cacheKey,
-          HlsProbeResult(
-            mode: PlaybackMode.live,
-            reason: 'probe-http-${error.statusCode}',
-            requests: requests,
-            statusCode: error.statusCode,
-            failed: true,
-          ));
+      return HlsProbeResult(
+        mode: PlaybackMode.live,
+        reason: 'probe-http-${error.statusCode}',
+        requests: requests,
+        statusCode: error.statusCode,
+        failed: true,
+      );
     } on TimeoutException {
       return HlsProbeResult(
         mode: PlaybackMode.live,
@@ -563,13 +583,10 @@ class HlsPlaylistProbe {
     }
   }
 
-  /// 只缓存「有结论」的结果：失败不缓存，避免一次抖动把主机钉死在直播模式。
-  HlsProbeResult _remember(String key, HlsProbeResult result) {
-    if (!result.failed) _cache.putBounded(key, result, cacheSize);
-    return result;
+  void clearCache() {
+    _cache.clear();
+    _pending.clear();
   }
-
-  void clearCache() => _cache.clear();
 }
 
 Map<String, String> hlsManifestHeaders(

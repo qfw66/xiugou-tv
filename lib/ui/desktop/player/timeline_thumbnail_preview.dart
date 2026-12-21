@@ -138,6 +138,7 @@ class _TimelineThumbnailImageState extends State<_TimelineThumbnailImage> {
     width: 192,
     height: 108,
     fit: BoxFit.contain,
+    filterQuality: FilterQuality.low,
     gaplessPlayback: false,
     excludeFromSemantics: true,
     errorBuilder: (_, _, _) => const SizedBox.shrink(),

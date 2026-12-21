@@ -170,7 +170,7 @@ class GeneralSettingsPanel extends StatelessWidget {
                   ? context.palette.warning
                   : null,
               controlWidth: 56,
-              trailing: Switch(
+              trailing: Switch.adaptive(
                 key: const ValueKey('minimize-to-tray'),
                 value: preferences.minimizeToTray,
                 onChanged: readFailed
@@ -688,9 +688,13 @@ class _SecureDnsCardState extends State<_SecureDnsCard> {
                       prefixIconConstraints: const BoxConstraints(minWidth: 36),
                       isDense: true,
                       hintText: 'https://example.com/dns-query',
+                      labelText: '自定义 DoH 地址',
                       errorText: _urlError,
                       errorMaxLines: 3,
                     ),
+                    onChanged: (_) {
+                      if (_urlError != null) setState(() => _urlError = null);
+                    },
                     onSubmitted: (_) => _applyCustom(),
                   ),
                   action: CurtainButton(

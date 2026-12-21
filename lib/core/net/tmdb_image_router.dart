@@ -51,10 +51,11 @@ class TmdbImageRouter {
 
   static final shared = TmdbImageRouter();
   static const _probePath = 'w185/1pdfLvkbY9ohJlCjQH2CZjjYVvJ.jpg';
-  static const _probeTimeout = Duration(seconds: 3);
-  static const _loadTimeout = Duration(seconds: 7);
-  static const _loadBudget = Duration(seconds: 14);
+  static const _probeTimeout = Duration(seconds: 6);
+  static const _loadTimeout = Duration(seconds: 10);
+  static const _loadBudget = Duration(seconds: 24);
   static const _retryInterval = Duration(seconds: 15);
+  static const _failedScopeRetryInterval = Duration(seconds: 5);
   static const _defaultInterval = Duration(
     minutes: TmdbPreferences.defaultImageProbeMinutes,
   );
@@ -80,13 +81,15 @@ class TmdbImageRouter {
     final current = _current;
     if (current != null) {
       final measuredAt = current._measuredAt;
-      if (measuredAt == null ||
-          DateTime.now().difference(measuredAt) <
-              (current._verified ? _interval : _retryInterval)) {
+      final cooldown = current._verified
+          ? _interval
+          : current._selectionFailed
+          ? _failedScopeRetryInterval
+          : _retryInterval;
+      if (measuredAt == null || DateTime.now().difference(measuredAt) < cooldown) {
         return current;
       }
     }
-
     final fallback = _lastVerified;
     late final TmdbRouteScope scope;
     scope = TmdbRouteScope._(this, () async {
@@ -96,8 +99,8 @@ class TmdbImageRouter {
           // TMDB 自行选择服务线路，不继承站源、播放等请求的全局代理。
           HttpClientFactory.createDirectDio(
             BaseOptions(
-              connectTimeout: const Duration(seconds: 6),
-              receiveTimeout: const Duration(seconds: 8),
+              connectTimeout: const Duration(seconds: 8),
+              receiveTimeout: const Duration(seconds: 12),
             ),
           );
       try {

@@ -1,0 +1,56 @@
+# Keep only verified archives outside Flutter's disposable build directory.
+get_filename_component(XGTV_MEDIA_CACHE
+  "${CMAKE_CURRENT_LIST_DIR}/../../.build/windows-media-cache" ABSOLUTE)
+
+function(xgtv_copy_verified_archive source destination expected)
+  if(NOT EXISTS "${source}" OR IS_DIRECTORY "${source}")
+    return()
+  endif()
+  file(SHA256 "${source}" digest)
+  if(NOT digest STREQUAL expected)
+    return()
+  endif()
+  if(EXISTS "${destination}")
+    file(SHA256 "${destination}" existing)
+    if(existing STREQUAL expected)
+      return()
+    endif()
+  endif()
+
+  get_filename_component(directory "${destination}" DIRECTORY)
+  file(MAKE_DIRECTORY "${directory}")
+  string(RANDOM LENGTH 12 nonce)
+  set(pending "${destination}.${nonce}.tmp")
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E copy "${source}" "${pending}"
+    RESULT_VARIABLE result)
+  if(NOT result EQUAL 0)
+    file(REMOVE "${pending}")
+    message(WARNING "Could not copy media archive to ${destination}")
+    return()
+  endif()
+  file(SHA256 "${pending}" copied)
+  if(NOT copied STREQUAL expected)
+    file(REMOVE "${pending}")
+    message(FATAL_ERROR "Media archive changed during copy: ${source}")
+  endif()
+  if(EXISTS "${destination}")
+    file(SHA256 "${destination}" existing)
+    if(existing STREQUAL expected)
+      file(REMOVE "${pending}")
+      return()
+    endif()
+    file(RENAME "${destination}" "${destination}.rejected-${nonce}")
+  endif()
+  file(RENAME "${pending}" "${destination}")
+  message(STATUS "Verified media archive copied to ${destination}")
+endfunction()
+
+# media_kit_libs_windows_video 1.0.11 checks both archives during add_subdirectory.
+# Its import library and headers are still needed even with our newer runtime DLL.
+function(xgtv_copy_plugin_archives source_dir destination_dir)
+  set(mpv "mpv-dev-x86_64-20230924-git-652a1dd.7z")
+  xgtv_copy_verified_archive("${source_dir}/${mpv}" "${destination_dir}/${mpv}"
+    "dce982222d7a23e4a1c6f0fb6cc39f6e899a6714624b95ea49cff6558ee97572")
+  xgtv_copy_verified_archive("${source_dir}/ANGLE.7z" "${destination_dir}/ANGLE.7z"
+    "cc5911bb15d596fd5a2b362613ad35b7093b427117269a7359054a65746a5f9a")
+endfunction()

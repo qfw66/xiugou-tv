@@ -7,6 +7,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../../core/api/douban_repository.dart';
+import '../../../core/api/models/episode_size.dart';
 import '../../../core/api/models/vod_models.dart';
 import '../../../core/api/netdisk_share_links.dart';
 import '../../../core/api/search_cancel_token.dart';
@@ -24,7 +25,10 @@ import '../../../core/player/line_switch_planner.dart';
 import '../../theme/app_appearance.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
+import '../../theme/liquid_glass.dart';
 import '../components/curtain_button.dart';
+import '../components/curtain_selection.dart';
+import '../library/emby_tag.dart';
 import '../widgets/app_message.dart';
 import '../widgets/desktop_window_frame.dart';
 import '../widgets/desktop_title_bar.dart';
@@ -34,9 +38,11 @@ import '../dialogs/history_sections.dart';
 import '../widgets/horizontal_scroll_area.dart';
 import '../widgets/tmdb_artwork_image.dart';
 import '../widgets/tmdb_title_logo.dart';
+import 'catalog_poster_tags.dart';
 import 'poster_image.dart';
 import '../widgets/artwork_title_bar_style.dart';
 import 'douban_poster_image.dart';
+import 'glass_media.dart';
 import 'mdblist_rating_line.dart';
 
 part 'classic_vod_detail.dart';
@@ -147,6 +153,82 @@ String lastWatchedLabel(HistoryRecord record) {
   return '上次播放：${record.episodeName} · ${record.sourceName} · $progress';
 }
 
+/// 宿主为每部影片保留一个实例。只记录浏览位置，不保存播放断点或图片。
+class VodDetailViewState {
+  final _bucket = PageStorageBucket();
+  String? _source;
+  int? _page;
+  bool _descending = false;
+  _DetailSection _section = _DetailSection.episodes;
+  double _scroll = 0;
+  double? _episodeOffset;
+
+  int? _selectedSource(List<PlayFrom> sources) => sources.indexed
+      .where((e) => e.$2.name == _source && e.$2.episodes.isNotEmpty)
+      .singleOrNull
+      ?.$1;
+
+  void _select(String source, {int? page, bool? descending}) {
+    _source = source;
+    _page = page;
+    _descending = descending ?? _descending;
+    _episodeOffset = null;
+  }
+}
+
+/// 片库原生资料。图片由宿主提供，详情不解析鉴权地址。
+class VodNativeDetail {
+  const VodNativeDetail({
+    this.genres = const [],
+    this.similar = const [],
+    this.actors = const [],
+    this.episodeImages = const {},
+    this.seasonNumbers = const {},
+    this.isPlayed,
+    this.similarPlayed,
+    this.episodePlayed,
+    this.episodeSizeBytes,
+    this.onSimilar,
+    this.state,
+  });
+
+  final List<String> genres;
+  final List<({String title, String year, ImageProvider? image})> similar;
+  final List<({String name, String role, ImageProvider? image})> actors;
+  final Map<String, ImageProvider> episodeImages;
+  final Map<String, int> seasonNumbers;
+  final bool Function()? isPlayed;
+  final bool Function(int index)? similarPlayed;
+  final bool Function(String url)? episodePlayed;
+  final int? Function(String url)? episodeSizeBytes;
+  final ValueChanged<int>? onSimilar;
+  final VodDetailViewState? state;
+
+  /// 按可从整片资料补齐的字段判断。已有姓名时不单独为头像或角色发请求。
+  bool needsMetadata(VodItem item, ImageProvider? backdrop) =>
+      backdrop == null ||
+      [
+        item.year,
+        item.area,
+        item.typeName,
+        item.score,
+        item.content,
+      ].any((s) => s == null || s.trim().isEmpty) ||
+      genres.every((g) => g.trim().isEmpty) ||
+      similar.isEmpty ||
+      (_firstText([item.actor]) == null &&
+          actors.every((a) => a.name.trim().isEmpty));
+}
+
+EmbyPosterTags? _playedTag(bool played) =>
+    played ? const EmbyPosterTags(showSource: false, played: true) : null;
+
+EmbyPosterTags? _detailPosterTag(VodItem item, VodNativeDetail? native) =>
+    _playedTag(
+      item.sourceType == VodSourceType.emby &&
+          (native?.isPlayed?.call() ?? item.embyPlayed),
+    );
+
 /// 桌面点播详情：按本次运行的外观使用经典弹窗或流行版页面。
 class VodDetailDialog extends StatefulWidget {
   final VodDetail detail;
@@ -154,6 +236,23 @@ class VodDetailDialog extends StatefulWidget {
   final bool isFavorite;
   final List<Uri> siteDetailPages;
   final Future<String?> Function()? onToggleFavorite;
+
+  /// 宿主可直接提供带鉴权的图片，详情不需要知道其地址或请求头。
+  final ImageProvider? posterImage;
+  final ImageProvider? backdropImage;
+  final VodNativeDetail? nativeDetail;
+  VodNativeDetail? get _native =>
+      nativeDetail ??
+      (detail.item.sourceType == VodSourceType.emby
+          ? const VodNativeDetail()
+          : null);
+
+  /// 非空时跳过普通站源的分享链接和配置页解析。Emby 详情不重复展示来源。
+  final String? sourceLabel;
+  String? get _sourceLabel => _firstText([sourceLabel]);
+
+  /// 宿主操作。多个按钮可用 Wrap 排列，由宿主处理点击和关闭详情。
+  final Widget? extraActions;
 
   /// 当前播放集；为 `null` 时与改动前完全一致（普通浏览零高亮）。
   final CurrentEpisode? currentEpisode;
@@ -216,6 +315,11 @@ class VodDetailDialog extends StatefulWidget {
     super.key,
     required this.detail,
     required this.onPlayEpisode,
+    this.posterImage,
+    this.backdropImage,
+    this.nativeDetail,
+    this.sourceLabel,
+    this.extraActions,
     this.siteDetailPages = const [],
     this.isFavorite = false,
     this.onToggleFavorite,
@@ -269,6 +373,10 @@ class _VodDetailDialogState extends State<VodDetailDialog> {
     _webResult = null;
     _webReadStarted = false;
     _shareBusy = false;
+    if (widget._sourceLabel != null) {
+      _shareLinks = const [];
+      return;
+    }
     _shareLinks = extractNetdiskShareLinks(widget.detail);
     if (readWeb) _startWebShares();
   }
@@ -384,7 +492,7 @@ class _VodDetailDialogState extends State<VodDetailDialog> {
             radius: AppRadii.pill,
             child: IconButton(
               tooltip: '重新解析本片资源',
-              style: classic ? null : _detailOverlayButtonStyle(),
+              style: classic ? null : _detailOverlayButtonStyle(context),
               icon: const Icon(Icons.refresh_rounded),
               onPressed: () => setState(() => _resetShares(readWeb: true)),
             ),
@@ -488,7 +596,7 @@ class _VodDetailDialogState extends State<VodDetailDialog> {
             ? '站源未提供公开网盘分享链接，播放地址不能作为分享链接复制'
             : '复制网盘分享链接',
         icon: const Icon(Icons.link_rounded, size: 20),
-        style: classic ? null : _detailOverlayButtonStyle(),
+        style: classic ? null : _detailOverlayButtonStyle(buttonContext),
         onPressed: _shareBusy ? null : () => _share(buttonContext),
       ),
     ),
@@ -521,7 +629,7 @@ class _VodDetailDialogState extends State<VodDetailDialog> {
         key: const ValueKey('curtain-detail-copy-info'),
         tooltip: '复制影片信息',
         icon: const Icon(Icons.ios_share_rounded, size: 20),
-        style: classic ? null : _detailOverlayButtonStyle(),
+        style: classic ? null : _detailOverlayButtonStyle(context),
         onPressed: () async {
           await Clipboard.setData(ClipboardData(text: text));
           if (mounted) showAppMessage('已复制影片信息', type: AppMessageType.success);
@@ -549,6 +657,7 @@ class _VodDetailDialogState extends State<VodDetailDialog> {
   void didUpdateWidget(covariant VodDetailDialog oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.detail, widget.detail) ||
+        oldWidget._sourceLabel != widget._sourceLabel ||
         !listEquals(oldWidget.siteDetailPages, widget.siteDetailPages)) {
       _resetShares(readWeb: _classic != true);
     }
@@ -627,10 +736,25 @@ class _VodDetailDialogState extends State<VodDetailDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final state = widget._native?.state;
+    final detail = _buildDetail(context);
+    return state == null
+        ? detail
+        : PageStorage(
+            key: ObjectKey(state),
+            bucket: state._bucket,
+            child: detail,
+          );
+  }
+
+  Widget _buildDetail(BuildContext context) {
     final item = widget.detail.item;
+    final label = widget._sourceLabel;
+    final configUrl = label == null
+        ? localConfigCenterUrlOf(item.content)
+        : null;
     // Supplying null metadata loaders alone still builds the cinematic page.
     if (_classic == true) {
-      final configUrl = localConfigCenterUrlOf(item.content);
       return _ClassicVodDetail(
         key: ValueKey(_detailIdentity(item)),
         options: widget,
@@ -652,8 +776,8 @@ class _VodDetailDialogState extends State<VodDetailDialog> {
                 ),
               ),
         actions: [
-          ?_copyInfoAction(item, configUrl, classic: true),
-          if (!item.isFolder && item.action == null) ...[
+          if (label == null) ?_copyInfoAction(item, configUrl, classic: true),
+          if (label == null && !item.isFolder && item.action == null) ...[
             if (widget.siteDetailPages.isNotEmpty)
               _webResources(classic: true)
             else if (_shareLinks.isNotEmpty)
@@ -672,12 +796,17 @@ class _VodDetailDialogState extends State<VodDetailDialog> {
       );
     }
     final crossSite = _crossSiteSection(item);
-    final configUrl = localConfigCenterUrlOf(item.content);
-    final copyInfo = _copyInfoAction(item, configUrl);
     return _CinematicVodPage(
       key: ValueKey(_detailIdentity(item)),
       detail: widget.detail,
-      load: widget.loadCinematicMetadata,
+      posterImage: widget.posterImage,
+      backdropImage: widget.backdropImage,
+      nativeDetail: widget._native,
+      sourceLabel: label,
+      extraActions: widget.extraActions,
+      load: widget._native?.needsMetadata(item, widget.backdropImage) == false
+          ? null
+          : widget.loadCinematicMetadata,
       cachedMetadata: widget.cachedCinematicMetadata,
       reload: widget.reloadCinematicMetadata,
       loadSeason: widget.loadCinematicSeason,
@@ -685,7 +814,9 @@ class _VodDetailDialogState extends State<VodDetailDialog> {
       episodeStill: widget.cinematicEpisodeStill,
       cinematicPreferences: widget.cinematicPreferences,
       tmdbScope: widget.tmdbScope,
-      loadDoubanMetadata: widget.loadDoubanMetadata,
+      loadDoubanMetadata: widget._native == null
+          ? widget.loadDoubanMetadata
+          : null,
       loadMdblistRatings: widget.loadMdblistRatings,
       loadHotComments: widget.loadHotComments,
       current: widget.currentEpisode,
@@ -705,7 +836,7 @@ class _VodDetailDialogState extends State<VodDetailDialog> {
               child: IconButton(
                 key: const ValueKey('detail-favorite'),
                 tooltip: _favorited ? '取消收藏' : '收藏影片',
-                style: _detailOverlayButtonStyle(selected: _favorited),
+                style: _detailOverlayButtonStyle(context, selected: _favorited),
                 icon: Icon(
                   _favorited
                       ? Icons.favorite_rounded
@@ -715,7 +846,8 @@ class _VodDetailDialogState extends State<VodDetailDialog> {
               ),
             ),
       share:
-          item.isFolder ||
+          label != null ||
+              item.isFolder ||
               item.action != null ||
               (configUrl != null && _shareLinks.isEmpty)
           ? null
@@ -724,7 +856,7 @@ class _VodDetailDialogState extends State<VodDetailDialog> {
               runSpacing: AppSpacing.xs,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                ?copyInfo,
+                ?_copyInfoAction(item, configUrl),
                 if (widget.siteDetailPages.isEmpty)
                   _buildShareLinkButton()
                 else
@@ -739,27 +871,92 @@ class _VodDetailDialogState extends State<VodDetailDialog> {
   }
 }
 
+Widget _sourceBadge(String label, AppPalette palette) => DecoratedBox(
+  decoration: ShapeDecoration(
+    color: palette.accent,
+    shape: const StadiumBorder(),
+  ),
+  child: Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+    child: Text(
+      label,
+      key: const ValueKey('detail-source-label'),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        color: palette.onAccent,
+        fontSize: AppType.caption,
+        fontWeight: FontWeight.w600,
+        shadows: const [],
+      ),
+    ),
+  ),
+);
+
 Object _detailIdentity(VodItem item) =>
     (item.siteKey, item.id, item.name, item.year, item.typeName, item.doubanId);
 
-ButtonStyle _detailOverlayButtonStyle({bool selected = false}) => ButtonStyle(
-  animationDuration: Duration.zero,
-  minimumSize: const WidgetStatePropertyAll(Size.square(44)),
-  maximumSize: const WidgetStatePropertyAll(Size.square(44)),
-  visualDensity: VisualDensity.standard,
-  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-  padding: const WidgetStatePropertyAll(EdgeInsets.zero),
-  shape: const WidgetStatePropertyAll(StadiumBorder()),
-  iconSize: const WidgetStatePropertyAll(18),
-  foregroundColor: WidgetStateProperty.fromMap({
-    WidgetState.disabled: AppPalette.dark.t3,
-    WidgetState.any: selected ? AppPalette.dark.ink : AppOverlay.foreground,
-  }),
-  backgroundColor: const WidgetStateProperty.fromMap({
-    WidgetState.hovered: AppOverlay.fillHover,
-    WidgetState.pressed: AppOverlay.fillHover,
-    WidgetState.any: AppOverlay.fill,
-  }),
-  side: const WidgetStatePropertyAll(BorderSide(color: AppOverlay.line)),
-  overlayColor: const WidgetStatePropertyAll(Colors.transparent),
-);
+double _detailChromeHeight(BuildContext context) =>
+    context.isGlass ? desktopTitleBarHeightOf(context) : kDesktopTitleBarHeight;
+
+double _detailActionHeight(BuildContext context) {
+  if (!context.isGlass) return 44;
+  final width = MediaQuery.sizeOf(context).width;
+  return width <= 575
+      ? 40
+      : width <= 1180
+      ? 44
+      : width < 1600
+      ? 52
+      : 62;
+}
+
+ButtonStyle detailOverlayButtonStyle(
+  BuildContext context, {
+  bool selected = false,
+}) => _detailOverlayButtonStyle(context, selected: selected);
+
+ButtonStyle _detailOverlayButtonStyle(
+  BuildContext context, {
+  bool selected = false,
+}) {
+  final glass = context.isGlass;
+  final size = WidgetStatePropertyAll(
+    Size.square(_detailActionHeight(context)),
+  );
+  return ButtonStyle(
+    animationDuration: Duration.zero,
+    minimumSize: size,
+    maximumSize: size,
+    backgroundBuilder: glass
+        ? (context, states, child) => LiquidGlass(
+            artwork: true,
+            interactive: true,
+            selected: states.contains(WidgetState.hovered),
+            child: child ?? const SizedBox.shrink(),
+          )
+        : null,
+    visualDensity: VisualDensity.standard,
+    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    padding: const WidgetStatePropertyAll(EdgeInsets.zero),
+    shape: const WidgetStatePropertyAll(StadiumBorder()),
+    iconSize: WidgetStatePropertyAll(glass ? 20 : 18),
+    foregroundColor: WidgetStateProperty.fromMap({
+      WidgetState.disabled: AppPalette.dark.t3,
+      WidgetState.any: selected
+          ? (glass ? const Color(0xffff93ab) : AppPalette.dark.ink)
+          : AppOverlay.foreground,
+    }),
+    backgroundColor: glass
+        ? const WidgetStatePropertyAll(Colors.transparent)
+        : const WidgetStateProperty.fromMap({
+            WidgetState.hovered: AppOverlay.fillHover,
+            WidgetState.pressed: AppOverlay.fillHover,
+            WidgetState.any: AppOverlay.fill,
+          }),
+    side: WidgetStatePropertyAll(
+      glass ? BorderSide.none : const BorderSide(color: AppOverlay.line),
+    ),
+    overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+  );
+}

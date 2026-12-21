@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../theme/app_appearance.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
+import '../../theme/liquid_glass.dart';
 import '../widgets/filter_pill.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/horizontal_scroll_area.dart';
@@ -55,6 +56,8 @@ class _SearchSiteBarState extends State<SearchSiteBar> {
             MediaQuery.textScalerOf(context).scale(ClassicTokens.body) * 1.5 +
                 16,
           )
+        : context.isGlass
+        ? math.max(44.0, MediaQuery.textScalerOf(context).scale(14) * 1.5 + 18)
         : math.max(
             36.0,
             MediaQuery.textScalerOf(context).scale(AppType.label) * 1.4 + 8,
@@ -139,7 +142,7 @@ class _SearchSiteBarState extends State<SearchSiteBar> {
             mainAxisSize: MainAxisSize.min,
             children: [
               for (var index = 0; index < children.length; index++) ...[
-                if (index > 0) const SizedBox(width: AppSpacing.sm),
+                if (index > 0) SizedBox(width: context.isGlass ? 10 : AppSpacing.sm),
                 children[index],
               ],
             ],
@@ -300,10 +303,10 @@ class _SearchSiteBarState extends State<SearchSiteBar> {
       );
       final available = math.max(
         0.0,
-        math.min(220.0, maxWidth - badgeWidth - (classic ? 54 : 52)),
+        math.min(220.0, maxWidth - badgeWidth - (context.isGlass ? 72 : (classic ? 54 : 52))),
       );
       final style = base.copyWith(
-        fontSize: classic ? ClassicTokens.body : AppType.label,
+        fontSize: classic ? ClassicTokens.body : (context.isGlass ? 14 : AppType.label),
         fontWeight: classic && selected ? FontWeight.bold : FontWeight.w500,
       );
       if (measure(label, style) <= available) return label;

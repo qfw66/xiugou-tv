@@ -83,11 +83,73 @@ final class RemoteJarCache {
         return new File(cacheDir, "remote-" + source.key() + ".properties");
     }
 
+    static File lastGoodFile(File cacheDir, Source source) {
+        return new File(cacheDir, "good-" + source.key() + ".properties");
+    }
+
+    /** 记录该远端源最近一次通过转换并成功打开的缓存 JAR，供后续上游推坏包时自动回退。 */
+    static void markGood(File cacheDir, Source source, File jarFile, WorkDir workDirs) {
+        if (cacheDir == null || source == null || jarFile == null || !jarFile.isFile()) return;
+        try {
+            File parent = jarFile.getAbsoluteFile().getParentFile();
+            if (parent == null || !parent.equals(cacheDir.getAbsoluteFile())) return;
+            Archive archive = fingerprint(jarFile);
+            File target = lastGoodFile(cacheDir, source);
+            File existing = lastKnownGood(cacheDir, source, null);
+            if (existing != null && existing.getAbsoluteFile().equals(jarFile.getAbsoluteFile())) return;
+            Path work = workDirs.create(target.getName()).toPath();
+            Path state = work.resolve("good.properties");
+            try {
+                Properties values = new Properties();
+                values.setProperty("source", source.key());
+                values.setProperty("archive", archive.file().getName());
+                values.setProperty("size", Long.toString(archive.size()));
+                values.setProperty("sha256", archive.sha256());
+                values.setProperty("md5", archive.md5());
+                values.setProperty("recordedAt", Long.toString(System.currentTimeMillis()));
+                try (var out = Files.newOutputStream(state)) {
+                    values.store(out, null);
+                }
+                Files.move(state, target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } finally {
+                state.toFile().delete();
+                work.toFile().delete();
+            }
+        } catch (IOException ignored) {
+        }
+    }
+
+    /** 读取该远端源最近一次可用缓存 JAR（核验大小、SHA-256 及 ZIP 完整性，且排除当前已失败的文件）。 */
+    static File lastKnownGood(File cacheDir, Source source, File excludeFile) {
+        if (cacheDir == null || source == null) return null;
+        File record = lastGoodFile(cacheDir, source);
+        if (!record.isFile()) return null;
+        try (InputStream in = Files.newInputStream(record.toPath())) {
+            Properties values = new Properties();
+            values.load(in);
+            if (!source.key().equals(values.getProperty("source"))) return null;
+            String name = values.getProperty("archive", "");
+            String sha = values.getProperty("sha256", "");
+            long size = Long.parseLong(values.getProperty("size", ""));
+            if (name.isEmpty() || name.contains("/") || name.contains("\\") || !sha.matches("[0-9a-f]{64}")) {
+                return null;
+            }
+            File file = new File(cacheDir, name);
+            if (!file.isFile() || file.length() != size) return null;
+            if (excludeFile != null && file.getAbsoluteFile().equals(excludeFile.getAbsoluteFile())) return null;
+            Archive verified = fingerprint(file);
+            if (verified.size() != size || !sha.equals(verified.sha256())) return null;
+            validateZip(file);
+            return file;
+        } catch (IOException | IllegalArgumentException e) {
+            return null;
+        }
+    }
+
     static File indexedOriginal(Source source, File index, String expected) {
         Cached cached = readIndex(index, source);
         return cached != null && expected.equals(cached.archive().md5()) ? cached.archive().file() : null;
     }
-
     /** The caller serializes downloads and index updates for a source in this JVM. */
     static Archive fetch(Source source, File index, String expected, File legacy, File rawLegacy, WorkDir workDirs)
             throws IOException {

@@ -92,8 +92,11 @@ class _BrowserVerificationBannerState extends State<BrowserVerificationBanner> {
       child: Material(
         key: const ValueKey('browser-verification-banner'),
         elevation: 8,
-        color: palette.card,
-        borderRadius: BorderRadius.circular(AppRadii.md),
+        color: palette.pop,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppRadii.md),
+          side: BorderSide(color: palette.lineStrong),
+        ),
         child: Padding(
           padding: const EdgeInsets.all(AppSpacing.lg),
           child: Column(
@@ -115,7 +118,7 @@ class _BrowserVerificationBannerState extends State<BrowserVerificationBanner> {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(color: palette.textSub)),
               const SizedBox(height: AppSpacing.sm),
-              Text(_message ?? '在独立网页窗口中手动完成站点验证，然后返回重试。',
+              Text(_message ?? '在独立网页窗口中手动完成站点验证，然后返回重试',
                   key: const ValueKey('browser-verification-status'),
                   style: TextStyle(color: palette.textBody)),
               const SizedBox(height: AppSpacing.md),

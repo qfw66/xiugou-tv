@@ -4,7 +4,10 @@ import 'dart:convert';
 import 'package:dio/dio.dart';
 
 import '../config/app_env.dart';
+import '../danmaku/danmaku_matcher.dart' show parseChineseNumber;
+import '../history/history_match.dart' show isMovieEpisodeName, normalizeHistoryTitle;
 import '../net/tmdb_image_router.dart';
+import '../segments/intro_media.dart';
 import '../settings/models/tmdb_preferences.dart';
 import 'models/vod_models.dart';
 import 'tmdb_episode_cache.dart';
@@ -14,6 +17,7 @@ import 'tmdb_title_query.dart';
 export '../net/tmdb_image_router.dart' show TmdbRouteScope;
 export 'tmdb_episode_cache.dart' show TmdbSeriesIdentity;
 part 'tmdb_lookup_flight.dart';
+part 'tvbox_intro.dart';
 
 typedef TmdbActor = ({String name, String role, String? portrait});
 typedef TmdbRecommendation = ({String title, String year, String? poster});
@@ -128,6 +132,16 @@ class TmdbCardPreview {
   }
 }
 
+/// TMDB 线路或网络瞬态故障；不含密钥或完整请求地址，供调用方区分「无匹配」与「可退避重试」。
+class TmdbTransientException implements Exception {
+  const TmdbTransientException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
 class TmdbMovie {
   const TmdbMovie({
     required this.kind,
@@ -159,9 +173,33 @@ class TmdbMovie {
   TmdbSeriesIdentity? get episodeSeries => kind == '剧集' && tmdbId != null
       ? (id: tmdbId!, seasonNumbers: seasonNumbers)
       : null;
+
+  /// 首页横版轮播候选：优先 `w1280` 剧照与备选横图（体积小、加载快），最后才回退原图。
+  List<String> get preferredHeroBackdrops {
+    final urls = <String>[];
+    void add(String? raw) {
+      final url = raw?.trim() ?? '';
+      if (url.isNotEmpty && !urls.contains(url)) urls.add(url);
+    }
+
+    String preferW1280(String url) {
+      final path = TmdbImageEndpoint.requestPath(url);
+      if (path == null) return url;
+      final slash = path.indexOf('/');
+      if (slash <= 0 || path.substring(0, slash) != 'original') return url;
+      return '${TmdbImageEndpoint.automatic.baseUrl}w1280${path.substring(slash)}';
+    }
+
+    add(backdropPreview);
+    for (final fallback in backdropFallbacks) {
+      add(preferW1280(fallback));
+    }
+    add(backdrop);
+    return urls;
+  }
 }
 
-/// TMDB 只补充展示信息。密钥只发送给选定的 HTTPS 主机，不跟随重定向。
+/// 密钥只发送给选定的 HTTPS 主机，不跟随重定向。
 class TmdbRepository {
   TmdbRepository({
     Dio? client,
@@ -175,7 +213,7 @@ class TmdbRepository {
   final Dio? _client;
   final String Function() _defaultKey;
   final TmdbEpisodeCache? _episodeCache;
-  final _cache = <_MovieKey, TmdbMovie>{};
+  final _cache = <_MovieKey, ({TmdbMovie movie, int? playbackEpoch})>{};
   final _seasonCache = <_SeasonKey, ({Map<int, TmdbEpisode> rows, DateTime? retryAt})>{};
   static const _incompleteSeasonRetry = Duration(minutes: 15);
   final _flights = <(_MovieKey, _ApiTarget), _TmdbLookupFlight>{};
@@ -271,6 +309,7 @@ class TmdbRepository {
     TmdbRouteScope? scope,
     CancelToken? cancel, {
     bool refresh = false,
+    bool throwOnTransientError = false,
   }) async {
     if (_closed || cancel?.isCancelled == true) return null;
     if (_client case final client?) {
@@ -289,6 +328,9 @@ class TmdbRepository {
           ? null
           : (host: connection.api.host, client: connection.client);
     } on StateError {
+      if (throwOnTransientError) {
+        throw const TmdbTransientException('TMDB 资料线路暂不可用');
+      }
       return null;
     }
   }
@@ -296,7 +338,7 @@ class TmdbRepository {
   TmdbMovie? _cachedMovie(_MovieKey key) {
     final movie = _cache.remove(key);
     if (movie != null) _cache[key] = movie;
-    return movie;
+    return movie?.movie;
   }
 
   TmdbCardPreview? preloadCard(
@@ -405,6 +447,9 @@ class TmdbRepository {
         ? null
         : keys;
   }
+
+  /// 当前配置是否拥有可用的 TMDB API Key（个人 Key 或内置公共 Key）。
+  bool hasApiKey(TmdbPreferences settings) => !_closed && _keyFor(settings) != null;
 
   static bool _isTransient(DioException error) => switch (error.type) {
     DioExceptionType.connectionError ||
@@ -534,7 +579,15 @@ class TmdbRepository {
     CancelToken? cancel,
     List<PlayFrom> sources = const [],
     TmdbRouteScope? scope,
-  }) => _lookupItem(item, settings, sources, cancel, scope: scope);
+    bool throwOnTransientError = false,
+  }) => _lookupItem(
+    item,
+    settings,
+    sources,
+    cancel,
+    scope: scope,
+    throwOnTransientError: throwOnTransientError,
+  );
 
   /// Re-resolves the same film without reading the metadata cache.
   Future<TmdbMovie?> refresh(
@@ -756,6 +809,8 @@ class TmdbRepository {
     bool refresh = false,
     void Function(TmdbSeriesIdentity)? onSeries,
     TmdbRouteScope? scope,
+    bool throwOnTransientError = false,
+    bool ignoreCinematic = false,
   }) async {
     if (item.isFolder || item.action != null) return null;
     final query = _queryFor(item);
@@ -770,6 +825,8 @@ class TmdbRepository {
       credits: cancel is _CardRequest ? null : _creditEvidence(item),
       onSeries: onSeries,
       scope: scope,
+      throwOnTransientError: throwOnTransientError,
+      ignoreCinematic: ignoreCinematic,
     );
   }
 
@@ -909,9 +966,11 @@ class TmdbRepository {
     _CreditEvidence? credits,
     void Function(TmdbSeriesIdentity)? onSeries,
     TmdbRouteScope? scope,
+    bool throwOnTransientError = false,
+    bool ignoreCinematic = false,
   }) async {
     if (_closed ||
-        !settings.cinematic ||
+        (!ignoreCinematic && !settings.cinematic) ||
         !_searchableTitle(query.title) ||
         _normalized(query.title).isEmpty ||
         cancel?.isCancelled == true) {
@@ -935,7 +994,13 @@ class TmdbRepository {
       if (series != null) onSeries?.call(series);
       return cached;
     }
-    final api = await _apiFor(settings, scope, cancel, refresh: refresh);
+    final api = await _apiFor(
+      settings,
+      scope,
+      cancel,
+      refresh: refresh,
+      throwOnTransientError: throwOnTransientError,
+    );
     if (api == null) return null;
 
     // Preload owns a confirmation gate and cannot borrow another caller's gate.
@@ -957,7 +1022,14 @@ class TmdbRepository {
     if (pending != null &&
         !pending.cancel.isCancelled &&
         (!refresh || pending.refreshing)) {
-      return pending.listen(cancel, onSeries);
+      final result = await pending.listen(cancel, onSeries);
+      if (result == null &&
+          throwOnTransientError &&
+          pending.transientError &&
+          cancel?.isCancelled != true) {
+        throw const TmdbTransientException('TMDB 请求暂不可用');
+      }
+      return result;
     }
     if (refresh) {
       _refreshEpochs.update(origin, (epoch) => epoch + 1, ifAbsent: () => 1);
@@ -972,12 +1044,20 @@ class TmdbRepository {
           _refreshEpochs[origin] ?? 0,
           allowSearchFallback: !refresh,
           onSeries: flight.series.complete,
+          onTransientError: () => flight.transientError = true,
         ).whenComplete(() {
           flight.finished = true;
           if (!flight.series.isCompleted) flight.series.complete(null);
           if (identical(_flights[flightKey], flight)) _flights.remove(flightKey);
         });
-    return flight.listen(cancel, onSeries);
+    final result = await flight.listen(cancel, onSeries);
+    if (result == null &&
+        throwOnTransientError &&
+        flight.transientError &&
+        cancel?.isCancelled != true) {
+      throw const TmdbTransientException('TMDB 请求暂不可用');
+    }
+    return result;
   }
 
   Future<TmdbMovie?> _lookupVerified(
@@ -988,6 +1068,7 @@ class TmdbRepository {
     bool allowSearchFallback = true,
     Future<Map?>? firstSearch,
     void Function(TmdbSeriesIdentity)? onSeries,
+    void Function()? onTransientError,
   }) async {
     var (host, key, imageEndpoint, query, origin, release, credits) = request;
     final name = query.title;
@@ -1152,6 +1233,7 @@ class TmdbRepository {
       final originalLanguage = _text(match['original_language']);
       final searchOverview = _text(match['overview']);
       Map? data;
+      var detailTransientError = false;
       try {
         data = await _get(api, key, '$kind/$id', {
           'append_to_response': 'images,credits,recommendations,similar',
@@ -1164,21 +1246,40 @@ class TmdbRepository {
         }, cancel);
       } on DioException catch (e) {
         if (CancelToken.isCancel(e)) return null;
+        if (e.response?.statusCode != 404) detailTransientError = true;
       }
       if (cancel.isCancelled) return null;
       if (data == null) {
-        if (structureConfirmed || needsCredits || !allowSearchFallback) return null;
+        if (structureConfirmed || needsCredits || !allowSearchFallback) {
+          if (detailTransientError) onTransientError?.call();
+          return null;
+        }
+        final fallbackBackdrop = imageEndpoint.urlFor(
+          match['backdrop_path'],
+          'original',
+        );
+        final fallbackPreview = imageEndpoint.urlFor(
+          match['backdrop_path'],
+          'w1280',
+        );
         // 搜索结果已经唯一匹配；详情暂不可用时不缓存，下次打开仍取完整资料。
-        return searchOverview.isEmpty && kind != 'tv'
-            ? null
-            : TmdbMovie(
-                kind: kind == 'movie' ? '电影' : '剧集',
-                tmdbId: id,
-                year: _year(
-                  match[kind == 'movie' ? 'release_date' : 'first_air_date'],
-                ),
-                overview: searchOverview,
-              );
+        if (searchOverview.isEmpty &&
+            kind != 'tv' &&
+            fallbackPreview == null &&
+            fallbackBackdrop == null) {
+          if (detailTransientError) onTransientError?.call();
+          return null;
+        }
+        return TmdbMovie(
+          kind: kind == 'movie' ? '电影' : '剧集',
+          tmdbId: id,
+          year: _year(
+            match[kind == 'movie' ? 'release_date' : 'first_air_date'],
+          ),
+          overview: searchOverview,
+          backdrop: fallbackBackdrop,
+          backdropPreview: fallbackPreview,
+        );
       }
       if (data['id'] != id) return null;
       final detailRow = {
@@ -1246,12 +1347,21 @@ class TmdbRepository {
           credits,
         );
         _cache.remove(cacheKey);
-        _cache[cacheKey] = movie;
+        final detailVerified =
+            (data['media_type'] == null || data['media_type'] == kind) &&
+            _matches(detailRow, _normalized(matchedTitle), year, kind);
+        _cache[cacheKey] = (
+          movie: movie,
+          playbackEpoch: detailVerified ? epoch : null,
+        );
         if (_cache.length > _maxCachedMovies) _cache.remove(_cache.keys.first);
       }
       return movie;
-    } on DioException {
+    } on DioException catch (e) {
       // 异常含带 key 的请求地址，不写入错误面板或日志；失败也不写缓存。
+      if (!CancelToken.isCancel(e) && e.response?.statusCode != 404) {
+        onTransientError?.call();
+      }
       return null;
     } on FormatException {
       return null;
@@ -1299,10 +1409,14 @@ class TmdbRepository {
   static String? _mediaHint(String? value) {
     final text = value ?? '';
     if (text.contains('电影') ||
-        RegExp(r'(动作|喜剧|爱情|恐怖|剧情|科幻|动画)片').hasMatch(text)) {
+        RegExp(r'(动作|喜剧|爱情|恐怖|剧情|科幻|动画|动漫)片').hasMatch(text)) {
       return 'movie';
     }
-    return RegExp(r'电视剧|连续剧|剧集|国产剧|美剧|韩剧|日剧|综艺').hasMatch(text) ? 'tv' : null;
+    return RegExp(
+      r'电视剧|连续剧|剧集|国产剧|大陆剧|内地剧|美剧|欧美剧|韩剧|日剧|日韩剧|港剧|台剧|港台剧|泰剧|英剧|海外剧|新马剧|短剧|网剧|动漫|番剧|国漫|日漫|综艺',
+    ).hasMatch(text)
+        ? 'tv'
+        : null;
   }
 
   Future<String?> _preferredLogo(

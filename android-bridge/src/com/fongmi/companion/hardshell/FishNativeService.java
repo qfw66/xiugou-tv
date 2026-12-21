@@ -28,6 +28,7 @@ public final class FishNativeService {
     static final String LIBRARY = "assets/FishGuard-v8.so";
     static final String FRAME = "\u0001FC\u0002";
     private static final int MAX_TEXT = 1024 * 1024;
+    private static final int MAX_LIBRARY = 8 * MAX_TEXT;
     private static final Map<ClassLoader, Session> SESSIONS = new IdentityHashMap<>();
     private static final Set<ClassLoader> UNSUPPORTED = Collections.newSetFromMap(new IdentityHashMap<>());
 
@@ -171,9 +172,12 @@ public final class FishNativeService {
             var manifest = zip.getEntry("assets/FishGuard.md5");
             if (entry == null || manifest == null) throw new IOException("Fish 原生资源不完整");
             byte[] bytes;
-            try (InputStream input = zip.getInputStream(entry)) { bytes = input.readNBytes(2 * MAX_TEXT + 1); }
+            try (InputStream input = zip.getInputStream(entry)) { bytes = input.readNBytes(MAX_LIBRARY + 1); }
+            if (bytes.length > MAX_LIBRARY || !NativeCompatibility.isArm64Elf(bytes)) {
+                throw new UnsupportedVersion();
+            }
             String digest = hash(bytes, "SHA-256");
-            if (bytes.length > 2 * MAX_TEXT || !NativeCompatibility.approved(payload, identity, digest,
+            if (!NativeCompatibility.approved(payload, identity, digest,
                     NativeContract.CONFIG_V1, prepare)) {
                 throw new UnsupportedVersion();
             }

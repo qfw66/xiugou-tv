@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 import '../config/models/config_snapshot.dart';
+import '../emby/emby_store.dart';
 import '../history/search_history_repository.dart';
 import '../settings/models/config_import_preferences.dart';
 import '../config/windows_config_storage.dart';
@@ -74,6 +75,8 @@ class DataBackupService {
   /// 备份条目上限 = 白名单长度：注册表扩容后不会出现「能导出、不能恢复」的备份。
   static int get maxFiles => backupAppDataFiles.length;
   static const int maxPreRestoreBackups = 10;
+  static bool _isEmbyData(String name) =>
+      name == EmbyStore.serversFileName || name == EmbyStore.recentFileName;
   static const Duration flushTimeoutDefault = Duration(seconds: 5);
 
   final Future<Directory> Function() _directory;
@@ -151,7 +154,8 @@ class DataBackupService {
           content = jsonEncode(_themeBackupFields(appearance));
           bytes = Uint8List.fromList(utf8.encode(content));
         }
-        if (!allowInvalid) {
+        // 恢复前自动备份也不能原样带出混入地址或历史的凭据。
+        if (!allowInvalid || _isEmbyData(file.name)) {
           _validateEntry(file.name, content);
         }
         if (bytes.length > _entryLimit(file.name)) {
@@ -265,6 +269,12 @@ class DataBackupService {
   Future<DataRestoreResult> restoreBackup(String path,
       {DataBackup? expected}) async {
     final backup = expected ?? await readBackupFile(path);
+    if (expected != null) {
+      // 直接传入确认对象时也要校验可恢复的 Emby 内容。
+      for (final entry in backup.files.values) {
+        if (_isEmbyData(entry.name)) _validateEntry(entry.name, entry.content);
+      }
+    }
     await _flush();
 
     final directory = await _directory();
@@ -490,6 +500,10 @@ class DataBackupService {
           final appearance = AppearancePreferences.fromJson(_map(content, name));
           final warning = appearance.themeWarning;
           if (warning != null) throw FormatException(warning);
+          break;
+        case EmbyStore.serversFileName:
+        case EmbyStore.recentFileName:
+          EmbyStore.validateBackup(name, content);
           break;
         case 'history.json':
           _validateList(content, name, maxItems: 10000);

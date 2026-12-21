@@ -5,6 +5,7 @@ import com.github.catvod.crawler.Spider;
 import com.github.catvod.crawler.SpiderNull;
 import com.github.catvod.spider.UnsupportedGuardSpider;
 import com.fongmi.companion.hardshell.HardshellPipeline;
+import com.fongmi.companion.hardshell.DynamicNativeService;
 import com.fongmi.companion.hardshell.FishNativeService;
 import com.fongmi.companion.hardshell.WuyiNativeService;
 import com.fongmi.companion.py.PySpider;
@@ -274,6 +275,7 @@ public class DexSpiderLoader {
         for (ClassLoader cl : oldLoaders) {
             FishNativeService.release(cl);
             WuyiNativeService.release(cl);
+            DynamicNativeService.release(cl);
             // 先停掉该载荷投递的心跳 / 延迟任务：自我重投的任务若不取消会永远循环，
             // 关闭类加载器也释放不了它（任务对象本身就引用着载荷类）
             int cancelled = android.os.Handler.cancelAll(cl);
@@ -292,6 +294,58 @@ public class DexSpiderLoader {
         ParseStage.reset();
         SPIDER_CLASSES.clear();
         return oldSpiders.size();
+    }
+
+    /**
+     * 按站点 / JAR 精准释放内存中的 Spider 与 ClassLoader（保留磁盘转换产物缓存）。
+     * 用于播放链「已绑定网盘但仍提示未登录」时的自愈重试，不打断其它无关站点。
+     */
+    public void invalidateForRetry(String siteKey, String jarSpec) {
+        List<Spider> doomedSpiders = new ArrayList<>();
+        Set<ClassLoader> doomedLoaders = new HashSet<>();
+        String jarKey = (jarSpec != null && !jarSpec.trim().isEmpty()) ? loaderKey(jarSpec) : null;
+        synchronized (scriptLifecycle) {
+            if (jarKey != null) {
+                ClassLoader primary = loaders.remove(jarKey);
+                if (primary != null) {
+                    doomedLoaders.add(primary);
+                    loaders.values().removeIf(cl -> cl == primary);
+                }
+                String cookiePrefix = "cookie-session:" + jarKey + ":";
+                Iterator<Map.Entry<String, ClassLoader>> it = loaders.entrySet().iterator();
+                while (it.hasNext()) {
+                    Map.Entry<String, ClassLoader> e = it.next();
+                    if (e.getKey().startsWith(cookiePrefix)) {
+                        doomedLoaders.add(e.getValue());
+                        it.remove();
+                    }
+                }
+            }
+            Iterator<Map.Entry<String, Spider>> sit = spiders.entrySet().iterator();
+            while (sit.hasNext()) {
+                Map.Entry<String, Spider> e = sit.next();
+                Spider sp = e.getValue();
+                ClassLoader owner = spiderOwner(sp);
+                boolean matchLoader = owner != null && doomedLoaders.contains(owner);
+                boolean matchSite = siteKey != null && !siteKey.isEmpty()
+                        && (siteKey.equals(sp.siteKey) || e.getKey().contains("\"" + siteKey + "\""));
+                if (matchLoader || matchSite) {
+                    doomedSpiders.add(sp);
+                    sit.remove();
+                    spiderLocks.remove(e.getKey());
+                }
+            }
+        }
+        for (Spider sp : doomedSpiders) {
+            javaProxies.remove(sp);
+            sp.closeHostResources();
+            try { sp.destroy(); } catch (Throwable ignored) {}
+        }
+        for (ClassLoader cl : doomedLoaders) {
+            android.os.Handler.cancelAll(cl);
+            GuardProxyServer.release(cl);
+            closePayloadLoader(cl);
+        }
     }
 
     private static ClassLoader spiderOwner(Spider spider) {
@@ -371,6 +425,7 @@ public class DexSpiderLoader {
         CloudQuarkCookieAdapter.close(loader);
         FishNativeService.release(loader);
         WuyiNativeService.release(loader);
+        DynamicNativeService.release(loader);
         PREPARED.remove(loader);
         PAYLOAD_INIT.remove(loader);
         SPIDER_CLASSES.remove(loader);
@@ -418,7 +473,10 @@ public class DexSpiderLoader {
                 ext = fallback;
             }
         }
-        String spKey = JsonCodec.stringify(Arrays.asList(siteKey, originalKey, api, ext, jar));
+        long cloudGen = CloudAccountRegistry.generation();
+        String spKey = cloudGen > 0
+                ? JsonCodec.stringify(Arrays.asList(siteKey, originalKey, api, ext, jar, cloudGen))
+                : JsonCodec.stringify(Arrays.asList(siteKey, originalKey, api, ext, jar));
 
         Spider cached = cachedSpider(spKey);
         if (cached != null) return cached;
@@ -447,7 +505,9 @@ public class DexSpiderLoader {
                             ? owner : jar == null ? null : loaders.get(loaderKey(jar));
                     if (rejectFishLoader(extOwner)) throw new IllegalStateException("Fish payload unavailable");
                     String resolvedExt = FishNativeService.decrypt(extOwner, ext);
-                    spider.init(Context.get(), resolvedExt != null ? resolvedExt : "");
+                    String enrichedExt = CloudAccountRegistry.enrichSpiderExt(
+                            cleanApi, resolvedExt != null ? resolvedExt : "");
+                    spider.init(Context.get(), enrichedExt != null ? enrichedExt : "");
                     SpiderApiBinder.bind(spider);
                     synchronized (scriptLifecycle) {
                         if (generation != scriptGeneration || Thread.currentThread().isInterrupted()) {
@@ -475,11 +535,12 @@ public class DexSpiderLoader {
                 else if (t instanceof FishNativeService.UnsupportedVersion) {
                     ParseStage.fail(ParseStage.RUNTIME_UNSUPPORTED, t.getMessage());
                 } else if (previous == null || !ParseStage.FISH_SESSION.equals(previous.stage)) {
-                    ParseStage.fail(spider != null ? ParseStage.INIT : ParseStage.INSTANTIATE, PhpSpider.diagnosticApi(cleanApi) + ": " + t);
+                    ParseStage.failClassified(spider != null ? ParseStage.INIT : ParseStage.INSTANTIATE,
+                            PhpSpider.diagnosticApi(cleanApi), t);
                 }
                 ParseStage.Failure stage = ParseStage.current();
                 System.err.println("[DexSpiderLoader] Error instantiating spider " + PhpSpider.diagnosticApi(cleanApi) + ": " + t.getMessage()
-                        + (stage != null ? "（阶段=" + stage.stage + "）" : ""));
+                        + (stage != null ? "（阶段=" + stage.stage + "，诊断=" + stage.detail + "）" : ""));
                 t.printStackTrace();
                 // 失败不缓存，下次会重建：已创建的实例必须当场销毁，否则 python 子进程 / JS 上下文每次失败都泄漏一份
                 if (spider != null) {
@@ -605,6 +666,12 @@ public class DexSpiderLoader {
 
     private ClassLoader cookieLoader(ClassLoader original, String site, String ext, String jar) {
         String cookie = CloudQuarkCookieAdapter.explicitCookie(ext);
+        if (cookie == null) {
+            String unified = CloudAccountRegistry.cookieFor("quark");
+            if (unified != null && unified.contains("__pus=") && unified.contains("__puus=")) {
+                cookie = unified;
+            }
+        }
         if (cookie == null || original == null || original == getClass().getClassLoader()) return original;
         String scope = CloudQuarkCookieAdapter.scope(site, cookie);
         String key = "cookie-session:" + loaderKey(jar) + ":" + scope;
@@ -1213,9 +1280,10 @@ public class DexSpiderLoader {
             }
             jvmJarFailures.remove(jarKey, failedAt);
         }
-        URLClassLoader created;
+        RemoteJarCache.Source httpSource = parseHttpSource(jarSpec);
+        File localJar = null;
         try {
-            File localJar = resolveJarFile(jarSpec);
+            localJar = resolveJarFile(jarSpec);
             if (localJar == null || !localJar.exists()
                     || (ParseStage.current() != null && ParseStage.DECRYPT.equals(ParseStage.current().stage))) {
                 // **失败结果不缓存**：下载/解密可能是暂时性的（网络抖动、首次解密未完成）。
@@ -1223,50 +1291,90 @@ public class DexSpiderLoader {
                 System.err.println("[DexSpiderLoader] Jar file could not be resolved: " + jarSpec);
                 return getClass().getClassLoader();
             }
-            boolean wuyi = WuyiNativeService.verifyWindowsPayload(localJar);
-
-            File usableJar = ensureJvmJar(localJar);
-            // 载荷若声明了 native 库（hardshell profile 的 crypto.*），登记给代调服务；其余 jar 直接忽略。
-            com.fongmi.companion.hardshell.PayloadCryptoService.remember(localJar);
-            // 静态体检：载荷里若含 ARM-only 原生库（如壳的 libLoadNiMa.so），
-            // 依赖它的站点在本机必然是 0 数据。这里只做一次、不阻塞加载。
-            try {
-                com.fongmi.companion.selfcheck.PayloadInspector.reportOnce(localJar);
-            } catch (Throwable ignored) {
-            }
-            if (usableJar == null) {
-                // dex 容器没能转成 JVM jar：不能拿原始 dex 建 ClassLoader（里面没有 .class，
-                // 以前这样做还会被缓存住，整站在进程存活期内恒空）。退回宿主、不缓存，冷却后重试。
-                // 被看门狗中断导致的失败与载荷无关，不进冷却。
-                if (!Thread.currentThread().isInterrupted()) {
-                    jvmJarFailures.put(jarKey, System.currentTimeMillis());
-                }
-                return getClass().getClassLoader();
-            }
-            if (RemoteJarCache.isHttp(jarSpec.trim())) {
-                // 同一份已识别的载荷仍共享代理和静态状态；不能按配置声称的摘要跨源共享。
-                String artifactKey = "remote-artifact:" + usableJar.getAbsolutePath();
-                synchronized (fileLock(usableJar)) {
-                    synchronized (scriptLifecycle) {
-                        ClassLoader shared = loaders.get(artifactKey);
-                        if (shared != null && generation == scriptGeneration && !Thread.currentThread().isInterrupted()) {
-                            loaders.put(jarKey, shared);
-                            return shared;
-                        }
-                    }
-                    return publishPayload(openPayloadJar(usableJar, localJar, wuyi), jarKey, artifactKey, generation);
-                }
-            }
-            created = openPayloadJar(usableJar, localJar, wuyi);
+            ClassLoader prepared = openPreparedJar(localJar, jarSpec, jarKey, generation, httpSource, true);
+            if (prepared != null) return prepared;
         } catch (WuyiNativeService.UnsupportedVersion unsupported) {
-            ParseStage.fail(ParseStage.RUNTIME_UNSUPPORTED, unsupported.getMessage());
-            return getClass().getClassLoader();
+            ParseStage.failClassified(ParseStage.RUNTIME_UNSUPPORTED, jarSpec, unsupported);
         } catch (Throwable t) {
-            if (ParseStage.current() == null) ParseStage.fail(ParseStage.RESOLVE, jarSpec + ": " + t);
-            System.err.println("[DexSpiderLoader] Failed to load jar: " + jarSpec + ", err: " + t.getMessage());
-            return getClass().getClassLoader();
+            if (ParseStage.current() == null) ParseStage.failClassified(ParseStage.RESOLVE, jarSpec, t);
+            System.err.println("[DexSpiderLoader] Failed to load jar: " + jarSpec + ", err: " + ParseStage.classify(t));
         }
-        return publishPayload(created, jarKey, null, generation);
+        // 新版远端 JAR 已下载但在转换/校验/初始化阶段失败时，自动回退该源最近一次可用缓存 JAR。
+        if (httpSource != null && localJar != null && !Thread.currentThread().isInterrupted()) {
+            File fallbackJar = RemoteJarCache.lastKnownGood(cacheDir, httpSource, localJar);
+            if (fallbackJar != null) {
+                ParseStage.Failure failed = ParseStage.current();
+                System.err.println("[DexSpiderLoader] 新版 JAR 加载失败（"
+                        + (failed != null ? failed.describe() : "unknown")
+                        + "），自动回退上次可用缓存: " + fallbackJar.getName());
+                ParseStage.clearFailure();
+                jvmJarFailures.remove(jarKey);
+                try {
+                    ClassLoader recovered = openPreparedJar(fallbackJar, jarSpec, jarKey, generation, httpSource, false);
+                    if (recovered != null) return recovered;
+                } catch (Throwable retryErr) {
+                    ParseStage.failClassified(ParseStage.RESOLVE, "回退缓存失败 " + fallbackJar.getName(), retryErr);
+                    System.err.println("[DexSpiderLoader] 回退缓存也加载失败: " + ParseStage.classify(retryErr));
+                }
+            }
+        }
+        return getClass().getClassLoader();
+    }
+
+    private static RemoteJarCache.Source parseHttpSource(String jarSpec) {
+        if (jarSpec == null) return null;
+        String rawUrl = jarSpec.split(";md5;", 2)[0].trim();
+        if (!RemoteJarCache.isHttp(rawUrl)) return null;
+        try {
+            return RemoteJarCache.source(rawUrl);
+        } catch (IllegalArgumentException ignored) {
+            return null;
+        }
+    }
+
+    private ClassLoader openPreparedJar(File localJar, String jarSpec, String jarKey, long generation,
+                                        RemoteJarCache.Source httpSource, boolean recordGood) throws IOException {
+        boolean wuyi = WuyiNativeService.verifyWindowsPayload(localJar);
+        File usableJar = ensureJvmJar(localJar);
+        // 载荷若声明了 native 库（hardshell profile 的 crypto.*），登记给代调服务；其余 jar 直接忽略。
+        com.fongmi.companion.hardshell.PayloadCryptoService.remember(localJar);
+        // 静态体检：载荷里若含 ARM-only 原生库（如壳的 libLoadNiMa.so），
+        // 依赖它的站点在本机必然是 0 数据。这里只做一次、不阻塞加载。
+        try {
+            com.fongmi.companion.selfcheck.PayloadInspector.reportOnce(localJar);
+        } catch (Throwable ignored) {
+        }
+        if (usableJar == null) {
+            // dex 容器没能转成 JVM jar：退回宿主、不缓存，冷却后重试。
+            if (!Thread.currentThread().isInterrupted()) {
+                jvmJarFailures.put(jarKey, System.currentTimeMillis());
+            }
+            return null;
+        }
+        ClassLoader published;
+        if (RemoteJarCache.isHttp(jarSpec.trim())) {
+            String artifactKey = "remote-artifact:" + usableJar.getAbsolutePath();
+            synchronized (fileLock(usableJar)) {
+                synchronized (scriptLifecycle) {
+                    ClassLoader shared = loaders.get(artifactKey);
+                    if (shared != null && generation == scriptGeneration && !Thread.currentThread().isInterrupted()) {
+                        loaders.put(jarKey, shared);
+                        if (recordGood && httpSource != null) {
+                            RemoteJarCache.markGood(cacheDir, httpSource, localJar, this::newWorkDir);
+                        }
+                        return shared;
+                    }
+                }
+                published = publishPayload(openPayloadJar(usableJar, localJar, wuyi), jarKey, artifactKey, generation);
+            }
+        } else {
+            URLClassLoader created = openPayloadJar(usableJar, localJar, wuyi);
+            published = publishPayload(created, jarKey, null, generation);
+        }
+        if (recordGood && httpSource != null && published != null && published != getClass().getClassLoader()) {
+            RemoteJarCache.markGood(cacheDir, httpSource, localJar, this::newWorkDir);
+        }
+        return published;
     }
 
     private ClassLoader publishPayload(URLClassLoader created, String jarKey, String artifactKey, long generation) {
@@ -1292,6 +1400,9 @@ public class DexSpiderLoader {
             }
         } else {
             FishNativeService.remember(loader, localJar);
+            if (!FishNativeService.supports(loader)) {
+                DynamicNativeService.remember(loader, localJar);
+            }
         }
         String payloadInit = HardshellPipeline.payloadInit(localJar);
         if (payloadInit != null) PAYLOAD_INIT.put(loader, payloadInit);
@@ -1324,9 +1435,10 @@ public class DexSpiderLoader {
         // -jvm11：按实际宿主/载荷类型层次重建 StackMapTable（严格 JVM 拒绝无帧的 tableswitch）。
         // -if52-jvm13：接口静态/默认调用要求 class 52；不复用 RC1 或已有候选的转换缓存。
         // -if52-jvm15：已核对的 PG 转换使用明确失败的译码边界，不能复用旧转换产物。
+        // -if52-jvm17：新增 Android 外部存储路径（/storage/emulated/0、/sdcard）轻量重定向。
         // 加固载荷再带上修补链版本戳：修补器升级后旧产物自动作废（普通 jar 戳为空，缓存名不变）。
         String stamp = HardshellPipeline.repairStamp(jarFile);
-        return new File(cacheDir, base + "-if52-jvm15" + stamp + ".jar");
+        return new File(cacheDir, base + "-if52-jvm17" + stamp + ".jar");
     }
 
     /**

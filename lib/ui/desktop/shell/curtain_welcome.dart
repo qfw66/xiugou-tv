@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../theme/app_appearance.dart';
 import '../../theme/app_icon_assets.dart';
 import '../../theme/app_palette.dart';
+import '../../theme/liquid_glass.dart';
 import '../../theme/app_tokens.dart';
 import '../components/curtain_button.dart';
 
@@ -13,9 +14,21 @@ class CurtainWelcome extends StatelessWidget {
     required this.onLive,
     required this.onPush,
     this.onLibrary,
+    this.onEmby,
+    this.embyConnected = false,
   });
   final VoidCallback onConfigure, onLive, onPush;
   final VoidCallback? onLibrary;
+  final VoidCallback? onEmby;
+  final bool embyConnected;
+
+  Widget _embyButton() => CurtainButton(
+    key: const ValueKey('welcome-emby'),
+    onPressed: onEmby,
+    icon: Icons.video_library_outlined,
+    variant: CurtainButtonVariant.secondary,
+    label: embyConnected ? '打开 Emby 媒体库' : '连接 Emby 服务器',
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -29,18 +42,18 @@ class CurtainWelcome extends StatelessWidget {
           children: [
             Image.asset(
               appIconAsset,
-              width: 60,
-              height: 60,
+              width: context.isGlass ? 90 : 60,
+              height: context.isGlass ? 90 : 60,
               excludeFromSemantics: true,
             ),
-            const SizedBox(height: AppSpacing.lg),
+            SizedBox(height: context.isGlass ? AppSpacing.xl : AppSpacing.lg),
             Semantics(
               header: true,
               child: Text('欢迎来到修狗TV', style: type.headlineLarge),
             ),
             const SizedBox(height: AppSpacing.sm),
             Text(
-              '尚未加载影视配置，请添加 TVBox 影视配置订阅源',
+              onEmby == null ? '尚未加载影视配置，请添加 TVBox 影视配置订阅源' : '添加 TVBox 影视源，或打开你的 Emby 媒体库',
               textAlign: TextAlign.center,
               style: type.bodyMedium?.copyWith(color: context.palette.t2),
             ),
@@ -71,6 +84,7 @@ class CurtainWelcome extends StatelessWidget {
                 ),
               ],
             ),
+            if (onEmby != null) ...[const SizedBox(height: 8), _embyButton()],
             if (onLibrary != null)
               CurtainButton(
                 label: '我的',
@@ -151,6 +165,7 @@ class CurtainWelcome extends StatelessWidget {
               ),
               const SizedBox(height: 8),
               Text(
+                onEmby != null ? '添加 TVBox 影视源，或打开你的 Emby 媒体库' :
                 '尚未加载影视配置，请添加 TVBox 影视配置订阅源',
                 textAlign: TextAlign.center,
                 style: TextStyle(
@@ -208,6 +223,7 @@ class CurtainWelcome extends StatelessWidget {
                   ),
                 ],
               ),
+              if (onEmby != null) ...[const SizedBox(height: 8), _embyButton()],
               if (onLibrary != null)
                 TextButton(onPressed: onLibrary, child: const Text('我的')),
             ],

@@ -4,6 +4,11 @@ class _CinematicVodPage extends StatefulWidget {
   const _CinematicVodPage({
     super.key,
     required this.detail,
+    this.posterImage,
+    this.backdropImage,
+    this.nativeDetail,
+    this.sourceLabel,
+    this.extraActions,
     required this.load,
     this.cachedMetadata,
     this.reload,
@@ -32,6 +37,11 @@ class _CinematicVodPage extends StatefulWidget {
   });
 
   final VodDetail detail;
+  final ImageProvider? posterImage, backdropImage;
+  final VodNativeDetail? nativeDetail;
+  bool get allowBackdrop => nativeDetail == null || backdropImage == null;
+  final String? sourceLabel;
+  final Widget? extraActions;
   final Future<TmdbMovie?> Function(CancelToken)? load;
   // A ready snapshot for this item; only explicit refresh bypasses it.
   final TmdbMovie? cachedMetadata;
@@ -68,30 +78,50 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
   late int _source;
   bool _selectedLineByUser = false;
   ArtworkTitleBarSample? _titleBarSample;
-  double _titleBarScrollOffset = 0;
+  double? _titleBarScrollOffset = 0;
   late final _titleBarSampler = ArtworkTitleBarSampler((sample) {
     if (!mounted) return;
     _titleBarSample = sample;
+    _updateTitleBar(_titleBarScrollOffset);
+  });
+
+  void _updateTitleBar(double? offset) {
+    _titleBarScrollOffset = offset;
+    if (offset == null) return;
     DetailArtworkPaletteChanged(
       null,
-      regions: sample?.scrolled(_titleBarScrollOffset),
+      regions: _titleBarSample?.scrolled(offset),
     ).dispatch(context);
-  });
+  }
+
   int _siteCount = 0;
 
   VodItem get _item => widget.detail.item;
   List<PlayFrom> get _sources => widget.detail.sources;
+  VodDetailViewState? get _viewState => widget.nativeDetail?.state;
+
+  void _restoreSource() {
+    final manual = _viewState?._selectedSource(_sources);
+    _selectedLineByUser = manual != null;
+    _source = manual ?? _playback.initialSource;
+  }
 
   @override
   void initState() {
     super.initState();
     _playback = _DetailPlayback(widget);
-    _source = _playback.initialSource;
+    _restoreSource();
+    _titleBarScrollOffset = _viewState?._scroll ?? 0;
     _startMetadata();
   }
 
   void _startMetadata() {
-    _metadata = _DetailEnrichment(widget.loadDoubanMetadata, widget.tmdbScope);
+    _metadata = _DetailEnrichment(
+      widget.loadDoubanMetadata,
+      widget.tmdbScope,
+      allowLogo: widget.nativeDetail == null,
+      allowBackdrop: widget.allowBackdrop,
+    );
     unawaited(
       _metadata.start(widget.load, cachedMetadata: widget.cachedMetadata),
     );
@@ -103,6 +133,8 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
     if (widget.crossSite == null) _siteCount = 0;
     if (oldWidget.cinematicPreferences != widget.cinematicPreferences ||
         oldWidget.tmdbScope != widget.tmdbScope ||
+        oldWidget.allowBackdrop != widget.allowBackdrop ||
+        (oldWidget.nativeDetail == null) != (widget.nativeDetail == null) ||
         (oldWidget.load == null) != (widget.load == null) ||
         (oldWidget.loadDoubanMetadata == null) !=
             (widget.loadDoubanMetadata == null)) {
@@ -125,8 +157,7 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
               ) ==
               true;
     if (!identical(oldWidget.detail.sources, _sources) || !sameEpisode) {
-      _selectedLineByUser = false;
-      _source = _playback.initialSource;
+      _restoreSource();
     }
   }
 
@@ -155,126 +186,139 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
 
   void _closeForPlayback() {
     _DetailLogo.retainForPlayback(_metadata.logo);
+    final original = _artworkUrl(_metadata.primary?.backdrop);
+    _DetailBackdropPin.retainForPlayback(
+      original != null && _metadata.artworkUrl == original ? original : null,
+      widget.tmdbScope,
+      _metadata.artwork,
+    );
     Navigator.of(context).pop();
   }
 
   @override
-  Widget build(
-    BuildContext context,
-  ) => NotificationListener<ScrollNotification>(
-    onNotification: (event) {
-      if (event.depth == 0 && event.metrics.axis == Axis.vertical) {
-        final offset = event.metrics.pixels;
-        if ((offset - _titleBarScrollOffset).abs() >= 4) {
-          _titleBarScrollOffset = offset;
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) {
-              DetailArtworkPaletteChanged(
-                null,
-                regions: _titleBarSample?.scrolled(_titleBarScrollOffset),
-              ).dispatch(context);
-            }
-          });
-        }
-      }
-      return false;
-    },
-    child: Material(
-      key: const ValueKey('cinematic-detail'),
-      color: context.palette.bg,
-      child: SafeArea(
-        child: LayoutBuilder(
-          builder: (context, size) {
-            final windowBack = DesktopWindowFrame.hasDetailBackButton(context);
-            final gutter = size.maxWidth >= 960
-                ? AppSpacing.page
-                : size.maxWidth >= 640
-                ? AppSpacing.xxl
-                : AppSpacing.lg;
-            final insets = EdgeInsets.symmetric(
-              horizontal: math.min(
-                windowBack ? gutter : math.max(gutter, 48.0),
-                size.maxWidth * .15,
-              ),
-            );
-            return ListenableBuilder(
-              listenable: _metadata,
-              builder: (context, _) {
-                final movie = _metadata.primary;
-                final suggestions =
-                    movie?.recommendations ?? const <TmdbRecommendation>[];
-                return _DetailNavigation(
-                  windowBack: windowBack,
-                  insets: insets,
-                  siteCount: _siteCount,
-                  hero: _hero(movie, size.biggest, insets),
-                  sections: {
-                    _DetailSection.episodes: _DetailEpisodes(
-                      playback: _playback,
-                      source: _source,
-                      movie: movie,
-                      poster: (
-                        title: _item.name,
-                        urls: _episodePosterUrls(movie, _metadata.artworkUrl, [
-                          _item.pic,
-                          widget.detail.siteCardPic,
-                        ]),
-                      ),
-                      loadSeries: widget.loadSeries,
-                      onSeriesMovie: _metadata.episodeMatchReceiver,
-                      stillImage: widget.episodeStill,
-                      loadSeason: widget.loadSeason,
-                      cinematicPreferences: widget.cinematicPreferences,
-                      onSource: (source) {
-                        if (_source == source) return;
-                        setState(() {
-                          _selectedLineByUser = true;
-                          _source = source;
-                        });
+  Widget build(BuildContext context) => Material(
+          key: const ValueKey('cinematic-detail'),
+          color: context.palette.bg,
+          child: SafeArea(
+            child: LayoutBuilder(
+              builder: (context, size) {
+                final glass = context.isGlass;
+                final windowBack = DesktopWindowFrame.hasDetailBackButton(
+                  context,
+                );
+                final gutter = glass
+                    ? GlassTokens.gutter(size.maxWidth)
+                    : size.maxWidth >= 960
+                    ? AppSpacing.page
+                    : size.maxWidth >= 640
+                    ? AppSpacing.xxl
+                    : AppSpacing.lg;
+                final insets = EdgeInsets.symmetric(
+                  horizontal: math.min(
+                    windowBack ? gutter : math.max(gutter, 48.0),
+                    size.maxWidth * .15,
+                  ),
+                );
+                return ListenableBuilder(
+                  listenable: _metadata,
+                  builder: (context, _) {
+                    final movie = _metadata.primary;
+                    final native = widget.nativeDetail;
+                    final cast = _castEntries(
+                      native,
+                      _firstText([_item.actor]),
+                      _metadata.cast,
+                    );
+                    final suggestions =
+                        movie?.recommendations ?? const <TmdbRecommendation>[];
+                    return _DetailNavigation(
+                      viewState: _viewState,
+                      windowBack: windowBack,
+                      onArtworkOffset: _updateTitleBar,
+                      insets: insets,
+                      siteCount: _siteCount,
+                      hero: _hero(movie, size.biggest, insets),
+                      sections: {
+                        _DetailSection.episodes: _DetailEpisodes(
+                          playback: _playback,
+                          source: _source,
+                          movie: movie,
+                          poster: (
+                            title: _item.name,
+                            provider: native == null
+                                ? null
+                                : widget.posterImage ?? widget.backdropImage,
+                            urls: _episodePosterUrls(
+                              movie,
+                              _metadata.artworkUrl,
+                              [_item.pic, widget.detail.siteCardPic],
+                            ),
+                          ),
+                          loadSeries: widget.loadSeries,
+                          onSeriesMovie: _metadata.episodeMatchReceiver,
+                          stillImage: widget.episodeStill,
+                          loadSeason: widget.loadSeason,
+                          cinematicPreferences: widget.cinematicPreferences,
+                          onSource: (source) {
+                            if (_source == source) return;
+                            setState(() {
+                              _selectedLineByUser = true;
+                              _viewState?._select(_sources[source].name);
+                              _source = source;
+                            });
+                          },
+                          onPlay: _play,
+                        ),
+                        if (widget.crossSite case final crossSite?)
+                          _DetailSection.sites: crossSite((count) {
+                            if (mounted && count != _siteCount) {
+                              setState(() => _siteCount = count);
+                            }
+                          }),
+                        if (widget.sourceLabel == null ||
+                            cast.isNotEmpty ||
+                            _firstText([_item.director, _item.actor]) != null)
+                          _DetailSection.cast: _cast(cast),
+                        if (widget.loadHotComments case final load?)
+                          _DetailSection.comments: _DetailComments(load: load),
+                        if (native != null && native.similar.isNotEmpty)
+                          _DetailSection.recommendations: _similarRail(native)
+                        else if (suggestions.isNotEmpty)
+                          _DetailSection.recommendations: _DetailRail(
+                            heading: '相似推荐',
+                            pictureSize: const Size(156, 234),
+                            tmdbScope: widget.tmdbScope,
+                            placeholder: Icons.movie_outlined,
+                            onBrowse: widget.onBrowseCatalog == null
+                                ? null
+                                : () {
+                                    Navigator.of(context).pop();
+                                    widget.onBrowseCatalog!();
+                                  },
+                            entries: [
+                              for (final r in suggestions)
+                                (
+                                  title: r.title,
+                                  subtitle: r.year,
+                                  image: r.poster,
+                                  provider: null,
+                                ),
+                            ],
+                            onPick: widget.onSearchRecommendation == null
+                                ? null
+                                : (title) {
+                                    Navigator.of(context).pop();
+                                    widget.onSearchRecommendation!(title);
+                                  },
+                          ),
                       },
-                      onPlay: _play,
-                    ),
-                    if (widget.crossSite case final crossSite?)
-                      _DetailSection.sites: crossSite((count) {
-                        if (mounted && count != _siteCount) {
-                          setState(() => _siteCount = count);
-                        }
-                      }),
-                    _DetailSection.cast: _cast(_metadata.cast),
-                    if (widget.loadHotComments case final load?)
-                      _DetailSection.comments: _DetailComments(load: load),
-                    if (suggestions.isNotEmpty)
-                      _DetailSection.recommendations: _DetailRail(
-                        heading: '相似推荐',
-                        pictureSize: const Size(156, 234),
-                        tmdbScope: widget.tmdbScope,
-                        placeholder: Icons.movie_outlined,
-                        onBrowse: widget.onBrowseCatalog == null
-                            ? null
-                            : () {
-                                Navigator.of(context).pop();
-                                widget.onBrowseCatalog!();
-                              },
-                        entries: [
-                          for (final r in suggestions)
-                            (title: r.title, subtitle: r.year, image: r.poster),
-                        ],
-                        onPick: widget.onSearchRecommendation == null
-                            ? null
-                            : (title) {
-                                Navigator.of(context).pop();
-                                widget.onSearchRecommendation!(title);
-                              },
-                      ),
+                    );
                   },
                 );
               },
-            );
-          },
-        ),
-      ),
-    ),
-  );
+            ),
+          ),
+        );
 
   static const _heroTextShadows = [
     Shadow(color: Color(0xFF0B0C0F), blurRadius: 4, offset: Offset(0, 1)),
@@ -282,7 +326,20 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
   ];
 
   Widget _filmTitle(_DetailLogo? logo, {required bool compact}) {
-    final fontSize = compact ? AppType.h1 : AppType.display;
+    final glass = context.isGlass;
+    final width = MediaQuery.sizeOf(context).width;
+    final long = _item.name.characters.length > 6;
+    final fontSize = glass
+        ? width <= 979
+              ? (long ? 28.0 : 36.0)
+              : width <= 1180
+              ? (long ? 32.0 : 44.0)
+              : width < 1600
+              ? (long ? 42.0 : 64.0)
+              : (long ? 56.0 : 82.0)
+        : compact
+        ? AppType.h1
+        : AppType.display;
     final logoHeight = compact ? 82.0 : 124.0;
     final textHeight = MediaQuery.textScalerOf(context).scale(fontSize) * 2.3;
     final title = Text(
@@ -303,7 +360,7 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
       label: _item.name,
       excludeSemantics: true,
       child: SizedBox(
-        height: math.max(logoHeight, textHeight),
+        height: glass && logo == null ? null : math.max(logoHeight, textHeight),
         child: Align(
           alignment: Alignment.bottomLeft,
           child: logo == null
@@ -311,7 +368,17 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
               : Image(
                   key: ObjectKey(logo),
                   image: logo.provider,
-                  width: compact ? 340 : 540,
+                  width: glass
+                      ? width <= 575
+                            ? 230
+                            : width <= 1180
+                            ? 360
+                            : width < 1600
+                            ? 440
+                            : 520
+                      : compact
+                      ? 340
+                      : 540,
                   height: logoHeight,
                   fit: BoxFit.contain,
                   alignment: Alignment.bottomLeft,
@@ -332,23 +399,36 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
 
   Widget _facts(TmdbMovie? movie) {
     final db = _metadata.supplement;
-    final year = _firstText([movie?.year, db?.year, _item.year]);
+    final native = widget.nativeDetail;
+    final year = _firstText([
+      if (native != null) _item.year,
+      movie?.year,
+      db?.year,
+      _item.year,
+    ]);
     final type = _firstText([
+      if (native != null) _item.typeName,
       movie?.kind,
       if (db != null) db.kind == 'tv' ? '剧集' : '电影',
       _item.typeName,
     ]);
-    final genres = movie?.genres.isNotEmpty == true
+    final genres =
+        native != null && native.genres.any((g) => g.trim().isNotEmpty)
+        ? native.genres.map((g) => g.trim()).where((g) => g.isNotEmpty)
+        : movie?.genres.isNotEmpty == true
         ? movie!.genres
         : db?.genres ?? const <String>[];
     final genre = genres.where((g) => g != type).join(' · ');
     final countries = movie?.countries.isNotEmpty == true
         ? movie!.countries
         : db?.countries ?? const <String>[];
-    final country = countries.isNotEmpty
-        ? countries.join(' / ')
-        : _item.area?.trim();
+    final country = _firstText([
+      if (native != null) _item.area,
+      countries.join(' / '),
+      _item.area,
+    ]);
     final score =
+        (native == null ? null : _firstText([_item.score])) ??
         movie?.rating?.toStringAsFixed(1) ??
         (db?.rating == null
             ? _item.score?.trim()
@@ -380,6 +460,9 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
             runSpacing: 4,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
+              if (widget.sourceLabel case final label?
+                  when _item.sourceType != VodSourceType.emby)
+                _sourceBadge(label, p),
               for (final (index, value) in facts.indexed)
                 _fact(value, dot: index > 0),
               if (remarks != null)
@@ -445,22 +528,14 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
     ui.Image? image,
     Size viewport, {
     bool fallback = false,
+    double? blurSigma,
   }) {
-    const p = AppPalette.dark;
     _titleBarSampler.update(
       image,
       viewport: viewport,
       alignment: const Alignment(0, -.4),
-      blurSigma: fallback ? 22 : 0,
-      masks: fallback
-          ? [
-              LinearGradient(
-                begin: Alignment.bottomLeft,
-                end: Alignment.topRight,
-                colors: [p.bg, p.bg.withValues(alpha: .42)],
-              ),
-            ]
-          : const [],
+      blurSigma: blurSigma ?? (fallback && widget.backdropImage == null ? 22 : 0),
+      masks: const [],
     );
   }
 
@@ -470,8 +545,13 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
     final compact = width < 640;
     final theme = Theme.of(context);
     final scene = _metadata.artwork;
-    final posters = scene == null
+    final showPoster =
+        (widget.nativeDetail != null && widget.posterImage != null) ||
+        (scene == null &&
+            (widget.posterImage != null || widget.backdropImage == null));
+    final posters = showPoster
         ? [
+            ?widget.posterImage,
             for (final pic in {
               _item.pic.trim(),
               ?widget.detail.siteCardPic?.trim(),
@@ -486,14 +566,25 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
     final textScale =
         MediaQuery.textScalerOf(context).scale(AppType.body) / AppType.body;
     // The stage and right slot depend on the viewport, never on decoded art.
-    final height =
-        math.max(
-          wide ? 374.0 : (compact ? 350.0 : 360.0),
-          math.min(width * .53, math.min(viewport.height * .72, 680.0)),
-        ) +
-        math.max(0.0, textScale - 1) * 180;
-    if (scene != null || posters.isEmpty) {
-      _requestTitleBarArtworkSample(scene?.image, Size(width, height));
+    final glass = context.isGlass;
+    final stageHeight = glass
+        ? switch (width) {
+            <= 575 => 490.0,
+            <= 720 => 475.0,
+            <= 979 => 465.0,
+            _ => (viewport.height * .63).clamp(450.0, 790.0),
+          }
+        : math.max(
+            wide ? 374.0 : (compact ? 350.0 : 360.0),
+            math.min(width * .53, math.min(viewport.height * .72, 680.0)),
+          );
+    final height = stageHeight + math.max(0.0, textScale - 1) * 180;
+    if (scene != null || (widget.backdropImage == null && posters.isEmpty)) {
+      _requestTitleBarArtworkSample(
+        scene?.image,
+        Size(width, height),
+        blurSigma: _metadata.artworkBlurred ? 16 : 0,
+      );
     }
     const p = AppPalette.dark;
     return SizedBox(
@@ -505,23 +596,13 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            _backdrop(scene, posters, Size(width, height)),
-            if (scene == null)
-              IgnorePointer(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.bottomLeft,
-                      end: Alignment.topRight,
-                      colors: [p.bg, p.bg.withValues(alpha: .42)],
-                    ),
-                  ),
-                ),
-              ),
+            RepaintBoundary(child: _backdrop(scene, posters, Size(width, height))),
             Padding(
               padding: insets.copyWith(
-                top: kDesktopTitleBarHeight + AppSpacing.md,
-                bottom: AppSpacing.xl,
+                top: _detailChromeHeight(context) + AppSpacing.md,
+                bottom: glass
+                    ? (theme.brightness == Brightness.light ? 44 : 26)
+                    : AppSpacing.xl,
               ),
               child: _DetailContent(
                 child: Theme(
@@ -538,7 +619,7 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
                     child: _heroDetails(
                       movie,
                       posters,
-                      showPoster: scene == null,
+                      showPoster: showPoster,
                       posterWidth: posterWidth,
                       wide: wide,
                       compact: compact,
@@ -558,16 +639,28 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
     List<ImageProvider> posters,
     Size viewport,
   ) {
-    const alignment = Alignment(0, -.4);
-    if (scene != null) {
-      return RawImage(
-        key: const ValueKey('detail-tmdb-backdrop'),
-        image: scene.image,
-        fit: BoxFit.cover,
-        alignment: alignment,
+    if (widget.backdropImage case final image? when scene == null) {
+      return _TitleBarBackdropFrame(
+        key: const ValueKey('detail-source-backdrop'),
+        providers: [image, ...posters],
+        previewProviders: posters,
+        animate: !MediaQuery.disableAnimationsOf(context),
+        onFrame: (frame, blurred) => _requestTitleBarArtworkSample(
+          frame,
+          viewport,
+          fallback: true,
+          blurSigma: blurred ? 16 : 0,
+        ),
       );
     }
-
+    if (scene != null) {
+      return _DetailScene(
+        key: ValueKey((_metadata, _metadata.primary?.tmdbId)),
+        frame: scene,
+        blurred: _metadata.artworkBlurred,
+        animate: !MediaQuery.disableAnimationsOf(context),
+      );
+    }
     if (posters.isEmpty) return const SizedBox.shrink();
     return ClipRect(
       child: ImageFiltered(
@@ -579,7 +672,7 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
         ),
         child: _TitleBarBackdropFrame(
           providers: posters,
-          onFrame: (image) =>
+          onFrame: (image, _) =>
               _requestTitleBarArtworkSample(image, viewport, fallback: true),
         ),
       ),
@@ -596,97 +689,127 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
   }) {
     final siteContent = _item.content;
     final synopsis = _firstText([
+      if (widget.nativeDetail != null) siteContent,
       // A source-specific configuration page must keep its instructions intact.
-      if (localConfigCenterUrlOf(siteContent) != null) siteContent,
+      if (widget.sourceLabel == null &&
+          localConfigCenterUrlOf(siteContent) != null)
+        siteContent,
       movie?.overview,
       _metadata.supplement?.overview,
       siteContent,
     ]);
+    final width = MediaQuery.sizeOf(context).width;
+    final introWidth = context.isGlass && width > 575
+        ? math.min(
+            580.0,
+            width *
+                switch (width) {
+                  <= 720 => .71,
+                  <= 979 => .58,
+                  <= 1180 => .49,
+                  _ => .44,
+                },
+          )
+        : double.infinity;
     return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
       crossAxisAlignment: CrossAxisAlignment.end,
       spacing: wide ? AppSpacing.xxl : AppSpacing.md,
       children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.end,
-            spacing: AppSpacing.sm,
-            children: [
-              Flexible(
-                // Keep the controls available if scaling or narrow widths
-                // require the heading and facts to scroll within their space.
-                child: SingleChildScrollView(
-                  primary: false,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    spacing: AppSpacing.xs,
-                    children: [
-                      _filmTitle(_metadata.logo, compact: compact),
-                      _facts(movie),
-                      if (_playback.lastWatched case final last?)
-                        Row(
-                          spacing: 6,
-                          children: [
-                            Icon(
-                              Icons.history_rounded,
-                              size: 12,
-                              color: AppPalette.dark.ink,
-                              shadows: _heroTextShadows,
-                            ),
-                            Flexible(
-                              child: Text(
-                                lastWatchedLabel(last),
-                                key: const ValueKey('detail-last-watched'),
-                                style: TextStyle(
-                                  color: AppPalette.dark.t1,
-                                  fontSize: AppType.caption,
-                                  height: 1.5,
-                                  fontFeatures: AppType.numbers,
-                                  shadows: _heroTextShadows,
-                                ),
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
+        Flexible(
+          fit: context.isGlass ? FlexFit.loose : FlexFit.tight,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: introWidth),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.end,
+              spacing: context.isGlass ? 14 : AppSpacing.sm,
+              children: [
+                Flexible(
+                  // Keep the controls available if scaling or narrow widths
+                  // require the heading and facts to scroll within their space.
+                  child: SingleChildScrollView(
+                    key: _viewState == null
+                        ? null
+                        : const PageStorageKey('hero'),
+                    primary: false,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      spacing: AppSpacing.xs,
+                      children: [
+                        _filmTitle(_metadata.logo, compact: compact),
+                        _facts(movie),
+                        if (_playback.lastWatched case final last?)
+                          Row(
+                            spacing: 6,
+                            children: [
+                              Icon(
+                                Icons.history_rounded,
+                                size: 12,
+                                color: AppPalette.dark.ink,
+                                shadows: _heroTextShadows,
                               ),
-                            ),
-                          ],
-                        ),
-                      if (widget.error case final error?)
-                        Semantics(
-                          liveRegion: true,
-                          child: Text(
-                            error,
-                            key: const ValueKey('detail-favorite-error'),
-                            style: TextStyle(
-                              color: AppPalette.dark.danger,
-                              shadows: _heroTextShadows,
-                            ),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
+                              Flexible(
+                                child: Text(
+                                  lastWatchedLabel(last),
+                                  key: const ValueKey('detail-last-watched'),
+                                  style: TextStyle(
+                                    color: AppPalette.dark.t1,
+                                    fontSize: AppType.caption,
+                                    height: 1.5,
+                                    fontFeatures: AppType.numbers,
+                                    shadows: _heroTextShadows,
+                                  ),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
                           ),
-                        ),
-                    ],
+                        if (widget.error case final error?)
+                          Semantics(
+                            liveRegion: true,
+                            child: Text(
+                              error,
+                              key: const ValueKey('detail-favorite-error'),
+                              style: TextStyle(
+                                color: AppPalette.dark.danger,
+                                shadows: _heroTextShadows,
+                              ),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
                 ),
-              ),
-              _DetailOverview(synopsis ?? '暂无详细简介。'),
-              IconTheme.merge(
-                data: const IconThemeData(shadows: _heroTextShadows),
-                child: _actions(),
-              ),
-            ],
+                if (widget.sourceLabel == null || synopsis != null)
+                  _DetailOverview(synopsis ?? '暂无详细简介。'),
+                IconTheme.merge(
+                  data: const IconThemeData(shadows: _heroTextShadows),
+                  child: _actions(),
+                ),
+              ],
+            ),
           ),
         ),
-        SizedBox(
-          width: posterWidth,
-          height: posterWidth * 1.5,
-          child: showPoster ? _poster(posters) : null,
-        ),
+        if (!context.isGlass || (showPoster && width > 575))
+          SizedBox(
+            width: posterWidth,
+            height: posterWidth * 1.5,
+            child: showPoster ? _poster(posters) : null,
+          ),
       ],
     );
   }
 
   Widget _poster(List<ImageProvider> providers) {
-    final radius = BorderRadius.circular(AppRadii.sm);
+    final radius = BorderRadius.circular(
+      context.isGlass
+          ? GlassTokens.coverRadius(MediaQuery.sizeOf(context).width)
+          : AppRadii.sm,
+    );
     final fallback = ColoredBox(
       color: AppPalette.dark.s2,
       child: Center(
@@ -709,7 +832,10 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
             width: 2,
           ),
         ),
-        child: _sitePosterImage(providers, fallback: fallback),
+        child: posterWithTags(
+          _sitePosterImage(providers, fallback: fallback),
+          _detailPosterTag(_item, widget.nativeDetail),
+        ),
       ),
     );
   }
@@ -749,6 +875,7 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
                   },
           ),
         if (widget.favorite case final favorite?) favorite,
+        ?widget.extraActions,
         if (widget.share case final share?) share,
         if (widget.reload case final reload?)
           FocusOutline(
@@ -757,7 +884,7 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
               key: const ValueKey('detail-refresh-tmdb'),
               tooltip: '刷新 TMDB 资料',
               icon: const Icon(Icons.refresh_rounded),
-              style: _detailOverlayButtonStyle(),
+              style: _detailOverlayButtonStyle(context),
               onPressed: _metadata.waitingForPrimary
                   ? null
                   : () => unawaited(_metadata.start(reload, refresh: true)),
@@ -778,9 +905,11 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
     );
   }
 
-  Widget _cast(List<TmdbActor> cast) {
+  Widget _cast(List<_DetailRailEntry> cast) {
     final directors = _firstText([_item.director]);
-    final actors = _firstText([_item.actor]);
+    final actors = widget.nativeDetail == null && _metadata.cast.isNotEmpty
+        ? _firstText([_item.actor])
+        : null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -803,29 +932,19 @@ class _CinematicVodPageState extends State<_CinematicVodPage> {
               ),
             ),
           ),
-        _DetailRail(
-          heading: _DetailSection.cast.label,
-          showHeading: false,
-          circularPictures: true,
-          pictureSize: const Size(64, 64),
-          placeholder: Icons.person_outline_rounded,
-          tmdbScope: widget.tmdbScope,
-          emptyText: '暂无演员资料',
-          onImageUnavailable: (entry) =>
-              _metadata.actorPortraitUnavailable(entry.title, entry.image!),
-          entries: [
-            for (final a in cast)
-              (title: a.name, subtitle: a.role, image: a.portrait),
-            if (cast.isEmpty && actors != null)
-              for (final name
-                  in actors
-                      .split(RegExp(r'[,，、/;；|]'))
-                      .map((s) => s.trim())
-                      .where((s) => s.isNotEmpty)
-                      .toSet())
-                (title: name, subtitle: '', image: null),
-          ],
-        ),
+        if (widget.sourceLabel == null || cast.isNotEmpty || actors != null)
+          _DetailRail(
+            heading: _DetailSection.cast.label,
+            showHeading: false,
+            circularPictures: true,
+            pictureSize: const Size(64, 64),
+            placeholder: Icons.person_outline_rounded,
+            tmdbScope: widget.tmdbScope,
+            emptyText: '暂无演员资料',
+            onImageUnavailable: (entry) =>
+                _metadata.actorPortraitUnavailable(entry.title, entry.image!),
+            entries: cast,
+          ),
       ],
     );
   }
@@ -903,12 +1022,15 @@ class _DetailOverviewState extends State<_DetailOverview> {
     builder: (context, constraints) {
       final style = DefaultTextStyle.of(context).style.copyWith(
         color: AppOverlay.foreground,
-        fontSize: AppType.body,
+        fontSize: context.isGlass ? 15 : AppType.body,
         fontWeight: FontWeight.w400,
-        height: 1.55,
+        height: context.isGlass ? 1.83 : 1.55,
         shadows: _CinematicVodPageState._heroTextShadows,
       );
-      final width = math.min(480.0, constraints.maxWidth);
+      final width = math.min(
+        context.isGlass ? 580.0 : 480.0,
+        constraints.maxWidth,
+      );
       final measure = TextPainter(
         text: TextSpan(text: widget.text, style: style),
         maxLines: 2,
@@ -986,7 +1108,9 @@ class _DetailOverviewState extends State<_DetailOverview> {
         style: TextButton.styleFrom(
           animationDuration: Duration.zero,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(AppRadii.xs),
+            borderRadius: BorderRadius.circular(
+              context.isGlass ? AppRadii.pill : AppRadii.xs,
+            ),
           ),
           backgroundColor: AppOverlay.chip,
           foregroundColor: AppOverlay.foreground,
@@ -995,10 +1119,12 @@ class _DetailOverviewState extends State<_DetailOverview> {
           padding: const EdgeInsets.symmetric(horizontal: 8),
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           visualDensity: VisualDensity.standard,
-          textStyle: const TextStyle(
-            fontSize: AppType.label,
-            fontWeight: FontWeight.w500,
-          ),
+          textStyle: context.isGlass
+              ? Theme.of(context).textTheme.labelMedium
+              : const TextStyle(
+                  fontSize: AppType.label,
+                  fontWeight: FontWeight.w500,
+                ),
         ),
         child: Text(
           _portal.isShowing ? '收起' : '展开',
@@ -1029,7 +1155,7 @@ class _DetailOverviewState extends State<_DetailOverview> {
     // Keep the panel below the synopsis, including when scrolling/resizing.
     if (!canExpand ||
         !anchor.isFinite ||
-        anchor.top < kDesktopTitleBarHeight ||
+        anchor.top < _detailChromeHeight(context) ||
         anchor.right <= 0 ||
         anchor.left >= info.overlaySize.width ||
         width < 96 ||
@@ -1130,7 +1256,9 @@ class _DetailMainButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     const p = AppPalette.dark;
-    return FocusOutline(
+    final glass = context.isGlass;
+    final width = MediaQuery.sizeOf(context).width;
+    final button = FocusOutline(
       radius: AppRadii.pill,
       color: p.focus,
       child: TextButton(
@@ -1139,33 +1267,63 @@ class _DetailMainButton extends StatelessWidget {
             TextButton.styleFrom(
               animationDuration: Duration.zero,
               visualDensity: VisualDensity.standard,
-              minimumSize: const Size(44, 44),
+              minimumSize: Size(44, _detailActionHeight(context)),
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 6),
+              padding: EdgeInsets.symmetric(
+                horizontal: glass && width <= 850 ? 16 : 24,
+                vertical: 6,
+              ),
               shape: const StadiumBorder(),
-              textStyle: const TextStyle(
-                fontSize: AppType.title,
+              textStyle: TextStyle(
+                fontFamily: glass ? AppType.family : null,
+                fontFamilyFallback: glass ? AppType.fallback : null,
+                fontSize: glass
+                    ? width <= 850
+                          ? 15
+                          : width <= 1180
+                          ? 16
+                          : width < 1600
+                          ? 18
+                          : 21
+                    : AppType.title,
                 fontWeight: FontWeight.w600,
               ),
-              foregroundColor: p.onAccent,
+              foregroundColor: glass ? GlassTokens.leadInk : p.onAccent,
               disabledForegroundColor: p.t3,
             ).copyWith(
-              backgroundColor: WidgetStateProperty.fromMap({
-                WidgetState.disabled: p.s3,
-                WidgetState.hovered: p.accentHover,
-                WidgetState.any: p.accent,
-              }),
+              backgroundColor: glass && onPressed != null
+                  ? const WidgetStatePropertyAll(Colors.transparent)
+                  : WidgetStateProperty.fromMap({
+                      WidgetState.disabled: p.s3,
+                      WidgetState.hovered: p.accentHover,
+                      WidgetState.any: p.accent,
+                    }),
             ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           spacing: 8,
           children: [
             Icon(icon, size: 20),
-            Flexible(child: Text(label, textAlign: TextAlign.center)),
+            Flexible(
+              child: glass
+                  ? Tooltip(
+                      message: label,
+                      excludeFromSemantics: true,
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    )
+                  : Text(label, textAlign: TextAlign.center),
+            ),
           ],
         ),
       ),
     );
+    return glass && onPressed != null
+        ? LiquidGlass(primary: true, interactive: true, child: button)
+        : button;
   }
 }
 
@@ -1178,40 +1336,131 @@ String? _firstText(List<String?> candidates) => candidates
 /// Paints and reports the same successfully decoded fallback frame.
 class _TitleBarBackdropFrame extends StatefulWidget {
   const _TitleBarBackdropFrame({
+    super.key,
     required this.providers,
+    this.previewProviders = const [],
+    this.animate = true,
     required this.onFrame,
   });
   final List<ImageProvider> providers;
-  final ValueChanged<ui.Image?> onFrame;
+  final List<ImageProvider> previewProviders;
+  final bool animate;
+  final void Function(ui.Image? image, bool blurred) onFrame;
   @override
   State<_TitleBarBackdropFrame> createState() => _TitleBarBackdropFrameState();
 }
 
-class _TitleBarBackdropFrameState extends State<_TitleBarBackdropFrame> {
+class _TitleBarBackdropFrameState extends State<_TitleBarBackdropFrame>
+    with SingleTickerProviderStateMixin {
   ImageStream? _stream;
   ImageStreamListener? _listener;
+  ImageStream? _previewStream;
+  ImageStreamListener? _previewListener;
   ImageInfo? _frame;
+  ImageInfo? _outgoingBlur;
+  bool _blurred = false;
+  bool _settled = false;
+  bool _resolving = false;
   int _epoch = 0;
+  late final _reveal = AnimationController(
+    vsync: this,
+    value: 1,
+    duration: const Duration(milliseconds: 220),
+  )..addStatusListener((status) {
+    if (status == AnimationStatus.completed && _outgoingBlur != null) {
+      setState(_releaseOutgoingBlur);
+    }
+  });
 
   void _detach() {
     final listener = _listener;
     if (listener != null) _stream?.removeListener(listener);
     _listener = null;
+    _stream = null;
   }
 
-  void _replace(ImageInfo? frame) {
+  void _detachPreview() {
+    final listener = _previewListener;
+    if (listener != null) _previewStream?.removeListener(listener);
+    _previewListener = null;
+    _previewStream = null;
+  }
+
+  void _releaseOutgoingBlur() {
+    _outgoingBlur?.dispose();
+    _outgoingBlur = null;
+  }
+
+  void _replace(ImageInfo? frame, {required bool blurred}) {
     final previous = _frame;
+    final wasBlurred = _blurred;
     _frame = frame;
+    _blurred = blurred;
+    if (wasBlurred &&
+        !blurred &&
+        previous != null &&
+        frame != null &&
+        widget.animate) {
+      final outgoing = _tryCloneImageInfo(previous);
+      if (outgoing != null) {
+        _releaseOutgoingBlur();
+        _outgoingBlur = outgoing;
+        _reveal.forward(from: 0);
+      } else {
+        _releaseOutgoingBlur();
+        _reveal.value = 1;
+      }
+    } else if (blurred || frame == null || !widget.animate) {
+      _releaseOutgoingBlur();
+      _reveal.value = 1;
+    }
     if (previous != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => previous.dispose());
     }
   }
 
+  void _applyFrame(ImageInfo? frame, {required bool blurred}) {
+    if (_resolving || !mounted) {
+      _replace(frame, blurred: blurred);
+    } else {
+      setState(() => _replace(frame, blurred: blurred));
+    }
+  }
+
+  void _resolvePreview(int index, int epoch) {
+    _detachPreview();
+    if (_settled || index >= widget.previewProviders.length) return;
+    final stream = widget.previewProviders[index].resolve(
+      createLocalImageConfiguration(context),
+    );
+    _previewStream = stream;
+    _previewListener = ImageStreamListener(
+      (frame, _) {
+        if (!mounted || epoch != _epoch || _settled) {
+          frame.dispose();
+          return;
+        }
+        _detachPreview();
+        _applyFrame(frame, blurred: true);
+      },
+      onError: (_, _) {
+        if (mounted && epoch == _epoch && !_settled) {
+          _resolvePreview(index + 1, epoch);
+        }
+      },
+    );
+    stream.addListener(_previewListener!);
+  }
+
   void _resolve(int index) {
     _detach();
+    if (index == 0) _detachPreview();
     final epoch = ++_epoch;
+    _settled = false;
     if (index >= widget.providers.length) {
-      setState(() => _replace(null));
+      _settled = true;
+      _detachPreview();
+      _applyFrame(null, blurred: false);
       return;
     }
     final stream = widget.providers[index].resolve(
@@ -1224,13 +1473,23 @@ class _TitleBarBackdropFrameState extends State<_TitleBarBackdropFrame> {
           frame.dispose();
           return;
         }
-        setState(() => _replace(frame));
+        _settled = true;
+        _detachPreview();
+        _applyFrame(frame, blurred: false);
       },
       onError: (_, _) {
         if (mounted && epoch == _epoch) _resolve(index + 1);
       },
     );
-    stream.addListener(_listener!);
+    _resolving = true;
+    try {
+      stream.addListener(_listener!);
+      if (index == 0 && !_settled && widget.previewProviders.isNotEmpty) {
+        _resolvePreview(0, epoch);
+      }
+    } finally {
+      _resolving = false;
+    }
   }
 
   @override
@@ -1242,11 +1501,18 @@ class _TitleBarBackdropFrameState extends State<_TitleBarBackdropFrame> {
   @override
   void didUpdateWidget(_TitleBarBackdropFrame oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.providers.length != widget.providers.length ||
+    final providersChanged =
+        oldWidget.providers.length != widget.providers.length ||
         widget.providers.asMap().entries.any(
           (entry) => oldWidget.providers[entry.key] != entry.value,
-        )) {
-      _replace(null);
+        );
+    final previewChanged =
+        oldWidget.previewProviders.length != widget.previewProviders.length ||
+        widget.previewProviders.asMap().entries.any(
+          (entry) => oldWidget.previewProviders[entry.key] != entry.value,
+        );
+    if (providersChanged || previewChanged) {
+      _replace(null, blurred: false);
       _resolve(0);
     }
   }
@@ -1255,17 +1521,57 @@ class _TitleBarBackdropFrameState extends State<_TitleBarBackdropFrame> {
   void dispose() {
     _epoch++;
     _detach();
+    _detachPreview();
+    _reveal.dispose();
+    _releaseOutgoingBlur();
     _frame?.dispose();
     super.dispose();
   }
 
+  Widget _buildFrame(
+    BuildContext context,
+    ui.Image? image, {
+    required bool blurred,
+    bool wrapGlass = true,
+  }) {
+    const alignment = Alignment(0, -.4);
+    Widget child = RawImage(
+      image: image,
+      fit: BoxFit.cover,
+      alignment: alignment,
+      filterQuality: blurred ? FilterQuality.low : FilterQuality.medium,
+    );
+    if (blurred && image != null) {
+      child = ClipRect(
+        child: ImageFiltered(
+          key: wrapGlass ? const ValueKey('detail-blurred-preview') : null,
+          imageFilter: ui.ImageFilter.blur(
+            sigmaX: 16,
+            sigmaY: 16,
+            tileMode: TileMode.clamp,
+          ),
+          child: child,
+        ),
+      );
+    }
+    return wrapGlass && context.isGlass && image != null
+        ? GlassArtwork(image: image, alignment: alignment, child: child)
+        : child;
+  }
+
   @override
   Widget build(BuildContext context) {
-    widget.onFrame(_frame?.image);
-    return RawImage(
-      image: _frame?.image,
-      fit: BoxFit.cover,
-      alignment: const Alignment(0, -.4),
+    final frame = _frame;
+    widget.onFrame(frame?.image, _blurred);
+    final current = _buildFrame(context, frame?.image, blurred: _blurred);
+    final outgoing = _outgoingBlur;
+    if (outgoing == null) return current;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        _buildFrame(context, outgoing.image, blurred: true, wrapGlass: false),
+        FadeTransition(opacity: _reveal, child: current),
+      ],
     );
   }
 }

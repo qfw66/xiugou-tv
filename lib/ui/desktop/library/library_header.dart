@@ -74,6 +74,8 @@ class _LibraryHeaderState extends State<_LibraryHeader> {
               repo.historyPreferences.copyWith(incognito: value),
             ),
           );
+    final glass = context.isGlass;
+    final width = MediaQuery.sizeOf(context).width;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -81,9 +83,9 @@ class _LibraryHeaderState extends State<_LibraryHeader> {
           key: const ValueKey('curtain-library-page-header'),
           constraints: const BoxConstraints(minHeight: 60),
           child: Padding(
-            padding: const EdgeInsets.only(
-              top: AppSpacing.lg,
-              bottom: AppSpacing.sm,
+            padding: EdgeInsets.only(
+              top: glass ? (width <= 575 ? 16 : 26) : AppSpacing.lg,
+              bottom: glass ? 20 : AppSpacing.sm,
             ),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -91,7 +93,9 @@ class _LibraryHeaderState extends State<_LibraryHeader> {
                 Flexible(
                   child: Semantics(
                     header: true,
-                    child: Text('我的', style: text.headlineLarge),
+                    child: Text('我的', style: text.headlineLarge?.copyWith(
+                      fontSize: glass ? width <= 575 ? 23 : width <= 720 ? 26 : width <= 1180 ? 30 : width < 1600 ? 34 : 40 : null,
+                    )),
                   ),
                 ),
                 const SizedBox(width: AppSpacing.md),
@@ -143,10 +147,10 @@ class _LibraryHeaderState extends State<_LibraryHeader> {
                                 key: const ValueKey(
                                   'curtain-library-incognito-track',
                                 ),
-                                width: 44,
-                                height: 24,
+                                width: 48,
+                                height: 32,
                                 child: FittedBox(
-                                  fit: BoxFit.fill,
+                                  fit: BoxFit.contain,
                                   child: SizedBox(
                                     width: 52,
                                     height: 32,
@@ -181,7 +185,7 @@ class _LibraryHeaderState extends State<_LibraryHeader> {
                             Icons.delete_outline_rounded,
                             size: 16,
                           ),
-                          label: const Text('清空历史'),
+                          label: const Text('清空本机历史'),
                           style: ButtonStyle(
                             animationDuration: AppMotion.hover,
                             minimumSize: const WidgetStatePropertyAll(
@@ -286,6 +290,18 @@ class _LibraryChoices extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (context.isGlass) {
+      final segment = CurtainSegmented<int>(
+        key: ValueKey(anchors ? 'curtain-library-history-tabs' : 'curtain-library-favorite-segment'),
+        value: options.indexWhere((option) => option.selected),
+        options: [
+          for (final (i, option) in options.indexed)
+            CurtainOption(value: i, label: '${option.label} ${option.count}'),
+        ],
+        onChanged: (index) => options[index].onTap(),
+      );
+      return anchors ? Align(alignment: Alignment.centerLeft, child: segment) : segment;
+    }
     final p = context.palette;
     final text = Theme.of(context).textTheme;
     final optionsRow = Wrap(
@@ -426,12 +442,12 @@ class _Banner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-    margin: EdgeInsets.only(top: warning ? AppSpacing.lg : AppSpacing.sm),
+    margin: EdgeInsets.only(top: context.isGlass ? 18 : (warning ? AppSpacing.lg : AppSpacing.sm)),
     padding: EdgeInsets.symmetric(
-      vertical: warning ? 10 : AppSpacing.sm,
-      horizontal: warning ? 14 : AppSpacing.md,
+      vertical: context.isGlass ? 14 : (warning ? 10 : AppSpacing.sm),
+      horizontal: context.isGlass ? 20 : (warning ? 14 : AppSpacing.md),
     ),
-    decoration: BoxDecoration(
+    decoration: context.isGlass ? GlassTokens.decoration(context, radius: 18) : BoxDecoration(
       color: warning ? context.palette.s1 : context.palette.s2,
       borderRadius: BorderRadius.circular(AppRadii.sm),
       border: Border.all(color: color.withValues(alpha: .45)),

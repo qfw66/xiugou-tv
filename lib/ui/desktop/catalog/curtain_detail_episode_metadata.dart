@@ -9,7 +9,11 @@ final _seasonLabel = RegExp(
   caseSensitive: false,
 );
 final _splitEpisodeLabel = RegExp(
-  r'[（(]?\s*[上下中][）)]?(?:集|篇|部|\.\w+|$)|part\s*\d+',
+  r'[（(]?\s*[上下中][）)]?(?:集|篇|部|\.\w+|$)|part\s*\d+|加长版|纯享版|精编版|未删减|导演剪辑|抢先看|彩蛋|幕后|粤语|国语|台语|日语|英语|原声',
+  caseSensitive: false,
+);
+final _netdiskQualityCopy = RegExp(
+  r'\[\s*\d+(?:\.\d+)?\s*(?:gb|mb|g|m)\s*\]|\.(?:mkv|mp4|avi|ts|iso|flv|mov|m2ts)$|(?<![a-z0-9])(?:[248]k|1080p|720p|2160p|hdr|sdr|remux|hq)(?![a-z0-9])',
   caseSensitive: false,
 );
 final _multipleEpisodeLabel = RegExp(
@@ -40,20 +44,22 @@ class _DetailEpisodeNumbers {
   factory _DetailEpisodeNumbers.forLine(
     String title,
     PlayFrom line,
-    List<int> officialSeasons,
-  ) {
+    List<int> officialSeasons, {
+    int? seasonNumber,
+  }) {
     final numbers = [
       for (final episode in line.episodes) _parse(episode.name, title: title),
     ];
     final explicit = {for (final episode in numbers) ?episode?.season};
     final regular = officialSeasons.where((season) => season > 0);
     final season =
+        seasonNumber ??
         _seasonFromLabel(normalizeHistoryTitle(title)) ??
         _seasonFromLabel(normalizeHistoryTitle(line.name)) ??
         (explicit.isNotEmpty
             ? explicit.singleOrNull
             : officialSeasons.isEmpty
-            ? 1
+            ? (_hasUnlabeledSeasonReset(line.episodes, numbers) ? null : 1)
             : regular.singleOrNull);
     return _DetailEpisodeNumbers(
       officialSeasons.isEmpty || officialSeasons.contains(season)
@@ -61,6 +67,42 @@ class _DetailEpisodeNumbers {
           : null,
       numbers,
     );
+  }
+
+  /// 无 TMDB 季数且线路/集名未标注季号时，若连续递增的集号重新从低集号起跳
+  /// （例如第 1 季 1..12 后紧接第 2 季 1..12），且并非网盘多画质副本文件，
+  /// 则视作多季混排，避免按单季去重把后续季吞掉。
+  static bool _hasUnlabeledSeasonReset(
+    List<VodEpisode> episodes,
+    List<EpisodeNumber?> numbers,
+  ) {
+    if (episodes.length < 4) return false;
+    if (episodes.any((e) => _netdiskQualityCopy.hasMatch(e.name))) {
+      return false;
+    }
+    var ascendingSteps = 0;
+    int? previous;
+    var sawReset = false;
+    var postResetAscending = 0;
+    for (final ep in numbers) {
+      final n = ep?.number;
+      if (n == null) continue;
+      if (previous != null) {
+        if (!sawReset) {
+          if (n > previous) {
+            ascendingSteps++;
+          } else if (n < previous && ascendingSteps >= 1 && n <= 2) {
+            sawReset = true;
+            postResetAscending = 0;
+          }
+        } else if (n > previous) {
+          postResetAscending++;
+          if (postResetAscending >= 1) return true;
+        }
+      }
+      previous = n;
+    }
+    return false;
   }
 
   static EpisodeNumber? _parse(String label, {required String title}) {

@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import '../config/config_repository.dart';
-import '../config/models/history_record.dart';
 import 'models/player_state.dart';
 import 'player_engine.dart';
 import 'watch_snapshot_store.dart';
@@ -65,6 +64,22 @@ class PlaybackHistoryTracker {
     target.pending = null;
   }
 
+  /// Emby reports progress separately. Attach an exit frame only, never a
+  /// TVBox record. A refresh or episode switch gets a new opaque session ID.
+  void bindEmbySnapshot(MediaPlaySpec opened, MediaPlaySpec shown,
+      String? Function(String id) keyForSession) {
+    final id = opened.embyId;
+    if (_disposed || _snapshotStore == null ||
+        (_captureSnapshot == null && _writeSnapshot == null) ||
+        _repository.historyIncognito || _activeRecordId != null ||
+        !identical(opened, _engine.currentSpec) || opened.isLive || shown.isLive ||
+        id == null || id.isEmpty || shown.embyId != id) return;
+    final key = keyForSession(id);
+    if (key == null) return;
+    _snapshotTarget = _WatchSnapshotTarget(key, () => keyForSession(id) == key)
+      ..playback = (opened: opened, shown: shown);
+  }
+
   /// 开始跟踪指定历史记录；切换记录前会先把上一条的进度刷入。
   ///
   /// [flushPrevious] 为 false 时丢弃上一条的待写进度：用于启动失败 / 会话作废，
@@ -92,7 +107,13 @@ class PlaybackHistoryTracker {
         !_repository.historyIncognito) {
       final record = _repository.findHistoryById(recordId);
       if (record != null) {
-        final target = _WatchSnapshotTarget(record, _repository.currentConfigIdentity);
+        final config = _repository.currentConfigIdentity;
+        final key = WatchSnapshotStore.keyFor(config, record);
+        final target = _WatchSnapshotTarget(key, () {
+          if (_repository.currentConfigIdentity != config) return false;
+          final latest = _repository.findHistoryById(record.id);
+          return latest != null && WatchSnapshotStore.keyFor(config, latest) == key;
+        });
         if (waitForSnapshotCommit) {
           // Progress attaches before play(); the previous video is not ours.
           _snapshotTarget = target;
@@ -185,14 +206,8 @@ class PlaybackHistoryTracker {
     final store = _snapshotStore!;
     final capture = _captureSnapshot;
 
-    bool ownsRecord() {
-      if (_disposed || _repository.historyIncognito ||
-          _repository.currentConfigIdentity != target.configIdentity) {
-        return false;
-      }
-      final latest = _repository.findHistoryById(target.record.id);
-      return latest != null && target.matches(latest);
-    }
+    bool ownsRecord() => !_disposed && !_repository.historyIncognito &&
+        target.ownsRecord();
 
     var readingAllowed = true;
     bool canReadFrame() => readingAllowed && identical(_snapshotTarget, target) &&
@@ -210,11 +225,11 @@ class PlaybackHistoryTracker {
           (path) => _writeSnapshot!(path, canReadFrame), isCurrent: canReadFrame);
       final frame = await reading.timeout(const Duration(seconds: 1), onTimeout: () {
         readingAllowed = false;
-        return null;
+        throw TimeoutException('Video frame capture timed out');
       });
       if (frame == null || !canReadFrame()) return;
       await store
-          .save(target.configIdentity, target.record, frame, isCurrent: ownsRecord)
+          .saveForKey(target._key, frame, isCurrent: ownsRecord)
           .timeout(const Duration(milliseconds: 450));
     } catch (_) {
       // Thumbnail failures do not block exiting or saving playback progress.
@@ -260,15 +275,10 @@ class PlaybackHistoryTracker {
 }
 
 class _WatchSnapshotTarget {
-  _WatchSnapshotTarget(this.record, this.configIdentity)
-      : _key = WatchSnapshotStore.keyFor(configIdentity, record);
+  _WatchSnapshotTarget(this._key, this.ownsRecord);
 
-  final HistoryRecord record;
-  final String? configIdentity;
+  final bool Function() ownsRecord;
   final String _key;
   ({MediaPlaySpec opened, MediaPlaySpec shown})? playback;
   Future<void>? pending;
-
-  bool matches(HistoryRecord candidate) =>
-      WatchSnapshotStore.keyFor(configIdentity, candidate) == _key;
 }

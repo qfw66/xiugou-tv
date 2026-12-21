@@ -28,6 +28,8 @@ class HttpClientFactory {
   static bool get hasExplicitOutboundProxy =>
       _proxyRouting?.isExplicit ?? false;
   static int _outboundProxyRevision = 0;
+  static int _dohRevision = 0;
+  static int get dohRevision => _dohRevision;
   static int get outboundProxyRevision => _outboundProxyRevision;
 
   /// [systemProxy] overrides the raw Windows manual server reader in tests.
@@ -96,14 +98,11 @@ class HttpClientFactory {
   /// 当前生效的 DoH 解析器；null 表示使用系统 DNS（默认）。
   static DohResolver? get resolver => _resolver;
 
-  /// 按设置切换 DoH：[endpoint] 为 null 关闭；同一端点重复设置保留缓存。
+  /// 按设置切换 DoH；同一端点重复设置保留缓存和探测版本。
   static void configureDoh(Uri? endpoint) {
-    if (endpoint == null) {
-      _resolver = null;
-      return;
-    }
     if (_resolver?.endpoint == endpoint) return;
-    _resolver = DohResolver(endpoint: endpoint);
+    _resolver = endpoint == null ? null : DohResolver(endpoint: endpoint);
+    _dohRevision++;
   }
 
   /// 把应用网络设置应用于框架创建的客户端（如普通海报）。
@@ -112,7 +111,10 @@ class HttpClientFactory {
   }
 
   /// 测试注入：直接指定解析器（null 恢复系统 DNS）。
-  static set resolverForTesting(DohResolver? resolver) => _resolver = resolver;
+  static set resolverForTesting(DohResolver? resolver) {
+    _dohRevision++;
+    _resolver = resolver;
+  }
 
   /// 把「返回代理地址的函数」转成 [HttpClient.findProxy] 用的 PAC 串：
   /// 有代理时优先代理、失败直连；无代理直连。

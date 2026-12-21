@@ -37,6 +37,7 @@ class SharedPreferencesImpl implements SharedPreferences {
     private final Map<String, Object> pendingChanges = new HashMap<>();
     // 现有格式不持久化 StringSet，但同一实例内仍须可用，不能被读取刷新清掉。
     private final Map<String, Object> memoryOnly = new HashMap<>();
+    private final String prefsName;
     private final File file;
     private final Context.StorageScope scope;
     private final ReentrantLock jvmLock;
@@ -54,6 +55,7 @@ class SharedPreferencesImpl implements SharedPreferences {
     SharedPreferencesImpl(String name, File dir, Context.StorageScope scope) {
         this.scope = scope;
         String safeName = (name == null || name.trim().isEmpty()) ? "default" : name.trim().replaceAll("[^A-Za-z0-9_\\-]", "_");
+        this.prefsName = safeName;
         File target = new File(dir, safeName + ".json");
         try { target = target.getCanonicalFile(); }
         catch (IOException ignored) { target = target.getAbsoluteFile(); }
@@ -372,6 +374,13 @@ class SharedPreferencesImpl implements SharedPreferences {
         String forced = key == null ? null : DESKTOP_FORCED_STRINGS.get(key);
         if (forced != null) return forced;
         Object v = getValue(key);
+        if (v instanceof String s && !s.isBlank()) {
+            return s;
+        }
+        String fallback = com.fongmi.companion.CloudAccountRegistry.fallbackPrefValue(prefsName, key);
+        if (fallback != null && !fallback.isBlank()) {
+            return fallback;
+        }
         return v instanceof String ? (String) v : defValue;
     }
 
@@ -414,8 +423,11 @@ class SharedPreferencesImpl implements SharedPreferences {
     public boolean contains(String key) {
         synchronized (ioLock) {
             refresh();
-            return map.containsKey(key) || (key != null && DESKTOP_FORCED_STRINGS.containsKey(key));
+            if (map.containsKey(key) || (key != null && DESKTOP_FORCED_STRINGS.containsKey(key))) {
+                return true;
+            }
         }
+        return com.fongmi.companion.CloudAccountRegistry.fallbackPrefValue(prefsName, key) != null;
     }
 
     @Override

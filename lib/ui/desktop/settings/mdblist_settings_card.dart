@@ -266,9 +266,9 @@ class _PersonalKeyRowState extends State<_PersonalKeyRow> {
   final _input = TextEditingController();
   MdblistApiKeyStatus? _status;
   bool _busy = false;
+  bool _obscure = true;
   String? _error;
   bool _checkStarted = false;
-
   @override
   void initState() {
     super.initState();
@@ -358,13 +358,29 @@ class _PersonalKeyRowState extends State<_PersonalKeyRow> {
           TextField(
             controller: _input,
             enabled: enabled,
-            obscureText: true,
+            obscureText: _obscure,
             enableSuggestions: false,
             autocorrect: false,
             enableIMEPersonalizedLearning: false,
+            style: TextStyle(
+              fontFamily: AppType.monoFamily,
+              fontFamilyFallback: AppType.monoFallback,
+              fontSize: AppType.label,
+              color: context.palette.t1,
+            ),
             decoration: InputDecoration(
               labelText: 'MDBList API Key',
               errorText: _error,
+              suffixIcon: IconButton(
+                tooltip: _obscure ? '显示密钥' : '隐藏密钥',
+                onPressed: () => setState(() => _obscure = !_obscure),
+                icon: Icon(
+                  _obscure
+                      ? Icons.visibility_outlined
+                      : Icons.visibility_off_outlined,
+                  size: 18,
+                ),
+              ),
             ),
             onSubmitted: (_) => _apply(clear: false),
           ),
@@ -375,22 +391,29 @@ class _PersonalKeyRowState extends State<_PersonalKeyRow> {
               null => '正在读取个人 Key…',
               MdblistApiKeyStatus.notConfigured => '未使用个人 Key',
               MdblistApiKeyStatus.valid => '正在使用个人 Key',
-              MdblistApiKeyStatus.invalid => '已保存的 Key 无效，请替换或清除。',
-              MdblistApiKeyStatus.unavailable => '暂时无法验证，已保存的 Key 不会被删除。',
+              MdblistApiKeyStatus.invalid => '已保存的 Key 无效，请替换或清除',
+              MdblistApiKeyStatus.unavailable => '暂时无法验证，已保存的 Key 不会被删除',
             }),
           ),
+          const SizedBox(height: AppSpacing.xs),
           Wrap(
-            spacing: 8,
+            spacing: AppSpacing.sm,
+            runSpacing: AppSpacing.sm,
             children: [
-              TextButton(
+              CurtainButton(
+                size: CurtainButtonSize.small,
+                variant: CurtainButtonVariant.secondary,
+                loading: _busy,
                 onPressed: enabled ? () => _apply(clear: false) : null,
-                child: Text(_busy ? '处理中…' : '验证并保存'),
+                label: _busy ? '处理中…' : '验证并保存',
               ),
               if (_status != null &&
                   _status != MdblistApiKeyStatus.notConfigured)
-                TextButton(
+                CurtainButton(
+                  size: CurtainButtonSize.small,
+                  variant: CurtainButtonVariant.text,
                   onPressed: enabled ? () => _apply(clear: true) : null,
-                  child: const Text('清除个人 Key'),
+                  label: '清除个人 Key',
                 ),
             ],
           ),

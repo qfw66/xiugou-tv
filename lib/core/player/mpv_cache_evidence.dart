@@ -1,27 +1,38 @@
 part of 'mpv_player_engine.dart';
 
 @visibleForTesting
-List<PlaybackCacheRange> parseMpvCacheRanges(String? raw, Duration duration) {
-  if (raw == null || raw.isEmpty || duration <= Duration.zero) return const [];
+List<PlaybackCacheRange> parseMpvCacheRanges(String? raw, Duration duration) =>
+    _cacheRangesFromState(_decodeCacheState(raw), duration);
+
+Map<String, dynamic>? _decodeCacheState(String? raw) {
+  if (raw == null || raw.isEmpty) return null;
   try {
     final state = jsonDecode(raw);
-    if (state is! Map || state['seekable-ranges'] is! List) return const [];
-    final ranges = <PlaybackCacheRange>[];
-    for (final entry in state['seekable-ranges'] as List) {
-      if (entry is! Map) continue;
-      final start = entry['start'];
-      final end = entry['end'];
-      if (start is! num || end is! num ||
-          !start.isFinite || !end.isFinite || end <= start) continue;
-      final length = duration.inMicroseconds;
-      Duration timestamp(num seconds) => Duration(microseconds:
-          (seconds * Duration.microsecondsPerSecond).clamp(0, length).round());
-      ranges.add(PlaybackCacheRange(start: timestamp(start), end: timestamp(end)));
-    }
-    return List.unmodifiable(visiblePlaybackCacheRanges(ranges, duration: duration));
+    return state is Map<String, dynamic> ? state : null;
   } on FormatException {
+    return null;
+  }
+}
+
+List<PlaybackCacheRange> _cacheRangesFromState(Map<String, dynamic>? state, Duration duration) {
+  if (duration <= Duration.zero || state == null || state['seekable-ranges'] is! List) {
     return const [];
   }
+  final ranges = <PlaybackCacheRange>[];
+  for (final entry in state['seekable-ranges'] as List) {
+    if (entry is! Map) continue;
+    final start = entry['start'];
+    final end = entry['end'];
+    if (start is! num || end is! num ||
+        !start.isFinite || !end.isFinite || end <= start) {
+      continue;
+    }
+    final length = duration.inMicroseconds;
+    Duration timestamp(num seconds) => Duration(microseconds:
+        (seconds * Duration.microsecondsPerSecond).clamp(0, length).round());
+    ranges.add(PlaybackCacheRange(start: timestamp(start), end: timestamp(end)));
+  }
+  return List.unmodifiable(visiblePlaybackCacheRanges(ranges, duration: duration));
 }
 
 extension _MpvCacheEvidence on MpvPlayerEngine {
@@ -64,6 +75,8 @@ extension _MpvCacheEvidence on MpvPlayerEngine {
   }
 
   void _clearCacheEvidence() {
+    _pauseCache?.close();
+    _pauseCache = null;
     reportVodCacheSample(null);
     _cacheEpoch++;
     _cachePoll?.cancel();
@@ -113,6 +126,7 @@ extension _MpvCacheEvidence on MpvPlayerEngine {
           final path = sample['path'];
           if (path == null || !MpvPlayerEngine._sameSnapshotMediaPath(expected, path)
               || sample['seeking'] != 'no') {
+            _pauseCache?.close();
             reportVodCacheSample(null);
             _publishCacheRanges(const []);
             return;
@@ -121,13 +135,17 @@ extension _MpvCacheEvidence on MpvPlayerEngine {
           final duration = seconds != null && seconds.isFinite && seconds > 0 && seconds < 1e9
               ? Duration(microseconds: (seconds * Duration.microsecondsPerSecond).round())
               : Duration.zero;
-          _publishCacheRanges(parseMpvCacheRanges(sample['demuxer-cache-state'], duration));
+          final state = _decodeCacheState(sample['demuxer-cache-state']);
+          _publishCacheRanges(_cacheRangesFromState(state, duration));
           if (!current()) return;
           final fileSize = int.tryParse(sample['file-size'] ?? '');
           final paused = sample['paused-for-cache'];
+          _pauseCache?.update(state, seconds: playbackSettings.cacheSecs,
+              size: fileSize, duration: duration);
           reportVodCacheSample(!_pauseIntent && fileSize != null &&
                   (paused == 'yes' || paused == 'no')
-              ? (elapsed: clock.elapsed, fileSize: fileSize, pausedForCache: paused == 'yes')
+              ? (elapsed: clock.elapsed, fileSize: fileSize, pausedForCache: paused == 'yes',
+                  aheadSeconds: double.tryParse(sample['demuxer-cache-duration'] ?? ''))
               : null);
           observation.updateBudget(vodCacheByteBudget(cacheSecs: playbackSettings.cacheSecs,
               fileSize: fileSize, duration: duration));

@@ -1,15 +1,19 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/settings/models/appearance_preferences.dart';
+import '../shell/curtain_navigation.dart';
 import '../window/desktop_window_manager.dart';
 import '../../theme/app_icon_assets.dart';
 import '../../theme/app_appearance.dart';
+import '../../theme/liquid_glass.dart';
 import '../../theme/app_palette.dart';
 import 'focus_ring.dart';
 import '../../theme/app_tokens.dart';
 import 'artwork_title_bar_style.dart';
 import 'home_search_bar_host.dart';
 import 'home_title_suggestions.dart';
+
+part 'glass_caption.dart';
 
 /// 与窗口浮层和拖动热区共用的逻辑高度。
 const double kDesktopTitleBarHeight = 52;
@@ -18,6 +22,8 @@ const double kClassicDesktopTitleBarHeight = 44;
 double desktopTitleBarHeightOf(BuildContext context) =>
     AppAppearance.of(context).isClassic
     ? kClassicDesktopTitleBarHeight
+    : context.isGlass
+    ? GlassTokens.barHeight(MediaQuery.sizeOf(context).width)
     : kDesktopTitleBarHeight;
 
 class DesktopTitleBar extends StatelessWidget {
@@ -93,6 +99,7 @@ class DesktopTitleBar extends StatelessWidget {
     final height = desktopTitleBarHeightOf(context);
     final controls = !welcome && onSettingsBack == null;
     final mac = Theme.of(context).platform == TargetPlatform.macOS;
+    if (context.isGlass) return _glassBar(context, height);
     return ArtworkTitleBarScope(
       active: artwork,
       sample: artworkSample,
@@ -125,21 +132,30 @@ class DesktopTitleBar extends StatelessWidget {
                   child: LayoutBuilder(
                     builder: (context, constraints) {
                       final viewport = MediaQuery.sizeOf(context).width;
-                      final searchWidth =
+                      final preferredSearch =
                           titleSearchCapsuleWidth(viewport) + kTitleSearchBackWidth;
-                      final sourceWidth = viewport < 1100
+                      // 站源槽平滑收窄，防止跨档时搜索框反而变宽。
+                      final sourceWidth = !classic
+                          ? (124 + (viewport - 960) * .25).clamp(124.0, 200.0)
+                          : viewport < 1100
                           ? 124.0
                           : viewport < 1280
                           ? 180.0
                           : 200.0;
-                      final showSearch =
-                          constraints.maxWidth >= searchWidth + sourceWidth + 144;
-                      final roomy =
-                          viewport >= 1280 &&
-                          MediaQuery.textScalerOf(
-                                context,
-                              ).scale(AppType.body) <=
-                              AppType.body * 1.5;
+                      // 保留图标、返回键和拖动间隙。切换页面时搜索框位置不跳动。
+                      final available = constraints.maxWidth - sourceWidth - 144;
+                      final scaler = MediaQuery.textScalerOf(context);
+                      final navigationWidth =
+                          CurtainNavigation.preferredWidth(scaler);
+                      final searchWidth = classic
+                          ? preferredSearch
+                          : (available - navigationWidth - AppSpacing.sm).clamp(
+                              156.0 + kTitleSearchBackWidth,
+                              preferredSearch,
+                            );
+                      final showSearch = available >= searchWidth;
+                      final roomy = viewport >= 1280 &&
+                          scaler.scale(AppType.body) <= AppType.body * 1.5;
                       final drag = GestureDetector(
                         key: ValueKey(
                           onDetailBack == null
@@ -226,7 +242,7 @@ class DesktopTitleBar extends StatelessWidget {
                                     ],
                                     if (controls &&
                                         !classic &&
-                                        (onDetailBack == null || viewport >= 1100) &&
+                                        (onDetailBack == null || viewport >= 900) &&
                                         navigation != null) ...[
                                       const SizedBox(width: AppSpacing.md),
                                       Flexible(flex: 3, child: navigation!),
@@ -321,65 +337,8 @@ class DesktopTitleBar extends StatelessWidget {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      _WindowButton(
-                        key: const ValueKey('title-theme-slot'),
-                        icon: _themeIcon(themeMode ?? AppThemeMode.system),
-                        tooltip: '调整主题',
-                        action: true,
-                        onPressed: themeMode == null || onThemeChanged == null
-                            ? null
-                            : () => onThemeChanged!(
-                                _oppositeTheme(context, themeMode!),
-                              ),
-                      ),
-                      _WindowButton(
-                        key: const ValueKey('title-settings-slot'),
-                        icon: classic
-                            ? Icons.settings_suggest_rounded
-                            : Icons.settings_outlined,
-                        tooltip: '配置与设置',
-                        action: true,
-                        onPressed: onSettingsPressed,
-                      ),
-                      ValueListenableBuilder<bool>(
-                        valueListenable: windowManager.isAlwaysOnTopNotifier,
-                        builder: (context, pinned, _) => _WindowButton(
-                          key: const ValueKey('title-pin-slot'),
-                          icon: pinned
-                              ? Icons.push_pin_rounded
-                              : Icons.push_pin_outlined,
-                          selected: pinned,
-                          iconColor: pinned ? palette.accentInk : null,
-                          tooltip: pinned ? '取消置顶' : '窗口置顶',
-                          onPressed: windowManager.toggleAlwaysOnTop,
-                        ),
-                      ),
-                      if (!mac) ...[
-                        _WindowButton(
-                          key: const ValueKey('title-minimize-slot'),
-                          icon: Icons.minimize_rounded,
-                          tooltip: '最小化',
-                          onPressed: windowManager.minimize,
-                        ),
-                        ValueListenableBuilder<bool>(
-                          valueListenable: windowManager.isMaximizedNotifier,
-                          builder: (context, maximized, _) => _WindowButton(
-                            key: const ValueKey('title-maximize-slot'),
-                            icon: maximized
-                                ? Icons.filter_none_rounded
-                                : Icons.crop_square_rounded,
-                            tooltip: maximized ? '向下还原' : '最大化',
-                            onPressed: windowManager.toggleMaximize,
-                          ),
-                        ),
-                        _WindowButton(
-                          key: const ValueKey('title-close-slot'),
-                          icon: Icons.close_rounded,
-                          tooltip: '关闭',
-                          isCloseButton: true,
-                          onPressed: windowManager.onWindowClose,
-                        ),
-                      ],
+                      ..._quickActions(context),
+                      ..._windowActions(context),
                     ],
                   ),
                 ),
@@ -546,6 +505,8 @@ class _SiteSourcePillState extends State<_SiteSourcePill> {
     builder: (context, ink) {
       final palette = AppPalette.of(context);
       final classic = AppAppearance.of(context).isClassic;
+      final glass = context.isGlass;
+      final iconOnly = glass && widget.maxNameWidth <= 0;
       final pill = MouseRegion(
         onEnter: (_) => setState(() => _isHovered = true),
         onExit: (_) => setState(() => _isHovered = false),
@@ -556,11 +517,17 @@ class _SiteSourcePillState extends State<_SiteSourcePill> {
           onTap: widget.onTap,
           child: AnimatedContainer(
             duration: Duration.zero,
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
+            padding: iconOnly
+                ? EdgeInsets.zero
+                : const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
             decoration: BoxDecoration(
               color: _isHovered ? palette.hover : palette.raised,
               borderRadius: BorderRadius.circular(
-                classic ? ClassicTokens.smallRadius : AppRadii.sm,
+                glass
+                    ? AppRadii.pill
+                    : classic
+                    ? ClassicTokens.smallRadius
+                    : AppRadii.sm,
               ),
               border: Border.all(
                 color: _isHovered ? palette.accentInk : palette.borderStrong,
@@ -569,6 +536,9 @@ class _SiteSourcePillState extends State<_SiteSourcePill> {
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: iconOnly
+                  ? MainAxisAlignment.center
+                  : MainAxisAlignment.start,
               children: [
                 TitleBarSourceIcon(
                   iconUrl: widget.iconUrl,
@@ -578,33 +548,35 @@ class _SiteSourcePillState extends State<_SiteSourcePill> {
                       : ink?.foreground ?? palette.t1,
                   shadows: ink?.shadows,
                 ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    widget.siteName,
-                    style: TextStyle(
-                      fontSize: AppType.caption,
-                      fontWeight: FontWeight.w600,
-                      color: widget.onTap == null
-                          ? (ink?.foreground ?? palette.t1).withValues(
-                              alpha: .38,
-                            )
-                          : ink?.foreground ?? palette.t1,
-                      shadows: ink?.shadows,
+                if (!iconOnly) ...[
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      widget.siteName,
+                      style: TextStyle(
+                        fontSize: AppType.caption,
+                        fontWeight: FontWeight.w600,
+                        color: widget.onTap == null
+                            ? (ink?.foreground ?? palette.t1).withValues(
+                                alpha: .38,
+                              )
+                            : ink?.foreground ?? palette.t1,
+                        shadows: ink?.shadows,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                   ),
-                ),
-                const SizedBox(width: 4),
-                Icon(
-                  Icons.arrow_drop_down_rounded,
-                  size: 16,
-                  color: widget.onTap == null
-                      ? (ink?.foreground ?? palette.t1).withValues(alpha: .38)
-                      : ink?.foreground ?? palette.t1,
-                  shadows: ink?.shadows,
-                ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    Icons.arrow_drop_down_rounded,
+                    size: 16,
+                    color: widget.onTap == null
+                        ? (ink?.foreground ?? palette.t1).withValues(alpha: .38)
+                        : ink?.foreground ?? palette.t1,
+                    shadows: ink?.shadows,
+                  ),
+                ],
               ],
             ),
           ),
@@ -616,8 +588,12 @@ class _SiteSourcePillState extends State<_SiteSourcePill> {
           onTap: widget.onTap,
           color: ink?.foreground,
           semanticLabel: '选择站源：${widget.siteName}',
-          borderRadius: BorderRadius.circular(ClassicTokens.smallRadius),
-          child: pill,
+          borderRadius: BorderRadius.circular(
+            glass ? AppRadii.pill : ClassicTokens.smallRadius,
+          ),
+          child: iconOnly
+              ? Tooltip(message: widget.siteName, child: pill)
+              : pill,
         ),
       );
     },
@@ -661,6 +637,10 @@ class _WindowButtonState extends State<_WindowButton> {
     final palette = AppPalette.of(context);
     final classic = AppAppearance.of(context).isClassic;
     final action = widget.action && !classic;
+    final glass = context.isGlass;
+    final buttonSize = glass
+        ? GlassTokens.captionButtonSize(MediaQuery.sizeOf(context).width)
+        : 36.0;
     final enabled = widget.onPressed != null;
     final artwork = ink?.isArtwork == true;
     final semanticInk = widget.iconColor == null || !artwork
@@ -692,7 +672,7 @@ class _WindowButtonState extends State<_WindowButton> {
         focusNode: widget.focusNode,
         semanticLabel: widget.tooltip,
         borderRadius: BorderRadius.circular(
-          action
+          action || glass
               ? AppRadii.pill
               : classic
               ? ClassicTokens.xsRadius
@@ -710,20 +690,24 @@ class _WindowButtonState extends State<_WindowButton> {
               behavior: HitTestBehavior.opaque,
               child: AnimatedContainer(
                 duration: Duration.zero,
-                width: action
-                    ? 36
+                width: glass || action
+                    ? buttonSize
                     : classic
                     ? 44
                     : 46,
-                height: action ? 36 : desktopTitleBarHeightOf(context),
+                height: glass || action
+                    ? buttonSize
+                    : desktopTitleBarHeightOf(context),
                 decoration: BoxDecoration(
                   color: backgroundColor,
-                  shape: action ? BoxShape.circle : BoxShape.rectangle,
+                  shape: action || glass
+                      ? BoxShape.circle
+                      : BoxShape.rectangle,
                 ),
                 alignment: Alignment.center,
                 child: Icon(
                   widget.icon,
-                  size: 16,
+                  size: glass && action ? 18 : 16,
                   color: iconColor,
                   shadows: _isHovered && widget.isCloseButton
                       ? null

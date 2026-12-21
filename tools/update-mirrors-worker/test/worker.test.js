@@ -18,7 +18,6 @@ const seedDomains = [
   'gh-proxy.com',
   'tvv.tw',
   'fastgit.cc',
-  'ghproxy.imciel.com',
   'ghproxy.felicity.land',
   'gg.z321.cc.cd',
   'xsadwsd.kdns.fr',
@@ -28,7 +27,10 @@ function database(t, { seeded = true, schemaSql = schema } = {}) {
   const sqlite = new DatabaseSync(':memory:');
   t.after(() => sqlite.close());
   sqlite.exec(schemaSql);
-  if (seeded) sqlite.exec(seed);
+  if (seeded) {
+    sqlite.exec(seed);
+    sqlite.exec(readFileSync(new URL('../migrations/0003_retire_mirror.sql', import.meta.url), 'utf8'));
+  }
   const statements = [];
   const env = {
     DB: {
@@ -55,7 +57,7 @@ test('seed returns the ordered version-1 manifest through one real SQLite query'
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), {
     version: 1,
-    revision: 9,
+    revision: 10,
     ttlSeconds: 3600,
     mirrors: seedDomains.map((domain) => ({
       id: domain.replaceAll('.', '-'),
@@ -81,6 +83,25 @@ function insertMirror(sqlite, changes = {}) {
   );
 }
 
+test('upgrade retires only the requested host and preserves operator edits', async (t) => {
+  const { sqlite, env } = database(t, { seeded: false });
+  sqlite.exec(seed);
+  insertMirror(sqlite, { id: 'ghproxy-imciel-com', prefix: 'https://ghproxy.imciel.com/', priority: 50 });
+  insertMirror(sqlite, { id: 'custom', prefix: 'https://ghproxy.imciel.com.example.org/' });
+  sqlite.exec("UPDATE mirrors SET enabled = 0 WHERE id = 'fastgit-cc'");
+  const before = await request(env);
+  const original = await before.json();
+  const migration = readFileSync(new URL('../migrations/0003_retire_mirror.sql', import.meta.url), 'utf8');
+  sqlite.exec(migration);
+  sqlite.exec(migration);
+  const after = await request(env, { headers: { 'If-None-Match': before.headers.get('etag') } });
+  assert.equal(after.status, 200);
+  const updated = await after.json();
+  assert.equal(updated.revision, original.revision + 1);
+  assert.deepEqual(updated.mirrors, original.mirrors.filter(m => m.id !== 'ghproxy-imciel-com'));
+  assert.equal(sqlite.prepare("SELECT enabled FROM mirrors WHERE id = 'fastgit-cc'").get().enabled, 0);
+});
+
 async function assertUnavailable(env, options) {
   const response = await request(env, options);
   assert.equal(response.status, 503);
@@ -104,7 +125,7 @@ test('ETag is stable; conditional GET supports weak, list, wildcard and nonmatch
   }
   const changed = await request(env, { headers: { 'If-None-Match': '"unrelated"' } });
   assert.equal(changed.status, 200);
-  assert.equal((await changed.json()).mirrors.length, 8);
+  assert.equal((await changed.json()).mirrors.length, seedDomains.length);
 });
 
 test('a label edit advances revision and invalidates the old ETag', async (t) => {
@@ -116,7 +137,7 @@ test('a label edit advances revision and invalidates the old ETag', async (t) =>
   assert.equal(next.status, 200);
   assert.notEqual(next.headers.get('etag'), etag);
   const body = await next.json();
-  assert.equal(body.revision, 10);
+  assert.equal(body.revision, 11);
   assert.equal(body.mirrors[1].label, 'GitHub proxy');
 });
 
@@ -137,7 +158,7 @@ test('priority reorders enabled rows; id breaks priority ties deterministically'
   sqlite.exec("UPDATE mirrors SET priority = 0 WHERE id = 'tvv-tw'");
   let body = await (await request(env)).json();
   assert.equal(body.mirrors[0].id, 'tvv-tw');
-  assert.equal(body.revision, 10);
+  assert.equal(body.revision, 11);
   sqlite.exec('UPDATE mirrors SET priority = 0');
   sqlite.exec("UPDATE mirrors SET enabled = 0 WHERE id = 'fastgit-cc'");
   body = await (await request(env)).json();

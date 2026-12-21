@@ -118,30 +118,9 @@ public final class FishNativeMain {
         System.err.println("[WuyiNative] 原生调用失败: " + error.getClass().getName() + detail);
     }
 
-    static final class FishJni extends AbstractJni {
-        private final boolean wuyi;
-
-        FishJni(boolean wuyi) { this.wuyi = wuyi; }
-
-        @Override
-        public DvmObject<?> callStaticObjectMethod(BaseVM vm, DvmClass owner, String signature, VarArg args) {
-            if ("com/github/catvod/spider/Init->context()Landroid/app/Application;".equals(signature)) {
-                return vm.resolveClass("android/app/Application", vm.resolveClass("android/content/Context")).newObject(null);
-            }
-            return super.callStaticObjectMethod(vm, owner, signature, args);
-        }
-
-        @Override
-        public DvmObject<?> callObjectMethod(BaseVM vm, DvmObject<?> receiver, String signature, VarArg args) {
-            if (wuyi ? "android/app/Application->getFilesDir()Ljava/io/File;".equals(signature)
-                    : signature.endsWith("->getFilesDir()Ljava/io/File;")) {
-                return vm.resolveClass("java/io/File").newObject(FILES_DIR);
-            }
-            if ("java/io/File->getAbsolutePath()Ljava/lang/String;".equals(signature)) {
-                return new StringObject(vm, String.valueOf(receiver.getValue()));
-            }
-            if (!wuyi && signature.endsWith("->getPackageName()Ljava/lang/String;")) return new StringObject(vm, PACKAGE);
-            return super.callObjectMethod(vm, receiver, signature, args);
+    static final class FishJni extends AndroidJniSupport {
+        FishJni(boolean wuyi) {
+            super(PACKAGE, wuyi);
         }
     }
 }

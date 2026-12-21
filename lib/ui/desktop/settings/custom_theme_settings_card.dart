@@ -9,6 +9,7 @@ import '../../../core/settings/settings_repository.dart';
 import '../../theme/app_palette.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/app_theme_style.dart';
+import '../../theme/liquid_glass.dart';
 import '../components/curtain_panels.dart';
 import 'settings_search.dart';
 
@@ -128,27 +129,61 @@ class _CustomThemeSettingsCardState extends State<CustomThemeSettingsCard> {
       final preferences = snapshot.data ?? _repo.appearancePreferences;
       final selected = _repo.activeThemePreferences.themeSelection;
       final enabled = !_busy && !_repo.appearanceReadFailed;
+      final glass = context.isGlass;
+      final actions = [
+        OutlinedButton(
+          key: const ValueKey('theme-edit-current'),
+          onPressed: enabled ? _open : null,
+          child: const Text('编辑当前样式'),
+        ),
+        OutlinedButton(
+          key: const ValueKey('theme-copy'),
+          onPressed: _busy ? null : _copy,
+          child: const Text('复制样式代码'),
+        ),
+        TextButton(
+          key: const ValueKey('theme-reset'),
+          onPressed: enabled
+              ? () => _apply(AppThemeSelection.defaultTheme, null, reset: true)
+              : null,
+          child: const Text('恢复默认'),
+        ),
+      ];
       return Padding(
-        padding: const EdgeInsets.only(bottom: 24),
+        padding: EdgeInsets.only(bottom: glass ? 15 : 24),
         child: SettingsSearchTarget(
           title: '主题样式',
           description: '编辑当前样式、复制样式代码、保存并应用、恢复默认',
           labels: const ['默认', '自定义', 'JSON', '颜色', '浅色', '深色'],
           child: CurtainSettingsCard(
             title: '主题样式',
-            description: '自定义颜色即时生效，独立于界面样式。预览只在下方样例中显示。',
+            description: '自定义颜色保存后即时生效，预览仅在下方显示。'
+                '如需玻璃材质，请在上方「界面样式」中选择 Liquid Glass 并重启应用。',
             children: [
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   for (final selection in AppThemeSelection.values)
                     ChoiceChip(
                       key: ValueKey('theme-style-${selection.name}'),
+                      shape: glass ? const StadiumBorder() : null,
+                      showCheckmark: glass ? false : null,
+                      selectedColor: glass ? context.palette.wash : null,
+                      side: glass ? BorderSide(color: context.palette.line) : null,
+                      labelStyle: glass
+                          ? Theme.of(context).textTheme.labelMedium?.copyWith(
+                              color: selected == selection
+                                  ? context.palette.ink
+                                  : context.palette.t2,
+                            )
+                          : null,
                       label: Text(selection.label),
                       selected: selected == selection,
                       onSelected: enabled ? (_) => _select(selection) : null,
                     ),
+                  if (glass) ...actions,
                 ],
               ),
               if (preferences.themeWarning != null)
@@ -166,33 +201,8 @@ class _CustomThemeSettingsCardState extends State<CustomThemeSettingsCard> {
                       ),
                   ],
                 ),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  OutlinedButton(
-                    key: const ValueKey('theme-edit-current'),
-                    onPressed: enabled ? _open : null,
-                    child: const Text('编辑当前样式'),
-                  ),
-                  OutlinedButton(
-                    key: const ValueKey('theme-copy'),
-                    onPressed: _busy ? null : _copy,
-                    child: const Text('复制样式代码'),
-                  ),
-                  TextButton(
-                    key: const ValueKey('theme-reset'),
-                    onPressed: enabled
-                        ? () => _apply(
-                            AppThemeSelection.defaultTheme,
-                            null,
-                            reset: true,
-                          )
-                        : null,
-                    child: const Text('恢复默认'),
-                  ),
-                ],
-              ),
+              if (!glass)
+                Wrap(spacing: 8, runSpacing: 8, children: actions),
               if (_editing)
                 LayoutBuilder(
                   builder: (context, constraints) {
@@ -232,11 +242,6 @@ class _CustomThemeSettingsCardState extends State<CustomThemeSettingsCard> {
                           spacing: 8,
                           runSpacing: 8,
                           children: [
-                            OutlinedButton(
-                              key: const ValueKey('theme-preview'),
-                              onPressed: enabled ? _validate : null,
-                              child: const Text('预览样式'),
-                            ),
                             FilledButton(
                               key: const ValueKey('theme-save'),
                               onPressed: !enabled
@@ -248,6 +253,11 @@ class _CustomThemeSettingsCardState extends State<CustomThemeSettingsCard> {
                                       }
                                     },
                               child: Text(_busy ? '正在保存…' : '保存并应用'),
+                            ),
+                            OutlinedButton(
+                              key: const ValueKey('theme-preview'),
+                              onPressed: enabled ? _validate : null,
+                              child: const Text('预览样式'),
                             ),
                             TextButton(
                               key: const ValueKey('theme-cancel'),

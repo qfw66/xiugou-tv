@@ -7,6 +7,8 @@ class LiveSource {
   final String name;
   final String? location;
   final String? epg;
+  final String? userAgent;
+  final String note;
   final List<Live> channels;
   final LiveServiceSpec? service;
 
@@ -16,9 +18,10 @@ class LiveSource {
     required this.channels,
     this.location,
     this.epg,
+    this.userAgent,
+    this.note = '',
     this.service,
   });
-
   factory LiveSource.fromJson(Map<String, dynamic> json) {
     final id = json['id']?.toString() ?? '';
     final name = json['name']?.toString() ?? '自定义直播';
@@ -35,11 +38,14 @@ class LiveSource {
         service: service,
       );
     }
+    final rawUa = json['userAgent']?.toString().trim();
     return LiveSource(
       id: id,
       name: name,
       location: json['location']?.toString(),
       epg: json['epg']?.toString(),
+      userAgent: rawUa == null || rawUa.isEmpty ? null : rawUa,
+      note: json['note']?.toString().trim() ?? '',
       channels: List.unmodifiable(
         (json['channels'] is List ? json['channels'] as List : const [])
             .whereType<Map<String, dynamic>>()
@@ -57,6 +63,8 @@ class LiveSource {
     'name': name,
     if (location != null) 'location': location,
     if (epg != null) 'epg': epg,
+    if (userAgent != null) 'userAgent': userAgent,
+    if (note.isNotEmpty) 'note': note,
     if (service != null) 'service': service!.toJson(),
     'channels': service == null
         ? channels.map((channel) => channel.toJson()).toList()

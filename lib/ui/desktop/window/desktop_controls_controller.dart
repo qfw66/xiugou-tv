@@ -49,7 +49,8 @@ class DesktopControlsController {
     const TrayStatus(available: false),
   );
   ValueListenable<TrayStatus> get trayStatus => _trayStatus;
-
+  final _windowState = ValueNotifier<DesktopWindowState?>(null);
+  ValueListenable<DesktopWindowState?> get windowState => _windowState;
   final _hotkeyRegistrations =
       ValueNotifier<Map<DesktopControlAction, HotkeyRegistration>>(const {});
   final _registeredBindings = ValueNotifier<Set<PlayerKeyBinding>>(const {});
@@ -69,11 +70,23 @@ class DesktopControlsController {
   bool _hotkeysDirty = false;
   bool _nativeHotkeysMayBeActive = false;
   Future<void> Function(DesktopControlAction action)? _actionHandler;
+  Future<void> Function(DesktopControlAction action, String? mediaCommand)?
+      _mediaCommandHandler;
+  bool Function()? _shouldSuppressMinimizeToTray;
 
   void setActionHandler(
-    Future<void> Function(DesktopControlAction action)? handler,
-  ) {
-    if (!_disposed) _actionHandler = handler;
+    Future<void> Function(DesktopControlAction action)? handler, {
+    Future<void> Function(DesktopControlAction action, String? mediaCommand)?
+        onMediaCommand,
+  }) {
+    if (!_disposed) {
+      _actionHandler = handler;
+      _mediaCommandHandler = onMediaCommand;
+    }
+  }
+
+  void setSuppressMinimizeToTray(bool Function()? predicate) {
+    if (!_disposed) _shouldSuppressMinimizeToTray = predicate;
   }
 
   /// Read the live repository, including preferences whose persistence failed.
@@ -429,7 +442,8 @@ class DesktopControlsController {
   bool get _canHide =>
       _canAct &&
       _settings.desktopControlsPreferences.minimizeToTray &&
-      _trayStatus.value.available;
+      _trayStatus.value.available &&
+      !(_shouldSuppressMinimizeToTray?.call() ?? false);
 
   bool get _trayWanted =>
       _settings.desktopControlsPreferences.minimizeToTray ||
@@ -565,8 +579,19 @@ class DesktopControlsController {
         break;
       case DesktopIntegrationEventType.hotkey:
         _dispatchHotkey(event);
+      case DesktopIntegrationEventType.mediaCommand:
+        final action = event.action;
+        if (action == null) break;
+        final mediaHandler = _mediaCommandHandler;
+        if (mediaHandler != null) {
+          _observe(mediaHandler(action, event.mediaCommand));
+        } else if (_actionHandler case final handler?) {
+          _observe(handler(action));
+        }
+        break;
       case DesktopIntegrationEventType.windowState:
         final state = event.windowState!;
+        _windowState.value = state;
         if (!state.visible || state.minimized || !state.foreground) {
           focusGuard.beginInteraction(PlaybackInteractionOrigin.background);
         }
@@ -650,6 +675,7 @@ class DesktopControlsController {
         await _integration.dispose();
       } finally {
         _trayStatus.dispose();
+        _windowState.dispose();
         _hotkeyRegistrations.dispose();
         _registeredBindings.dispose();
         _hotkeyCleanupError.dispose();

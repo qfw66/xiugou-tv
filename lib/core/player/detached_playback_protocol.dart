@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../api/models/vod_models.dart';
+import '../segments/intro_media.dart';
 import 'models/player_state.dart';
 import 'source_subtitle.dart';
 
@@ -101,6 +102,8 @@ Map<String, dynamic> encodePlaybackSpec(MediaPlaySpec spec) => {
   'headers': spec.headers,
   if (spec.adDomains.isNotEmpty) 'adDomains': spec.adDomains,
   'title': spec.title,
+  if (spec.embyId != null) 'emby': spec.embyId,
+  if (!spec.isLive && spec.introMedia != null) 'introMedia': spec.introMedia!.toJson(),
   'subtitleGroupKey': spec.subtitleGroupKey,
   if (spec.trackPreferenceKey != null) 'trackPreferenceKey': spec.trackPreferenceKey,
   'mode': spec.mode.name,
@@ -117,12 +120,24 @@ Map<String, dynamic> encodePlaybackSpec(MediaPlaySpec spec) => {
 MediaPlaySpec decodePlaybackSpec(Object? raw) {
   final value = playbackMap(raw);
   final url = value['url'];
+  final emby = value['emby'];
+  if (emby != null) {
+    final uri = url is String ? Uri.tryParse(url) : null;
+    if (emby is! String || !RegExp(r'^[a-f0-9]{32}$').hasMatch(emby) ||
+        uri == null || !uri.isScheme('http') || uri.host != '127.0.0.1' ||
+        uri.userInfo.isNotEmpty || uri.hasQuery || uri.hasFragment || !uri.hasPort ||
+        value['headers'] != null || value['mode'] != 'vod') {
+      throw const FormatException('无效的 Emby 播放会话');
+    }
+  }
   if (url is! String || url.trim().isEmpty) throw const FormatException('播放地址缺失');
   return MediaPlaySpec(
     url: url,
     headers: value['headers'] == null ? null : _headers(value['headers']),
     adDomains: value['adDomains'] is List ? (value['adDomains'] as List).whereType<String>().toList() : const [],
     title: value['title'] as String?,
+    embyId: emby as String?,
+    introMedia: value['mode'] == 'vod' ? IntroMedia.fromJson(value['introMedia']) : null,
     subtitleGroupKey: value['subtitleGroupKey'] as String?,
     trackPreferenceKey: value['trackPreferenceKey'] as String?,
     mode: value['mode'] == 'live' ? PlaybackMode.live : PlaybackMode.vod,

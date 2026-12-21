@@ -126,7 +126,7 @@ class _AppearancePanelState extends State<AppearancePanel> {
   Widget build(BuildContext context) {
     return _PanelScaffold(
       title: '外观',
-      subtitle: '经典版 / 流行版在重启后生效；深浅色与壁纸可即时调整。',
+      subtitle: '切换经典版、流行版或 Liquid Glass（液态玻璃）需重启；深浅色与壁纸可即时调整。',
       children: [
         StreamBuilder<AppearancePreferences>(
           stream: widget.settingsRepository.appearancePreferencesStream,
@@ -179,11 +179,13 @@ class _AppearancePanelState extends State<AppearancePanel> {
                 ),
                 const SizedBox(height: 16),
                 DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: context.palette.s1,
-                    border: Border.all(color: context.palette.line),
-                    borderRadius: BorderRadius.circular(AppRadii.md),
-                  ),
+                  decoration: context.isGlass
+                      ? GlassTokens.decoration(context)
+                      : BoxDecoration(
+                          color: context.palette.s1,
+                          border: Border.all(color: context.palette.line),
+                          borderRadius: BorderRadius.circular(AppRadii.md),
+                        ),
                   child: Padding(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 16,
@@ -320,8 +322,9 @@ class _AppearanceProfileControlState extends State<AppearanceProfileControl> {
     final repo = widget.settingsRepository;
     if (_saving || profile == repo.appearancePreferences.profile) return;
     _requestedProfile = profile;
-    if (widget.onRestart != null)
+    if (widget.onRestart != null) {
       appMessageKey.currentState?.dismissConfirmation();
+    }
     setState(() {
       _saving = true;
       _restoreError = null;
@@ -348,22 +351,27 @@ class _AppearanceProfileControlState extends State<AppearanceProfileControl> {
       initialData: repo.appearancePreferences,
       builder: (context, snapshot) {
         final selected = repo.appearancePreferences.profile;
+        // The switch reflects the saved layout, including its glass variant.
+        final glass = selected == AppearanceProfile.liquidGlass;
+        final layout = glass ? AppearanceProfile.popular : selected;
         final active = repo.activeAppearanceProfile;
         final enabled = !_saving && !repo.appearanceReadFailed;
         Widget profileLabel(AppearanceProfile profile) => Flexible(
           child: GestureDetector(
             excludeFromSemantics: true,
-            onTap: enabled ? () => unawaited(_choose(profile)) : null,
+            onTap: enabled && layout != profile
+                ? () => unawaited(_choose(profile))
+                : null,
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
               child: Text(
                 profile.label,
                 key: ValueKey('appearance-profile-${profile.name}'),
                 style: TextStyle(
-                  color: selected == profile
+                  color: layout == profile
                       ? context.palette.t1
                       : context.palette.t3,
-                  fontWeight: selected == profile
+                  fontWeight: layout == profile
                       ? FontWeight.w600
                       : FontWeight.normal,
                 ),
@@ -375,11 +383,11 @@ class _AppearanceProfileControlState extends State<AppearanceProfileControl> {
           title: '界面样式',
           searchLabels: [
             for (final profile in AppearanceProfile.values) profile.label,
+            '液态玻璃',
+            '玻璃材质',
           ],
-          children: [
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Row(
+          children: _profileRows(context,
+            layout: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   profileLabel(AppearanceProfile.classic),
@@ -391,7 +399,7 @@ class _AppearanceProfileControlState extends State<AppearanceProfileControl> {
                       child: FocusOutline(
                         child: Switch.adaptive(
                           key: const ValueKey('appearance-profile-switch'),
-                          value: selected == AppearanceProfile.popular,
+                          value: layout == AppearanceProfile.popular,
                           onChanged: !enabled
                               ? null
                               : (popular) => unawaited(
@@ -409,14 +417,35 @@ class _AppearanceProfileControlState extends State<AppearanceProfileControl> {
                   profileLabel(AppearanceProfile.popular),
                 ],
               ),
-            ),
-            const SizedBox(height: AppSpacing.md),
-            Text(
+            material: ChoiceChip(
+                key: const ValueKey('appearance-profile-liquidGlass'),
+                shape: context.isGlass ? const StadiumBorder() : null,
+                selectedColor: context.isGlass ? context.palette.wash : null,
+                side: context.isGlass ? BorderSide(color: context.palette.line) : null,
+                labelStyle: context.isGlass
+                    ? Theme.of(context).textTheme.labelMedium?.copyWith(
+                        color: glass ? context.palette.ink : context.palette.t1,
+                      )
+                    : null,
+                avatar: const Icon(Icons.blur_on_rounded, size: 16),
+                label: Text(AppearanceProfile.liquidGlass.label),
+                tooltip: '在流行版布局上使用玻璃材质，再次点击恢复普通流行版。重启后生效。',
+                selected: glass,
+                onSelected: !enabled
+                    ? null
+                    : (value) => unawaited(
+                        _choose(
+                          value
+                              ? AppearanceProfile.liquidGlass
+                              : AppearanceProfile.popular,
+                        ),
+                      ),
+              ),
+            current: Text(
               '当前运行：${active.label}',
               key: const ValueKey('appearance-profile-current'),
             ),
-            const SizedBox(height: AppSpacing.sm),
-            StreamBuilder<SettingsSaveState>(
+            status: StreamBuilder<SettingsSaveState>(
               stream: repo.saveStateStream,
               initialData: repo.saveState,
               builder: (context, save) {
@@ -450,10 +479,50 @@ class _AppearanceProfileControlState extends State<AppearanceProfileControl> {
                 );
               },
             ),
-          ],
+          ),
         );
       },
     );
+  }
+
+  List<Widget> _profileRows(BuildContext context, {
+    required Widget layout, required Widget material,
+    required Widget current, required Widget status,
+  }) {
+    if (!context.isGlass) {
+      return [
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Align(alignment: Alignment.centerLeft, child: layout),
+            const SizedBox(height: AppSpacing.sm),
+            Align(alignment: Alignment.centerLeft, child: material),
+            const SizedBox(height: AppSpacing.md),
+            current,
+            const SizedBox(height: AppSpacing.sm),
+            status,
+          ],
+        ),
+      ];
+    }
+    final summary = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 4,
+      children: [current, status],
+    );
+    final choices = Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 14, runSpacing: 8,
+      children: [layout, material],
+    );
+    return [LayoutBuilder(builder: (context, box) {
+      if (box.maxWidth < MediaQuery.textScalerOf(context).scale(590)) {
+        return Column(crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: 10, children: [summary, choices]);
+      }
+      return Row(spacing: 18, children: [Expanded(child: summary), choices]);
+    })];
   }
 }
 
@@ -473,6 +542,7 @@ class _ThemeCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    final glass = context.isGlass;
     return SettingsGroup(
       title: '主题',
       searchLabels: [for (final mode in AppThemeMode.values) mode.label],
@@ -501,6 +571,7 @@ class _ThemeCard extends StatelessWidget {
                           key: ValueKey('theme-mode-${mode.name}'),
                           onPressed: () => onChanged(mode),
                           style: ButtonStyle(
+                            minimumSize: glass ? WidgetStatePropertyAll(Size(width, 78)) : null,
                             animationDuration: Duration.zero,
                             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                             padding: const WidgetStatePropertyAll(
@@ -512,7 +583,7 @@ class _ThemeCard extends StatelessWidget {
                             shape: WidgetStatePropertyAll(
                               RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(
-                                  AppRadii.sm,
+                                  glass ? 16 : AppRadii.sm,
                                 ),
                               ),
                             ),
@@ -522,8 +593,11 @@ class _ThemeCard extends StatelessWidget {
                               ),
                             }),
                             backgroundColor: WidgetStateProperty.fromMap({
-                              if (value != mode) WidgetState.hovered: p.s3,
-                              WidgetState.any: value == mode ? p.wash : p.s2,
+                              if (value != mode)
+                                WidgetState.hovered: glass ? p.wash : p.s3,
+                              WidgetState.any: value == mode
+                                  ? (glass ? p.ink.withValues(alpha: .15) : p.wash)
+                                  : (glass ? GlassTokens.wash(context) : p.s2),
                             }),
                             foregroundColor: WidgetStatePropertyAll(
                               value == mode ? p.ink : p.t1,
@@ -533,6 +607,8 @@ class _ThemeCard extends StatelessWidget {
                             ),
                             textStyle: const WidgetStatePropertyAll(
                               TextStyle(
+                                fontFamily: AppType.family,
+                                fontFamilyFallback: AppType.fallback,
                                 fontSize: AppType.body,
                                 fontWeight: FontWeight.w600,
                               ),
@@ -658,6 +734,7 @@ class _WallpaperCard extends StatelessWidget {
         LayoutBuilder(
           builder: (context, constraints) {
             final inline =
+                (!context.isGlass || SettingsPane.widthOf(context) > 780) &&
                 constraints.maxWidth >=
                 232 +
                     16 *
@@ -668,7 +745,12 @@ class _WallpaperCard extends StatelessWidget {
                   ? CrossAxisAlignment.center
                   : CrossAxisAlignment.start,
               children: [
-                if (inline) SizedBox(width: 216, child: preview) else preview,
+                if (inline)
+                  SizedBox(width: context.isGlass ? 205 : 216, child: preview)
+                else if (context.isGlass)
+                  SizedBox(width: 220, child: preview)
+                else
+                  preview,
                 SizedBox(
                   width: inline ? AppSpacing.lg : 0,
                   height: inline ? 0 : AppSpacing.md,

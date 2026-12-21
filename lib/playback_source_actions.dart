@@ -576,6 +576,9 @@ Future<void> _switchLiveLine(Ref ref, int index) async {
 
 Future<void> _switchPlaybackQuality(Ref ref, int index) async {
   final previous = ref.read(activePlaySpecProvider);
+  if (previous?.embyId != null) {
+    return _switchEmbyVersion(ref, previous!, index);
+  }
   final session = ref.read(activePlaybackSessionProvider);
   if (_sourceChangeBlocked(ref) ||
       previous == null ||
@@ -632,6 +635,7 @@ Future<void> _switchPlaybackQuality(Ref ref, int index) async {
       }
       if (!owner.isCurrent) throw const PlaybackSourceCancelled();
       target = target.copyWith(
+          introMedia: target.isLive ? null : previous.introMedia,
           title: previous.title, startPosition: snapshot.position);
       await loader.load(target, isCurrent: () => owner.isCurrent);
     }
@@ -725,6 +729,7 @@ Duration? _pendingResumePosition(
       repo
           .findLatestResumeCandidate(
             vodId: item.id,
+            siteKey: item.siteKey,
             vodName: item.name,
             episodeName: episode.name,
             singleEpisode: selection.episodes.length == 1 ||
@@ -857,7 +862,14 @@ Future<bool> _openCrossSitePlayback(Ref ref, _SourceChangeOwner owner,
   // asked to resume from instead of restarting the new site from zero.
   final position = autoPosition ??
       (continuing ? snapshot.position : (pendingPosition ?? Duration.zero));
+  // Cross-site matching only picks a stream; it does not verify a TMDB ID.
+  final intro = resolved.isLive ? null : _cachedTvBoxIntro(
+      ref.read(tmdbRepositoryProvider),
+      ref.read(settingsRepositoryProvider).appearancePreferences.tmdb,
+      candidate.item, candidate.site, sources: [candidate.source]);
   final target = resolved.copyWith(
+      introMedia: intro?.forEpisode(candidate.item.name, candidate.source.name,
+          candidate.source.episodes, candidate.episodeMatch.episode),
       title: '${candidate.item.name} - ${candidate.episodeName} (${candidate.source.name})',
       startPosition: position);
   final tracker = ref.read(playbackHistoryTrackerProvider);
@@ -891,10 +903,10 @@ Future<bool> _openCrossSitePlayback(Ref ref, _SourceChangeOwner owner,
   }
 
   final item = candidate.item;
-  final detached = _usesDetachedHistory(ref.read);
-  final configIdentity = detached ? ref.read(configRepositoryProvider).currentConfigIdentity : null;
-  final recordId = detached ? jsonEncode([configIdentity, candidate.site.key, item.id, candidate.episodeName])
-      : '${candidate.site.key}::${HistoryRecord.buildId(item.id, candidate.episodeName)}';
+  final configIdentity = ref.read(configRepositoryProvider).currentConfigIdentity;
+  final recordId = HistoryRecord.scopedId(
+    configIdentity, candidate.site.key, item.id, candidate.episodeName,
+  );
   final record = HistoryRecord(
       id: recordId,
       configIdentity: configIdentity,
@@ -916,6 +928,7 @@ Future<bool> _openCrossSitePlayback(Ref ref, _SourceChangeOwner owner,
   ref.read(activePlaySpecProvider.notifier).state = target;
   ref.read(activePlaybackSessionProvider.notifier).state = PlaybackSession(
       item: item,
+      tvBoxIntro: intro,
       sourceName: candidate.source.name,
       episodes: candidate.source.episodes,
       index: candidate.episodeMatch.episodeIndex,

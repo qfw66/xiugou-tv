@@ -124,7 +124,7 @@ class _LiveEpgPanelState extends State<_LiveEpgPanel> {
     if (!onAirOnly) {
       setState(() {
         _busy = _available;
-        _schedule = null;
+        if (!_available) _schedule = null;
       });
     }
     if (!_available) return;
@@ -155,7 +155,7 @@ class _LiveEpgPanelState extends State<_LiveEpgPanel> {
 
   Widget _dayControl(AppPalette p) => DecoratedBox(
     decoration: BoxDecoration(
-      color: p.s2,
+      color: context.isGlass ? GlassTokens.wash(context) : p.s2,
       border: Border.all(color: p.line),
       borderRadius: BorderRadius.circular(AppRadii.pill),
     ),
@@ -183,10 +183,10 @@ class _LiveEpgPanelState extends State<_LiveEpgPanel> {
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     visualDensity: VisualDensity.standard,
                     shape: const StadiumBorder(),
-                    foregroundColor: day.key == _day ? p.t1 : p.t2,
+                    foregroundColor: day.key == _day ? (context.isGlass ? p.ink : p.t1) : p.t2,
                     disabledForegroundColor: p.t3,
-                    backgroundColor: day.key == _day ? p.raise : Colors.transparent,
-                    textStyle: const TextStyle(fontSize: AppType.caption, fontWeight: FontWeight.w500),
+                    backgroundColor: day.key == _day ? (context.isGlass ? p.wash : p.raise) : Colors.transparent,
+                    textStyle: context.isGlass ? Theme.of(context).textTheme.labelSmall : const TextStyle(fontSize: AppType.caption, fontWeight: FontWeight.w500),
                     animationDuration: Duration.zero,
                   ),
                   child: Text(day.value),
@@ -229,7 +229,7 @@ class _LiveEpgPanelState extends State<_LiveEpgPanel> {
       key: const ValueKey('live-epg-header'),
       builder: (context, bounds) {
         final scaled = MediaQuery.textScalerOf(context).scale(12) / 12;
-        return bounds.maxWidth < 310 * scaled
+        return bounds.maxWidth < (context.isGlass ? 390 : 310) * scaled
             ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [heading, const SizedBox(height: 4), actions])
             : Row(children: [Expanded(child: heading), const SizedBox(width: 12), actions]);
       },
@@ -244,23 +244,50 @@ class _LiveEpgPanelState extends State<_LiveEpgPanel> {
     final current = _today?.currentAt(now);
     final upcoming = _today?.programs.where((program) => program.start.isAfter(now)).take(3) ?? const <EpgProgram>[];
     final programs = _schedule?.programs ?? const <EpgProgram>[];
+    final glass = context.isGlass;
+    final guide = <Widget>[
+      if (channel != null) ...[
+          _guideHeader(p, channel),
+          const SizedBox(height: 12),
+          if (_busy) ...[
+            LinearProgressIndicator(
+              color: p.ink,
+              minHeight: 2,
+              semanticsLabel: '正在加载节目单',
+            ),
+            if (programs.isNotEmpty) const SizedBox(height: AppSpacing.xs),
+          ],
+          if (programs.isEmpty && !_busy)
+            Semantics(
+              liveRegion: true,
+              child: Text('暂无节目单', style: TextStyle(color: p.t3, fontSize: AppType.caption)),
+            )
+          else if (programs.isNotEmpty)
+            Opacity(
+              opacity: _busy ? 0.6 : 1.0,
+              child: _LiveTimeline(
+                key: ObjectKey(_schedule),
+                programs: programs,
+                now: now,
+                today: _day == 0,
+              ),
+            ),
+      ],
+    ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         widget.stage(now, current, upcoming),
         if (channel != null) ...[
           const SizedBox(height: 16),
-          _guideHeader(p, channel),
-          const SizedBox(height: 12),
-          if (_busy)
-            LinearProgressIndicator(color: p.ink, minHeight: 2, semanticsLabel: '正在加载节目单')
-          else if (programs.isEmpty)
-            Semantics(
-              liveRegion: true,
-              child: Text('暂无节目单', style: TextStyle(color: p.t3, fontSize: AppType.caption)),
+          if (glass)
+            Container(
+              decoration: GlassTokens.decoration(context, radius: 26),
+              padding: EdgeInsets.all(MediaQuery.sizeOf(context).width <= 850 ? 14 : 20),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: guide),
             )
           else
-            _LiveTimeline(key: ObjectKey(_schedule), programs: programs, now: now, today: _day == 0),
+            ...guide,
         ],
       ],
     );
@@ -294,6 +321,28 @@ class _LiveTimelineState extends State<_LiveTimeline> {
       final width = ((bounds.maxWidth - gap * 6) / 7).clamp(126.0, double.infinity);
       final programs = widget.programs;
       final leading = widget.today ? programs.indexWhere((p) => p.end.isAfter(widget.now)) : 0;
+      if (context.isGlass) {
+        // Keep the current show in view and build only visible guide rows.
+        final height = 22 + MediaQuery.textScalerOf(context).scale(14) * 1.5;
+        final visibleRows = programs.length.clamp(1, 8);
+        final start = (leading - 2).clamp(0, programs.length - visibleRows);
+        final controller = _controller ??= ScrollController(initialScrollOffset: height * start);
+        return SizedBox(
+          key: const ValueKey('live-epg-timeline'),
+          height: height * visibleRows,
+          child: ListView.builder(
+            primary: false,
+            controller: controller,
+            itemCount: programs.length,
+            itemExtent: height,
+            itemBuilder: (_, i) => _LiveTimelineCard(
+              key: ValueKey('live-epg-card-$i'),
+              program: programs[i],
+              now: widget.now,
+            ),
+          ),
+        );
+      }
       final maxOffset = ((width + gap) * programs.length - gap - bounds.maxWidth).clamp(0.0, double.infinity);
       final initial = ((leading - 2) * (width + gap)).clamp(0.0, maxOffset);
       final controller = _controller ??= ScrollController(initialScrollOffset: initial);
@@ -333,16 +382,55 @@ class _LiveTimelineCard extends StatelessWidget {
     final past = !program.end.isAfter(now);
     final status = current ? '正在播出' : past ? '已播完' : '未开始';
     final time = _liveEpgTime(program.start);
+    final glass = context.isGlass;
     return Tooltip(
       message: '${program.title}\n${_liveTimeRange(program)} · $status${program.description?.isNotEmpty == true ? '\n${program.description}' : ''}',
       child: DecoratedBox(
         key: ValueKey('live-epg-card-surface-${program.start.toIso8601String()}'),
-        decoration: BoxDecoration(
+        decoration: glass
+            ? BoxDecoration(
+                color: current ? p.wash : Colors.transparent,
+                borderRadius: BorderRadius.circular(12),
+                border: current ? Border.all(color: p.ink.withValues(alpha: .32)) : null,
+              )
+            : BoxDecoration(
           color: current ? p.wash : past ? Colors.transparent : p.s1,
           borderRadius: BorderRadius.circular(AppRadii.sm),
           border: Border.all(color: current ? Color.lerp(p.wash, p.ink, .55)! : p.line),
         ),
-        child: Padding(
+        child: glass
+            ? Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: LayoutBuilder(builder: (context, bounds) {
+                  final compact = bounds.maxWidth < 390;
+                  return Row(
+                    spacing: compact ? 10 : 18,
+                    children: [
+                      Text(time, style: TextStyle(color: p.t2, fontFeatures: AppType.numbers, fontSize: 13)),
+                      Expanded(
+                        child: Text(
+                          program.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: current ? p.ink : past ? p.t3 : p.t1, fontSize: 14),
+                        ),
+                      ),
+                      if (current && !compact && MediaQuery.sizeOf(context).width > 720)
+                        SizedBox(
+                          width: bounds.maxWidth * .23,
+                          child: _LiveProgramProgress(
+                            progressKey: const ValueKey('live-epg-timeline-progress'),
+                            program: program,
+                            now: now,
+                            highlighted: true,
+                          ),
+                        ),
+                      Text(status, style: TextStyle(color: current ? p.ink : p.t3, fontSize: AppType.caption)),
+                    ],
+                  );
+                }),
+              )
+            : Padding(
           padding: const EdgeInsets.all(12),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -385,11 +473,11 @@ class _LiveProgramProgress extends StatelessWidget {
     return LinearProgressIndicator(
       key: progressKey,
       value: progress,
-      minHeight: 4,
+      minHeight: highlighted && context.isGlass ? 6 : 4,
       borderRadius: BorderRadius.circular(AppRadii.pill),
       stopIndicatorRadius: 0,
       trackGap: 0,
-      color: overlay ? AppPalette.dark.ink : p.ink,
+      color: overlay ? (context.isGlass ? const Color(0xFF93EDDF) : AppPalette.dark.ink) : p.ink,
       backgroundColor: overlay ? AppOverlay.track : highlighted ? Color.lerp(p.wash, p.ink, .24) : p.s3,
       semanticsLabel: '当前节目进度',
       semanticsValue: '${(progress * 100).round()}%',

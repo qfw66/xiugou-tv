@@ -182,7 +182,7 @@ function restrictLocalModules(bundle, config, state, pins) {
 async function boot(input) {
   const state = path.resolve(input.state);
   const bundle = path.resolve(input.bundle);
-  const configFile = path.resolve(input.config);
+  const configFile = input.config ? path.resolve(input.config) : null;
   if (input.localPins) restrictLocalModules(bundle, configFile, state, input.localPins);
   profileAdapter = createHash('md5').update(fs.readFileSync(bundle)).digest('hex') ===
       'f0c67ae0db9c1310589065c6b473ded9';
@@ -315,7 +315,7 @@ async function boot(input) {
     server.once('listening', () => resolveReady(server.address()));
     return server;
   };
-  const config = require(configFile);
+  const config = configFile ? require(configFile) : {};
   plugin = require(bundle);
   if (typeof plugin.start !== 'function' || typeof plugin.stop !== 'function') {
     throw new Error('Cat bundle must export start and stop');

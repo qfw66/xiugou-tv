@@ -5,6 +5,7 @@ import 'dart:math';
 
 import 'package:flutter/services.dart';
 
+import '../api/search_cancel_token.dart';
 import '../companion/companion_process_manager.dart';
 import '../danmaku/danmaku_api.dart';
 import '../net/http_client_factory.dart';
@@ -13,6 +14,77 @@ import 'playback_http_headers.dart';
 
 part 'native_http_relay.dart';
 part 'native_hls_relay.dart';
+
+/// Keep upstream credentials out of decoder options, logs and child processes.
+class ProtectedVideoRelay {
+  ProtectedVideoRelay._(this._relay, this._transfer);
+  final _NativeMediaRelay _relay;
+  final _ProtectedTransfer _transfer;
+  ProtectedMediaFailure? get failure => _transfer.failure;
+  Uri get uri => _relay.uri;
+  Future<void> close() => _relay.close();
+
+  static Future<ProtectedVideoRelay> open(
+    Uri origin,
+    Map<String, String> headers, {
+    required String container,
+    required bool hls,
+    SearchCancelToken? cancel,
+  }) async {
+    final clean = _relayHeaders(headers);
+    if (clean == null ||
+        !_isHttpOrigin(origin.toString(), origin) ||
+        _isLoopback(origin) && _isLocalAppPath(origin)) {
+      throw const ProtectedMediaFailure('无效的媒体源');
+    }
+    final extension = _videoExtension.firstMatch('video.$container')?.group(1);
+    final transfer = _ProtectedTransfer();
+    final source = _RelaySource(
+      origin,
+      extension,
+      clean,
+      _LocalMediaRoute.fixed,
+      transfer: transfer,
+    );
+    try {
+      if (!hls) {
+        // PlaybackInfo describes the source file. A remux or an error page
+        // can have the same URL suffix, so verify before committing the session.
+        final probe = source.createClient();
+        final detach = cancel?.onCancel(() => probe.close(force: true));
+        final _DetectedMedia media;
+        try {
+          media = await _probeMedia(source, probe).timeout(
+            _protectedStartTimeout,
+            onTimeout: () => throw transfer.timeout(),
+          );
+        } finally {
+          detach?.call();
+          probe.close(force: true);
+        }
+        if (media.extension != 'm3u8') {
+          return ProtectedVideoRelay._(
+            await _NativeHttpRelay.start(source, media),
+            transfer,
+          );
+        }
+      }
+      final relay = await _NativeHlsRelay.bind(source);
+      final detach = cancel?.onCancel(() => unawaited(relay.close()));
+      try {
+        await relay.prepare();
+        return ProtectedVideoRelay._(relay, transfer);
+      } catch (_) {
+        await relay.close();
+        rethrow;
+      } finally {
+        detach?.call();
+      }
+    } catch (error) {
+      throw ProtectedMediaFailure._from(error);
+    }
+  }
+}
 
 abstract interface class _NativeMediaRelay {
   Uri get uri;

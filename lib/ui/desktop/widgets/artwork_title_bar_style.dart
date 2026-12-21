@@ -127,7 +127,7 @@ Future<ArtworkTitleBarSample?> sampleArtworkTitleBarRegions(
   double blurSigma = 0,
 }) async {
   if (viewport.isEmpty || image.width <= 0 || image.height <= 0) return null;
-  const width = 256, height = 128;
+  const width = 128, height = 64;
   final recorder = ui.PictureRecorder();
   final canvas = Canvas(recorder)
     ..scale(width / viewport.width, height / viewport.height);
@@ -206,8 +206,8 @@ class ArtworkTitleBarSampler {
     final oldSize = _viewport;
     if (sameFrame &&
         oldSize != null &&
-        (oldSize.width - viewport.width).abs() < 32 &&
-        (oldSize.height - viewport.height).abs() < 32 &&
+        (oldSize.width - viewport.width).abs() < 64 &&
+        (oldSize.height - viewport.height).abs() < 64 &&
         alignment == _alignment &&
         listEquals(masks, _masks) &&
         blurSigma == _blur) {
@@ -222,7 +222,7 @@ class ArtworkTitleBarSampler {
     _masks = masks;
     _blur = blurSigma;
     _timer = Timer(
-      sameFrame ? const Duration(milliseconds: 120) : Duration.zero,
+      sameFrame ? const Duration(milliseconds: 240) : Duration.zero,
       () async {
         final frame = _source?.clone();
         ArtworkTitleBarSample? sample;

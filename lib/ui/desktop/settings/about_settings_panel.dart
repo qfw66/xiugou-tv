@@ -50,7 +50,7 @@ class AboutPanel extends StatefulWidget {
 }
 
 class _AboutPanelState extends State<AboutPanel> {
-  static const _contentWidth = 560.0;
+  double get _contentWidth => context.isGlass ? 640 : 560;
   final _scroll = ScrollController(keepScrollOffset: false);
 
   String? _version;
@@ -187,12 +187,15 @@ class _AboutPanelState extends State<AboutPanel> {
     );
   }
 
+  Widget _heading(Widget child) =>
+      context.isGlass ? _GlassHeading(child: child) : child;
+
   @override
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       Padding(
-        padding: const EdgeInsets.fromLTRB(
+        padding: context.isGlass ? const EdgeInsets.symmetric(horizontal: 16) : const EdgeInsets.fromLTRB(
           AppSpacing.lg,
           AppSpacing.lg,
           AppSpacing.lg,
@@ -200,8 +203,8 @@ class _AboutPanelState extends State<AboutPanel> {
         ),
         child: Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: _contentWidth),
-            child: Row(
+            constraints: BoxConstraints(maxWidth: _contentWidth),
+            child: _heading(Row(
               children: [
                 if (widget.onBack case final onBack?) ...[
                   FocusOutline(
@@ -219,7 +222,7 @@ class _AboutPanelState extends State<AboutPanel> {
                   child: _PanelTitle('关于', focusNode: widget.headingFocusNode),
                 ),
               ],
-            ),
+            )),
           ),
         ),
       ),
@@ -262,7 +265,7 @@ class _AboutPanelState extends State<AboutPanel> {
                       child: Align(
                         alignment: Alignment.topCenter,
                         child: ConstrainedBox(
-                          constraints: const BoxConstraints(
+                          constraints: BoxConstraints(
                             maxWidth: _contentWidth,
                           ),
                           child: _buildContent(context),
@@ -294,20 +297,22 @@ class _AboutPanelState extends State<AboutPanel> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         DecoratedBox(
-          decoration: BoxDecoration(
-            color: palette.s1,
-            border: Border.all(color: palette.line),
-            borderRadius: BorderRadius.circular(AppRadii.md),
-          ),
+          decoration: context.isGlass
+              ? GlassTokens.decoration(context)
+              : BoxDecoration(
+                  color: palette.s1,
+                  border: Border.all(color: palette.line),
+                  borderRadius: BorderRadius.circular(AppRadii.md),
+                ),
           child: Padding(
-            padding: const EdgeInsets.all(AppSpacing.xl),
+            padding: EdgeInsets.all(context.isGlass ? (SettingsPane.narrow(context) ? 12 : 20) : AppSpacing.xl),
             child: Row(
               children: [
                 Container(
                   width: 64,
                   height: 64,
                   decoration: BoxDecoration(
-                    color: palette.s2,
+                    color: context.isGlass ? GlassTokens.wash(context) : palette.s2,
                     border: Border.all(color: palette.lineStrong),
                     borderRadius: BorderRadius.circular(AppRadii.md),
                   ),
@@ -322,7 +327,7 @@ class _AboutPanelState extends State<AboutPanel> {
                       Text(
                         '修狗TV',
                         style: TextStyle(
-                          fontSize: AppType.h2,
+                          fontSize: context.isGlass ? 21 : AppType.h2,
                           fontWeight: FontWeight.w600,
                           color: palette.t1,
                         ),
@@ -344,7 +349,7 @@ class _AboutPanelState extends State<AboutPanel> {
             ),
           ),
         ),
-        const SizedBox(height: AppSpacing.xl),
+        SizedBox(height: context.isGlass ? 15 : AppSpacing.xl),
         SettingsGroup(
           title: '版本与更新',
           children: [
@@ -439,14 +444,8 @@ class _AboutPanelState extends State<AboutPanel> {
                       style: TextStyle(
                         fontSize: AppType.body,
                         color: _log.isEmpty ? palette.t2 : palette.warning,
+                        fontFeatures: AppType.numbers,
                       ),
-                    ),
-                    CurtainButton(
-                      key: const ValueKey('about-error-log'),
-                      label: '查看',
-                      size: CurtainButtonSize.small,
-                      variant: CurtainButtonVariant.secondary,
-                      onPressed: _openErrorLog,
                     ),
                     CurtainButton(
                       key: const ValueKey('about-error-log-clear'),
@@ -457,6 +456,13 @@ class _AboutPanelState extends State<AboutPanel> {
                           ? null
                           : () =>
                                 unawaited(confirmClearErrorLog(context, _log)),
+                    ),
+                    CurtainButton(
+                      key: const ValueKey('about-error-log'),
+                      label: '查看',
+                      size: CurtainButtonSize.small,
+                      variant: CurtainButtonVariant.secondary,
+                      onPressed: _openErrorLog,
                     ),
                   ],
                 ),

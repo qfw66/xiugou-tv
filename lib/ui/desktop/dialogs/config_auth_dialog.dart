@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/config/config_credentials.dart';
+import '../../theme/app_palette.dart';
 import '../../theme/app_tokens.dart';
 import '../components/curtain_button.dart';
 import 'app_dialog.dart';
@@ -37,8 +38,8 @@ class ConfigAuthDialog extends StatefulWidget {
 class _ConfigAuthDialogState extends State<ConfigAuthDialog> {
   late final TextEditingController _username;
   late final TextEditingController _password;
+  bool _obscurePassword = true;
   String? _usernameError;
-
   @override
   void initState() {
     super.initState();
@@ -103,10 +104,29 @@ class _ConfigAuthDialogState extends State<ConfigAuthDialog> {
           const SizedBox(height: AppSpacing.lg),
           TextField(
             controller: _password,
-            obscureText: true,
-            decoration: const InputDecoration(
+            obscureText: _obscurePassword,
+            autocorrect: false,
+            enableSuggestions: false,
+            enableIMEPersonalizedLearning: false,
+            style: TextStyle(
+              fontFamily: AppType.monoFamily,
+              fontFamilyFallback: AppType.monoFallback,
+              color: context.palette.t1,
+            ),
+            decoration: InputDecoration(
               labelText: '密码',
               floatingLabelBehavior: FloatingLabelBehavior.always,
+              suffixIcon: IconButton(
+                tooltip: _obscurePassword ? '显示密码' : '隐藏密码',
+                onPressed: () =>
+                    setState(() => _obscurePassword = !_obscurePassword),
+                icon: Icon(
+                  _obscurePassword
+                      ? Icons.visibility_outlined
+                      : Icons.visibility_off_outlined,
+                  size: 18,
+                ),
+              ),
             ),
             onSubmitted: (_) => _submit(),
           ),

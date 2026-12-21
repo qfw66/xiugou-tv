@@ -161,6 +161,7 @@ final class MpvNativeObservation {
 
   static const _properties = [
     'path', 'seeking', 'duration', 'file-size', 'demuxer-cache-state', 'paused-for-cache',
+    'demuxer-cache-duration',
   ];
   static const _string = 1, _int64 = 4;
   static const _writeReply = 4, _propertyChange = 22, _queueOverflow = 24;

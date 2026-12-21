@@ -295,8 +295,9 @@ class _LiveServiceDialogState extends State<LiveServiceDialog> {
                           final addresses = networks
                               .expand((n) => n.addresses)
                               .where((a) => !a.isLoopback);
-                          if (addresses.isEmpty)
+                          if (addresses.isEmpty) {
                             throw const FormatException('未找到局域网 IPv4 地址');
+                          }
                           await Clipboard.setData(
                             ClipboardData(
                               text: spec.endpoint
@@ -406,27 +407,29 @@ class _LiveServiceDialogState extends State<LiveServiceDialog> {
                   ),
                 ],
               ),
-              SwitchListTile(
+              CheckboxListTile(
                 contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
                 title: const Text('启用服务'),
                 subtitle: const Text('默认关闭；先保存到直播服务，显式启用后才执行脚本并加载频道'),
                 value: _enabled,
                 onChanged: _busy
                     ? null
                     : (v) => setState(() {
-                        _enabled = v;
+                        _enabled = v ?? false;
                         _trusted = false;
                       }),
               ),
-              SwitchListTile(
+              CheckboxListTile(
                 contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
                 title: const Text('局域网共享'),
                 subtitle: const Text('默认关闭；开启后同一网络的设备可访问服务'),
                 value: _shareLan,
                 onChanged: _busy
                     ? null
                     : (v) => setState(() {
-                        _shareLan = v;
+                        _shareLan = v ?? false;
                         _trusted = false;
                       }),
               ),
@@ -434,15 +437,16 @@ class _LiveServiceDialogState extends State<LiveServiceDialog> {
                 tilePadding: EdgeInsets.zero,
                 title: const Text('高级选项'),
                 children: [
-                  SwitchListTile(
+                  CheckboxListTile(
                     contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
                     title: const Text('进程退出自动重启'),
                     subtitle: const Text('停止并停用后不会重启；输出清单正常退出不重复运行'),
                     value: _restart,
                     onChanged: _busy
                         ? null
                         : (v) => setState(() {
-                            _restart = v;
+                            _restart = v ?? false;
                             _trusted = false;
                           }),
                   ),
@@ -519,6 +523,7 @@ class _LiveServiceDialogState extends State<LiveServiceDialog> {
                   CurtainButton(
                     label: '选择本地 JS / Python / PHP 文件',
                     icon: Icons.folder_open_rounded,
+                    variant: CurtainButtonVariant.secondary,
                     onPressed: _busy ? null : _selectFile,
                   ),
                 if (_source == LiveServiceCodeSource.inline)
@@ -654,8 +659,9 @@ class _LiveServiceDialogState extends State<LiveServiceDialog> {
                       if (port == null || port < 1024 || port > 65535) {
                         throw const FormatException('端口须为 1024–65535');
                       }
-                      if (_name.text.trim().isEmpty)
+                      if (_name.text.trim().isEmpty) {
                         throw const FormatException('请填写服务名称');
+                      }
                       final source = await widget.repository.deployService(
                         preview,
                         route: _route.text.trim(),

@@ -24,6 +24,7 @@ Future<({T? value, bool cancelled})> loadWithDialog<T>({
 
   final route = AppDialogRoute<void>(
     context: context,
+    themes: InheritedTheme.capture(from: context, to: navigator.context),
     builder: (_) => PopScope<void>(
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) cancel();
@@ -45,7 +46,11 @@ Future<({T? value, bool cancelled})> loadWithDialog<T>({
                       ),
                     ),
                     const SizedBox(height: AppSpacing.md),
-                    CurtainButton(label: '取消', onPressed: cancel),
+                    CurtainButton(
+                      label: '取消',
+                      variant: CurtainButtonVariant.secondary,
+                      onPressed: cancel,
+                    ),
                   ],
                 ),
               ),
@@ -83,7 +88,10 @@ class _DetailGifLoading extends StatelessWidget {
     // 与配置切换等待面板相同的收缩尺寸、表面和文字按钮。
     child: Material(
       color: context.palette.pop,
-      borderRadius: BorderRadius.circular(AppRadii.lg),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadii.lg),
+        side: BorderSide(color: context.palette.lineStrong),
+      ),
       shadowColor: AppShadows.level3(Theme.of(context).brightness).first.color,
       elevation: 4,
       child: SingleChildScrollView(
