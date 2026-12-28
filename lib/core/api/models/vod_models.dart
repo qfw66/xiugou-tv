@@ -427,6 +427,8 @@ class VodCategory {
 class VodPageResult {
   final int page;
   final int pageCount;
+  /// 部分 HTTP 站源仅返回 list 和 hasNext，缺省时仍按页数或总数判断。
+  final bool? hasNext;
   final int total;
   final int limit;
   final List<VodCategory> categories;
@@ -441,6 +443,7 @@ class VodPageResult {
   const VodPageResult({
     this.page = 1,
     this.pageCount = 1,
+    this.hasNext,
     this.total = 0,
     this.limit = 20,
     this.categories = const [],
@@ -452,6 +455,7 @@ class VodPageResult {
   const VodPageResult.empty()
       : page = 1,
         pageCount = 1,
+        hasNext = null,
         total = 0,
         limit = 20,
         categories = const [],
@@ -465,6 +469,7 @@ class VodPageResult {
       VodPageResult(
         page: page,
         pageCount: pageCount,
+        hasNext: hasNext,
         total: total,
         limit: limit,
         categories: categories,

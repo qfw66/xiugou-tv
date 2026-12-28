@@ -524,7 +524,9 @@ class CmsJsonApi {
         cancelToken: dioCancelToken,
       );
 
-      var result = _parseContent(raw, type: siteType, site: site);
+      VodPageResult parseSearch(String body) =>
+          _parseContent(body, type: siteType, site: site, xmlPagination: true);
+      var result = parseSearch(raw);
 
       // 用户已取消：不再跑后续 fallback（那是纯浪费）
       if (cancelToken?.isCancelled ?? false) {
@@ -549,7 +551,7 @@ class CmsJsonApi {
           logTag: 'SiteApi::search',
           cancelToken: dioCancelToken,
         );
-        result = _parseContent(raw, type: siteType, site: site);
+        result = parseSearch(raw);
       }
 
       // 策略 2 结束后用户已取消：不再发策略 3。
@@ -575,7 +577,7 @@ class CmsJsonApi {
           logTag: 'SiteApi::search',
           cancelToken: dioCancelToken,
         );
-        result = _parseContent(raw, type: siteType, site: site);
+        result = parseSearch(raw);
       }
 
       // 如果搜索结果中没有封面图，自动触发 fetchPic 批量补齐海报 (同 TVBox SiteApi.fetchPic)
@@ -682,6 +684,7 @@ class CmsJsonApi {
       return VodPageResult(
         page: result.page,
         pageCount: result.pageCount,
+        hasNext: result.hasNext,
         limit: result.limit,
         total: result.total,
         categories: result.categories,
@@ -694,7 +697,7 @@ class CmsJsonApi {
 
   /// 统一解析 JSON / XML 内容
   VodPageResult _parseContent(String raw,
-      {int type = 1, Site? site, String? homeBaseUrl}) {
+      {int type = 1, Site? site, String? homeBaseUrl, bool xmlPagination = false}) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return const VodPageResult.empty();
 
@@ -705,7 +708,8 @@ class CmsJsonApi {
 
     // 2. 如果以 XML 标签开头或 type == 0，按 XML 解析
     if (type == 0 || trimmed.startsWith('<?xml') || trimmed.startsWith('<rss') || trimmed.startsWith('<root') || trimmed.startsWith('<')) {
-      return _parseXmlContent(trimmed, site: site, homeBaseUrl: homeBaseUrl);
+      return _parseXmlContent(trimmed, site: site, homeBaseUrl: homeBaseUrl,
+          paginationEnabled: xmlPagination);
     }
 
     // 3. 默认按 JSON 解析
@@ -714,7 +718,7 @@ class CmsJsonApi {
 
   /// 解析 XML 格式采集源
   VodPageResult _parseXmlContent(String xmlString,
-      {Site? site, String? homeBaseUrl}) {
+      {Site? site, String? homeBaseUrl, required bool paginationEnabled}) {
     final categories = <VodCategory>[];
     final items = <VodItem>[];
 
@@ -759,11 +763,19 @@ class CmsJsonApi {
       }
     }
 
+    // 仅搜索读取 <list> 上的分页信息，保持首页和分类原有的单页行为。
+    final attributes = paginationEnabled
+        ? RegExp(r'<list\b([^>]*)>', caseSensitive: false).firstMatch(xmlString)?.group(1) ?? ''
+        : '';
+    final pagination = <String, int>{
+      for (final match in RegExp(r'''\b(\w+)\s*=\s*["'](\d+)["']''').allMatches(attributes))
+        if (int.tryParse(match[2]!) case final value?) match[1]!.toLowerCase(): value,
+    };
     return VodPageResult(
-      page: 1,
-      pageCount: 1,
-      total: items.length,
-      limit: items.length,
+      page: pagination['page'] ?? 1,
+      pageCount: pagination['pagecount'] ?? 1,
+      total: pagination['recordcount'] ?? pagination['total'] ?? items.length,
+      limit: pagination['pagesize'] ?? pagination['limit'] ?? items.length,
       categories: categories,
       list: items,
       siteIcon: homeBaseUrl == null ? null : parseHomeSiteIcon({
@@ -826,6 +838,7 @@ class CmsJsonApi {
     return VodPageResult(
       page: _asInt(map['page'], fallback: 1),
       pageCount: _asInt(map['pagecount'], fallback: 1),
+      hasNext: map['hasNext'] is bool ? map['hasNext'] as bool : null,
       limit: _asInt(map['limit'], fallback: 20),
       total: _asInt(map['total'], fallback: list.length),
       list: list,

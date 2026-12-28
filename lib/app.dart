@@ -6063,7 +6063,12 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
 
   /// 聚合搜索进行中：结果边到边显示，结束前不显示「未找到」
   bool _searchPending = false;
+  bool _searchLoadingMore = false;
+  bool _searchStopped = false;
+  // 按分组键保存下一次请求；失败保留原页码，末页移除。Emby 自行取完所有页。
+  final _searchNextPages = <String, ({Site site, int page, int received})>{};
   bool _searchIsAggregate = true;
+  bool _searchForceAggregate = false;
   StreamSubscription<SearchBatch>? _searchSub;
 
   /// 本次聚合搜索的取消令牌：点叉 / 换站 / 发起新搜索 / 销毁时取消，
@@ -6191,6 +6196,7 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
     _searchCancelToken?.cancel();
     _searchCancelToken = null;
     _searchPending = false;
+    _searchLoadingMore = false;
   }
 
   void _clearSearchToHome({bool switchingSite = false, bool keepDetail = false}) {
@@ -6933,7 +6939,7 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
   }
 
   /// 网格滚动到接近底部时续页；通知从内部 GridView 冒泡上来。
-  /// 首页只更新标题栏的背景状态；续页只发生在片库。
+  /// 首页只更新标题栏的背景状态；搜索与片库分别维护游标。
   bool _onGridScroll(ScrollNotification notification) {
     if (notification.metrics.axis != Axis.vertical) return false;
     if (_home) {
@@ -6950,7 +6956,14 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
       }
       return false;
     }
-    if (_isSearching) return false;
+    if (_isSearching) {
+      if (notification.depth == 0 && notification.metrics.extentAfter < 320 &&
+          (notification is ScrollUpdateNotification && (notification.scrollDelta ?? 0) > 0 ||
+           notification is OverscrollNotification && notification.overscroll > 0)) {
+        _loadMoreSearch();
+      }
+      return false;
+    }
     // 剩余可滚高度不足两屏时提前取，滚动不会「顿一下」
     if (notification.metrics.extentAfter >= 600) return false;
     if (_isDoubanHome) {
@@ -7403,13 +7416,15 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
     final generation = ++_contentGeneration;
     final identity = _currentSiteIdentity();
     // 豆瓣首页本身不可检索：点片拿到的片名必须在已启用站源里聚合一圈（§17）
-    final isAggregate =
-        forceAggregate || _isDoubanHome || settings.searchPreferences.aggregate;
+    _searchForceAggregate = forceAggregate || _isDoubanHome;
+    final isAggregate = _searchForceAggregate || settings.searchPreferences.aggregate;
     _cancelSearchStream();
     final emby = _embySearchTarget = embySearchSite(ref.read(embyRepositoryProvider).current);
     _searchEmbyVideos.clear();
     _cancelCategoryRequest();
     _searchHitGroups = null;
+    _searchNextPages.clear();
+    _searchStopped = false;
     if (_searchScrollController.hasClients) _searchScrollController.jumpTo(0);
     _searchFirstHits.clear();
     _searchCompleted = 0;
@@ -7499,42 +7514,94 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
     }
   }
 
+  // 用户可能在结果页修改聚合设置。只在原请求和当前允许的站点交集中续页/重试。
+  List<Site> _searchSitesInScope(Iterable<Site> sites) {
+    final aggregate = _searchForceAggregate ||
+        ref.read(settingsRepositoryProvider).searchPreferences.aggregate;
+    final allowed = aggregate
+        ? _aggregateSearchTargets().toSet()
+        : {ref.read(configRepositoryProvider).selectedSite};
+    final selected = _searchSiteGroupKey;
+    return [
+      for (final site in sites)
+        if ((selected == null || selected == searchGroupKeyForSite(site.key)) &&
+            (identical(site, _embySearchTarget) || allowed.contains(site)))
+          site,
+    ];
+  }
+
+  void _loadMoreSearch() {
+    if (!_isSearching || _searchStopped || _searchBusy ||
+        _folderRoot != null || _cinematicPage != null || _searchNextPages.isEmpty) {
+      return;
+    }
+    final targets = _searchSitesInScope(_searchNextPages.entries
+        .where((entry) => !_failedSearchSites.containsKey(entry.key))
+        .map((entry) => entry.value.site));
+    if (targets.isNotEmpty) _continueSearch(targets);
+  }
+
+  // 首屏或切站后可能无法滚动；也覆盖上一轮尚未结束就已进入底部预取区的情况。
+  void _maybeFillSearchPage() {
+    if (_searchStopped || _searchBusy || _searchNextPages.isEmpty) return;
+    final generation = _contentGeneration;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || generation != _contentGeneration || !_searchScrollController.hasClients) return;
+      final position = _searchScrollController.position;
+      if (position.hasContentDimensions && position.extentAfter < 320) _loadMoreSearch();
+    });
+    // 尺寸通知可能在帧结束后才送达，届时需要主动安排下一帧。
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  List<Site> _searchRetryTargets() =>
+      _searchSitesInScope(_failedSearchSites.values.map((entry) => entry.site));
+
   void _retryFailedSearch() {
     if (_searchBusy || !_isSearching) return;
-    if (_failedSearchSites.isEmpty) {
+    if (_failedSearchSites.isEmpty && _searchSiteGroupKey == null && _errorMessage != null) {
       unawaited(_handleSearch(_submittedSearch));
       return;
     }
-    final failed = _failedSearchSites.values.map((entry) => entry.site).toList();
-    final emby = failed.where((site) => identical(site, _embySearchTarget)).firstOrNull;
-    final targets = failed.where((site) => !identical(site, emby)).toList();
+    final targets = _searchRetryTargets();
+    if (targets.isNotEmpty) _continueSearch(targets);
+  }
+
+  void _continueSearch(List<Site> sites) {
+    final emby = sites.where((site) => identical(site, _embySearchTarget)).firstOrNull;
+    final targets = sites.where((site) => !identical(site, emby)).toList();
+    final pages = {
+      for (final site in targets) site.key: _searchNextPages[searchGroupKeyForSite(site.key)]?.page ?? 1,
+    };
     _cancelSearchStream();
     final token = _searchCancelToken = SearchCancelToken(allowJavaFirewallRecovery: true);
-    final generation = ++_contentGeneration;
     setState(() {
       _errorMessage = null;
       _searchNotice = null;
       _searchPending = true;
+      _searchLoadingMore = pages.values.any((page) => page > 1);
       _searchCompleted = 0;
-      _searchTotal = failed.length;
+      _searchTotal = sites.length;
     });
     try {
       _listenToSearch(searchWithEmby(engine: ref.read(searchEngineProvider), sites: targets,
-        emby: emby, repo: ref.read(embyRepositoryProvider), query: _submittedSearch,
-        cancel: token, videos: _searchEmbyVideos), generation: generation,
+        pages: pages, emby: emby, repo: ref.read(embyRepositoryProvider), query: _submittedSearch,
+        cancel: token, videos: _searchEmbyVideos), generation: _contentGeneration,
         identity: _currentSiteIdentity());
     } catch (error) {
       setState(() {
         _searchPending = false;
+        _searchLoadingMore = false;
         _searchNotice = '搜索失败：$error';
       });
     }
   }
 
-  void _stopSearch() {
+  void _stopSearch({bool pausePaging = true}) {
     setState(() {
       ++_contentGeneration;
       _cancelSearchStream();
+      _searchStopped = pausePaging;
       _isLoading = false;
       _searchNotice = '搜索已停止，已返回 ${_items.length} 部';
     });
@@ -7546,30 +7613,53 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
     required int generation,
     required String? identity,
   }) {
-    final results = RankedSearchResults(_submittedSearch)..addAll(_items);
+    // 首轮仍按相关度排序；续页和重试只追加，避免新命中把已浏览的卡片挤走。
+    final ranked = _items.isEmpty ? RankedSearchResults(_submittedSearch) : null;
+    final seen = _items.map(searchItemKey).toSet();
     _searchSub = stream.listen(
       (batch) {
         if (!_acceptContent(generation, identity)) return;
-        results.addAll(batch.items);
-        final ranked = results.items;
-        if (ranked.length > _items.length) {
+        final key = searchGroupKeyForSite(batch.site.key);
+        final before = _items.length;
+        if (ranked != null) {
+          ranked.addAll(batch.items);
+          _items = ranked.items;
+        } else {
+          final added = <VodItem>[];
+          appendUniqueSearchItems(added, seen, batch.items);
+          if (added.isNotEmpty) _items = [..._items, ...added];
+        }
+        final addedCount = _items.length - before;
+        final shown = (_searchResponded[key]?.count ?? 0) + addedCount;
+        if (addedCount > 0) {
           _searchHitGroups = null;
           final groupKey = searchSiteGroupKey(batch.items.first);
           _searchFirstHits.putIfAbsent(groupKey, () => _searchFirstHits.length);
         }
         setState(() {
-          _items = ranked;
           _searchCompleted = batch.completed;
           _searchTotal = batch.total;
-          final key = 'key:${batch.site.key}';
           final error = batch.error;
           if (error == null) {
             _failedSearchSites.remove(key);
+            final page = batch.page;
+            final received = (_searchNextPages[key]?.received ?? 0) + batch.items.length;
+            // 仅有 hasNext 时没有确定的终点，不能靠重复页一直推进。
+            final repeatedPageCanAdvance = page != null && page.hasNext == null &&
+                (page.pageCount <= 1 || page.returned == page.requested);
+            if (batch.items.isNotEmpty && page != null && page.hasMore(received) &&
+                (addedCount > 0 || repeatedPageCanAdvance)) {
+              _searchNextPages[key] = (site: batch.site, page: page.requested + 1, received: received);
+            } else {
+              // 空页、末页或无法确认前进的重复页均停止续页。
+              _searchNextPages.remove(key);
+            }
+            if (shown == 0 && _searchSiteGroupKey == key) _searchSiteGroupKey = null;
           } else {
             _failedSearchSites[key] = (site: batch.site, error: error);
           }
           _searchResponded[key] = SearchSiteGroup(key: key, name: batch.site.name,
-              count: batch.items.length, unavailable: error == null ? null : '检索失败：$error');
+              count: shown, unavailable: error == null ? null : '检索失败：$error');
           _searchFailed = _failedSearchSites.length;
           final first = _failedSearchSites.values.firstOrNull;
           _firstSearchFailure = first == null ? null : '${first.site.name}：${first.error}';
@@ -7585,6 +7675,7 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
             _searchNotice = '部分搜索失败: $error';
           }
           _searchPending = false;
+          _searchLoadingMore = false;
           _isLoading = false;
         });
       },
@@ -7592,6 +7683,7 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
         if (!_acceptContent(generation, identity)) return;
         setState(() {
           _searchPending = false;
+          _searchLoadingMore = false;
           _isLoading = false;
           if (_items.isEmpty && _searchResponded.isNotEmpty &&
               _searchFailed == _searchResponded.length) {
@@ -7602,6 +7694,7 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
           }
         });
         _searchSub = null;
+        _maybeFillSearchPage();
       },
     );
   }
@@ -7684,7 +7777,7 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
   }
 
   Future<void> _onItemClicked(VodItem item, {bool fromFavorites = false}) async {
-    if (_searchBusy) _stopSearch();
+    if (_searchBusy) _stopSearch(pausePaging: false);
     if (_isSearching) _searchFocusNode.unfocus();
     if (item.sourceType == VodSourceType.emby) {
       await _openEmbyCard(item, fromFavorites: fromFavorites);
@@ -9250,7 +9343,6 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
   }
 
   Widget _buildDesktopDestination(BuildContext context, VodConfig config) {
-    final selectedSearchFailure = _failedSearchSites[_searchSiteGroupKey];
     final site = ref.watch(currentSiteProvider);
     if (_liveNavigationActive) return _buildLiveWorkspace(config);
     final searchPrefs = ref.watch(searchPreferencesProvider).valueOrNull ??
@@ -9378,7 +9470,12 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
     final ratingPick = RatingPickButton(picker: _ratingPicker,
         loadCandidates: _loadRatingCandidates, onOpen: _openRatingPick);
     final filtersActive = currentFilterSelection.isNotEmpty;
-    final canRetrySearch = _isSearching && !_searchBusy && _searchFailed > 0;
+    final selectedFailure = _failedSearchSites[activeSearchSiteKey];
+    final canRetrySearch = _isSearching && !_searchBusy && _failedSearchSites.isNotEmpty &&
+        _searchRetryTargets().isNotEmpty;
+    final searchNotice = selectedFailure != null
+        ? '${selectedFailure.site.name}：${selectedFailure.error}'
+        : (activeSearchSiteKey == null || _failedSearchSites.isEmpty) ? _searchNotice : null;
     final results = emby != null ? CurtainCatalogResults(
       items: emby.items, onItem: _onItemClicked,
       imageProviderFor: (item) => embyArtwork(emby.repo, emby.videoFor(item)),
@@ -9407,16 +9504,18 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
       onItemSearch: _searchCatalogItem,
       loading: _isLoading,
       switchingSite: _siteSwitchLoading,
-      error: _errorMessage,
+      // 全部失败后若已取消这些站点，回到可清空的空态，避免「重试」无响应。
+      error: _isSearching && _failedSearchSites.isNotEmpty && !canRetrySearch
+          ? null : _errorMessage,
       search: _isSearching,
       list: _isSearching ? searchPrefs.display == SearchDisplay.list : _catalogList,
       onListChanged: (value) => setState(() => _catalogList = value),
-      loadingMore: _doubanLoadingMore || _categoryLoadingMore,
-      emptyTitle: _isSearching ? (_searchNotice ?? (_searchPending
+      loadingMore: _isSearching ? _searchLoadingMore : _doubanLoadingMore || _categoryLoadingMore,
+      emptyTitle: _isSearching ? (searchNotice ?? (_searchPending
         ? (activeSearchSiteKey == null ? '正在搜索…（已返回 0 条）' : '正在搜索…（该站点暂无结果）')
         : _searchIsAggregate ? '未找到相关聚合搜索结果' : '未找到相关搜索结果'))
         : filtersActive ? '当前筛选条件下暂无内容' : '当前分类下暂无内容',
-      emptyBody: _isSearching && !_searchPending && _searchNotice == null ? '可尝试更换关键词，或切换站源' : null,
+      emptyBody: _isSearching && !_searchPending && searchNotice == null ? '可尝试更换关键词，或切换站源' : null,
       emptyIcon: _isSearching ? Icons.search_off_rounded : Icons.inbox_outlined,
       emptyAction: canRetrySearch ? '重试' : _isSearching ? '清空搜索'
           : filtersActive ? (filterBarExpanded ? null : '清除筛选') : '刷新',
@@ -9445,17 +9544,28 @@ class _DesktopMainViewState extends ConsumerState<DesktopMainView> {
         },
       );
     } else if (_isSearching) {
-      final selectedSiteNotice = selectedSearchFailure == null ? _searchNotice
-          : '${selectedSearchFailure.site.name}：${selectedSearchFailure.error}';
-      content = CurtainSearchPage(
+      final searchPage = CurtainSearchPage(
         query: _submittedSearch, totalResults: _items.length,
         groups: searchSiteGroups, selectedSite: activeSearchSiteKey,
-        onSite: (key) => setState(() => _searchSiteGroupKey = key),
+        onSite: (key) {
+          setState(() => _searchSiteGroupKey = key);
+          _maybeFillSearchPage();
+        },
         generation: _contentGeneration, aggregate: _searchIsAggregate, results: results,
         completed: _searchPending ? _searchCompleted : null, total: _searchTotal,
         onStop: _searchBusy ? _stopSearch : null,
-        notice: selectedSiteNotice,
-        onRetry: _searchBusy || _searchFailed == 0 ? null : _retryFailedSearch,
+        notice: searchNotice,
+        onRetry: canRetrySearch ? _retryFailedSearch : null,
+      );
+      content = NotificationListener<ScrollMetricsNotification>(
+        onNotification: (event) {
+          if (event.depth == 0 && event.metrics.axis == Axis.vertical &&
+              event.metrics.extentAfter <= 0) {
+            _maybeFillSearchPage();
+          }
+          return false;
+        },
+        child: searchPage,
       );
     } else {
       final embyContinue = emby != null &&

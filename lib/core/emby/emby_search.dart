@@ -21,9 +21,10 @@ Stream<SearchBatch> searchWithEmby({
   required String query,
   required SearchCancelToken cancel,
   required Map<String, EmbyVideo> videos,
+  Map<String, int> pages = const {},
 }) {
   final tv = sites.where(engine.supportsSearch).toList();
-  final stream = engine.searchAllIncremental(tv, query, cancelToken: cancel);
+  final stream = engine.searchAllIncremental(tv, query, pages: pages, cancelToken: cancel);
   if (emby == null) return stream;
   final owner = repo.current;
   final total = tv.length + 1;
@@ -36,12 +37,13 @@ Stream<SearchBatch> searchWithEmby({
     if (--pending == 0 && !output.isClosed) unawaited(output.close());
   }
 
-  void emit(Site site, List<VodItem> items, Object? error) {
+  void emit(Site site, List<VodItem> items, Object? error, {SearchPageInfo? page}) {
     if (cancel.isCancelled || output.isClosed) return;
     output.add(
       SearchBatch(
         site: site,
         items: items,
+        page: page,
         error: error,
         completed: ++completed,
         total: total,
@@ -95,7 +97,7 @@ Stream<SearchBatch> searchWithEmby({
     subscription = stream.listen(
       (batch) {
         outstanding.remove(batch.site);
-        emit(batch.site, batch.items, batch.error);
+        emit(batch.site, batch.items, batch.error, page: batch.page);
       },
       onError: (Object e) {
         for (final site in outstanding) {

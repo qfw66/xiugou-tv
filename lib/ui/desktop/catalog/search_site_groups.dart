@@ -22,13 +22,16 @@ class SearchSiteGroup {
 
 String _trimmed(String? value) => value?.trim() ?? '';
 
+// 分组、失败重试和续页必须使用配置中的原始 key；只对展示名去空格。
+String searchGroupKeyForSite(String siteKey) => 'key:$siteKey';
+
 /// 搜索结果条目的站点分组键。
 ///
 /// 优先使用 `siteKey`（同名站源不会合并）；缺失时退回 `siteName`；都没有时
 /// 归入 `unknown`。前缀避免与站源 key 的字面值碰撞。
 String searchSiteGroupKey(VodItem item) {
-  final siteKey = _trimmed(item.siteKey);
-  if (siteKey.isNotEmpty) return 'key:$siteKey';
+  final siteKey = item.siteKey;
+  if (siteKey != null && siteKey.isNotEmpty) return searchGroupKeyForSite(siteKey);
   final siteName = _trimmed(item.siteName);
   if (siteName.isNotEmpty) return 'name:$siteName';
   return 'unknown';
