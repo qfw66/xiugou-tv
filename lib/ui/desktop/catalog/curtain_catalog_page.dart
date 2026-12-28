@@ -239,6 +239,8 @@ class CurtainSearchPage extends StatelessWidget {
     return results.buildPage(
       context,
       query: query,
+      // 切换分组后立即重算滚动范围，不沿用上一组的末行；同组续页保留卡片状态。
+      resultKey: ValueKey((generation, selectedSite)),
       showBackToTop: glass,
       header: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -354,6 +356,7 @@ class CurtainCatalogResults {
     Widget? bottomNotice,
     bool showBackToTop = false,
     String? query,
+    Key? resultKey,
   }) {
     return LayoutBuilder(
       builder: (context, bounds) {
@@ -403,6 +406,7 @@ class CurtainCatalogResults {
               )
             else if (list && search)
               VodListView(
+                key: resultKey,
                 items: items,
                 onItemTap: onItem,
                 onItemSearch: onItemSearch,
@@ -411,6 +415,7 @@ class CurtainCatalogResults {
               )
             else
               VodGridView(
+                key: resultKey,
                 imageProviderFor: imageProviderFor,
                 items: items,
                 onItemTap: onItem,

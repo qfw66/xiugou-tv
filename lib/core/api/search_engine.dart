@@ -8,6 +8,21 @@ import 'site_api.dart';
 
 export 'search_result_ranking.dart' show RankedSearchResults, searchItemKey;
 
+/// 部分站源不回显 page，翻页以实际请求的页码为准。total 是本站条数，
+/// 与 SearchBatch.total（本轮站点数）无关。
+class SearchPageInfo {
+  const SearchPageInfo(this.requested, this.pageCount, this.total, {this.returned, this.hasNext});
+
+  final int requested, pageCount, total;
+  final bool? hasNext;
+  /// 站源实际回显的页码；缺省为 1 的站源仍可依靠新增结果续页。
+  final int? returned;
+
+  /// total 是去重前的行数，不能拿界面显示的去重条数来比。
+  bool hasMore(int received) =>
+      hasNext ?? (pageCount > 1 ? requested < pageCount : received < total);
+}
+
 /// 单个站点的检索批次（增量搜索用）。
 ///
 /// [completed] / [total] 用于 UI 显示「搜索中 k/N」；单站异常不会中断整条流，
@@ -18,6 +33,7 @@ class SearchBatch {
     required this.items,
     required this.completed,
     required this.total,
+    this.page,
     this.error,
   });
 
@@ -25,6 +41,7 @@ class SearchBatch {
   final List<VodItem> items;
   final int completed;
   final int total;
+  final SearchPageInfo? page;
   final Object? error;
 }
 
@@ -89,11 +106,12 @@ class SearchEngine {
   /// - 顺序：按完成先后（不保证与站源列表顺序一致）；
   /// - 单站异常：吞掉并发送空批次（`error` 非空），流不中断；
   /// - 空关键词 / 无可检索站源：立即结束，不发起请求；
+  /// - [pages] 按站源 key 指定本轮页码，未指定的站源从第一页开始；
   /// - 取消：传 [cancelToken]，取消后不再发批次、丢弃在途结果，并把取消传到
   ///   站源请求（CMS 在途 HTTP 会被中止）。只取消订阅不传令牌时，底层请求仍会跑完。
   Stream<SearchBatch> searchAllIncremental(
       List<Site> sites, String keyword,
-      {SearchCancelToken? cancelToken}) async* {
+      {Map<String, int> pages = const {}, SearchCancelToken? cancelToken}) async* {
     final query = keyword.trim();
     if (query.isEmpty) return;
 
@@ -119,8 +137,8 @@ class SearchEngine {
     final pending = <Site, Future<_SiteSearchOutcome>>{};
 
     void start(Site site) {
-      pending[site] =
-          _searchSiteOutcome(site, query, cancelToken: cancelToken);
+      pending[site] = _searchSiteOutcome(site, query,
+          page: pages[site.key] ?? 1, cancelToken: cancelToken);
     }
 
     for (final site in immediate) {
@@ -155,6 +173,7 @@ class SearchEngine {
         items: outcome.items,
         completed: completed,
         total: targetSites.length,
+        page: outcome.page,
         error: outcome.error,
       );
       pumpCompanion();
@@ -162,7 +181,7 @@ class SearchEngine {
   }
 
   Future<_SiteSearchOutcome> _searchSiteOutcome(Site site, String query,
-      {SearchCancelToken? cancelToken}) async {
+      {required int page, SearchCancelToken? cancelToken}) async {
     final child = SearchCancelToken(
       allowJavaFirewallRecovery: cancelToken?.allowJavaFirewallRecovery ?? false);
     var finished = false;
@@ -170,7 +189,7 @@ class SearchEngine {
     final budget = site.usesCompanion ? companionSiteTimeout : siteTimeout;
     try {
       Future<VodPageResult> search() => _siteApi
-          .search(site, keyword: query, cancelToken: child)
+          .search(site, keyword: query, page: page, cancelToken: child)
           .timeout(budget, onTimeout: () {
             child.cancel();
             throw TimeoutException('站源搜索超时，请稍后重试', budget);
@@ -194,7 +213,9 @@ class SearchEngine {
         );
       }).toList();
       _log('  -> 站源 [${site.name}] 检索完成: 返回 ${taggedList.length} 条数据');
-      return _SiteSearchOutcome(site: site, items: taggedList);
+      return _SiteSearchOutcome(site: site, items: taggedList,
+          page: SearchPageInfo(page, res.pageCount, res.total,
+              returned: res.page, hasNext: res.hasNext));
     } catch (e) {
       if (cancelToken?.isCancelled ?? false) {
         return _SiteSearchOutcome(site: site, items: const <VodItem>[]);
@@ -241,10 +262,12 @@ class _SiteSearchOutcome {
   const _SiteSearchOutcome({
     required this.site,
     required this.items,
+    this.page,
     this.error,
   });
 
   final Site site;
   final List<VodItem> items;
+  final SearchPageInfo? page;
   final Object? error;
 }
